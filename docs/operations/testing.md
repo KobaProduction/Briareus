@@ -51,41 +51,32 @@ Do not skip the full suite merely because native checks succeed.
 
 See [test README](../../tests/README.md), [API database modes](../../services/control-panel/api/tests/README.md), [source workflows](../../.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 
-## Native implementation language
+## Implementation languages
 
-The binding [AGENTS.md language rule](../../AGENTS.md#implementation-language--mandatory-operator-decision-2026-12-07) prohibits new Briareus-owned Python tooling and test harnesses. The native Compose crate owns deployment auditing and its Rust contract tests. The former Briareus-owned Serena Engine supervisor and Python sources were
-transferred to the external `KobaProduction/serena-mcp` fork as a separately
-versioned multi-project provider. The source migration [#597](https://github.com/KobaProduction/Briareus/issues/597)
-is evidenced by the published zero-Python V1 source tree, native aggregate receipts,
-GitHub CI and external provider/Hand acceptance on Tambov. The native gate's
-small Python-source and packaging inventory check is part of existing
-validation, not a separate Python or CI framework. This source/CI result does
-**not** certify Python-free container images: the current Debian Chromium
-container in the Dependencies owner runs the Python-based Supervisor as PID 1.
-A complete runtime acceptance must inspect the running image, process tree,
-package inventory and exact browser lifecycle/authorization contract before
-removing that dependency. The Server Hand remains a permitted general-purpose
-Python/uv tool runner; upstream Serena is separately owned. See
-[ADR 0005](../decisions/0005-external-native-providers.md) and the
-[Chromium owner](../../services/dependencies/chromium/README.md).
+Briareus-owned backend services, MCP Hands, CLI and native build/test tooling use
+Rust. The Control Panel UI uses TypeScript/Vue. External providers retain their
+own languages and release lifecycles; the general-purpose Server Hand may run
+user-owned Python projects. See [AGENTS.md](../../AGENTS.md) and
+[ADR 0005](../decisions/0005-external-native-providers.md).
 
 ### Runtime independence and deployment isolation
 
-For the [mandatory runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07),
-acceptance must include an isolated cold start with both Control Panel
-applications absent (not merely a short outage with warm caches).
-Exercise Gateway authentication and discovery, every enabled Hand's
-authenticated reads and authorized fixture mutations, denied/revoked
-operations, independent durable state/audit, extended absence and independent
-restarts. Confirm administration recovery without data loss or permission
-bypass. Test real PostgreSQL migrations and owner-scoped access before
-claiming production compliance. Do not stop production resources merely to
-perform an isolated test. Track implementation in #594 and coordinated
-administrative cutover in #588.
+The runtime-independence contract is **accepted and closed under #594**. In the
+agreed acceptance scope, both Control Panel applications were stopped on
+Tambov while Gateway and configured Hands remained healthy; selected
+authenticated MCP operations continued to work. The operator explicitly
+excluded a physical host cold-start and the extended-outage/revocation matrix
+from that acceptance. Do not report those scenarios as passed, but do not
+reopen them as release blockers or repeat the production outage test without
+an explicit request. New code must preserve the accepted boundary: Panel
+availability cannot become an MCP execution or authorization dependency.
+
+[#588](https://github.com/KobaProduction/Briareus/issues/588) is a separate
+Control Panel API rolling-deployment availability concern.
 
 For #595, validate expected versus observed deployment triggers and
 unaffected image/container identities on both nodes using the
-[Watch Paths owner contract](build-and-watch-paths.md#mandatory-deployment-isolation-verification--operator-decision-2026-12-07).
+[Watch Paths owner contract](build-and-watch-paths.md#deployment-isolation-verification).
 
 **Documentation-only changes** should additionally validate all tracked relative links, owner targets, active terminology and consistency with discovered service-owned Compose entrypoints. Avoid deploying services solely to check a documentation update.
 

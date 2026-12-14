@@ -21,24 +21,21 @@ Shell commands run as UID1000 in the container, not in a project chroot.
 The file API uses a pinned workspace directory capability for filesystem
 operations. Temporary attachments and staged copies retain directory
 descriptors across validation and use atomic no-clobber publication or
-replacement. Recursive copies reject nested symlinks; this deliberately
-closes the old recursive-copy escape path. Terminal commands are still
+replacement. Recursive copies reject nested symlinks and prevent path escape. Terminal commands are still
 ordinary authorized shell commands, not a filesystem sandbox.
 
 Terminal admission and job execution policy are owned by the Server in
-`server_hand.terminal_policy` on the existing node PostgreSQL. Before replacing
-the deployed Server, apply `migrations/0001_owner_terminal_policy.sql` against
-the same node database; the script copies the current Panel policy once,
-checks equality and leaves its legacy row intact. Production startup fails
-closed if the owner policy or PostgreSQL is unavailable. Each authorized
+`server_hand.terminal_policy` in the node's shared PostgreSQL database.
+The Control Panel edits this Hand-owned policy through the private Server
+listener; it is not a runtime dependency. Production startup fails closed if
+the Server schema or PostgreSQL is unavailable. Each authorized
 terminal/job action reads the current durable policy; a failed policy lookup
 must never fall back to permissive defaults or an expired Valkey cache.
-Control Panel can edit this policy through the existing private Server listener
-at `/internal/server/terminal-policy`, using `BRIAREUS_SERVICE_TOKEN`, exact
-private Host admission and revision-checked writes. It is not a runtime
-dependency. The Server code and isolated contracts have no Panel terminal-policy HTTP
-reader, no terminal-policy Valkey cache fallback and no retired Panel audit
-publisher. The owner-local PostgreSQL policy is authoritative. Audit uses bounded allowlisted metadata; command,
+The authenticated private Server listener at `/internal/server/terminal-policy`
+allows the Control Panel to edit this policy with revision-checked writes. It
+is not a runtime dependency. The Server has no Panel policy reader or Valkey
+permission fallback. Its policy in the shared node PostgreSQL database is
+authoritative; public MCP audit belongs to Gateway. Audit uses bounded allowlisted metadata; command,
 stdin, file contents and signed attachment URLs are not copied into records.
 
 Finished browser files are in `browser/downloads`. Use file operations or shell
@@ -142,7 +139,7 @@ configured interval. V1 Compose enables it; a standalone binary defaults
 to disabled. Only registered intermediate directories whose canonical
 workspace no longer exists and whose owner record and entire tree have
 been inactive for at least 24 hours are eligible. Existing projects,
-unregistered legacy roots, shared package stores, ordinary target/release
+unregistered workspace roots, shared package stores, ordinary target/release
 outputs, installed toolchains and other persisted data are never swept.
 Each removal requires the exclusive Server lease, existing native
 `.cargo-lock` locks, Cargo cache marker, verified directory identity and

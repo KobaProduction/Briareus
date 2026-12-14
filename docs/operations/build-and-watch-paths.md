@@ -1,6 +1,6 @@
 # Build inputs, Compose and Watch Paths — V1
 
-Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. There are currently four core resources and fourteen optional Hands. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; the
+Each directory under `services/` containing a canonical `docker-compose.yaml` is an independently deployable owner. There is no central deployment registry or per-owner descriptor. Discovery reads the existing Compose service identity and the owner's actual image recipe/manifests. The current catalog is derived from the service-owned Compose directories; do not duplicate its changing size here. Hand images may consume `deploy/templates/mcp-service.yaml` as a build input, not as a deployment owner. Independently managed upstream utilities are outside the public service catalog; the
 [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
 fork owns its private runtime image, multi-project manager, Compose and Watch
 Paths. Briareus owns only the Rust Serena Hand.
@@ -32,7 +32,7 @@ Configure each Coolify resource using its own directory:
 
 Do not watch other services, shared directories or the repository root. CI separately derives the actual dependency closure from Cargo path dependencies and Compose template references. Shared library/template changes do not trigger directory-only Coolify watches: validate affected consumers, regenerate their owner inputs if necessary, and explicitly deploy only the consumers that need the change. Do not copy shared implementation into each service to trigger builds.
 
-### Mandatory deployment isolation verification — operator decision 2026-12-07
+### Deployment isolation verification
 
 [Issue #595](https://github.com/KobaProduction/Briareus/issues/595) tracks
 enforcement and production acceptance. For every installed application on
@@ -89,7 +89,7 @@ after reverts; for merge publication it uses an already-published parent
 when available. Range-only matches, provider omissions and shared-dependency
 candidates are explicit review items rather than proof of a false trigger.
 Cargo metadata and the native Compose resolver supply current-source CI/build dependency candidates;
-historical dependency removal and actual runtime image inputs require separate
+removed dependency changes and actual runtime image inputs require separate
 review. Other repositories (for example independently maintained analysis
 providers) require their own owner contracts. The report distinguishes
 configuration/trigger mismatches, actual release deployment observations and

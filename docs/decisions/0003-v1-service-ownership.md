@@ -1,20 +1,21 @@
-# ADR 0003: V1 core services and optional MCP Hands
+# ADR 0003: V1 service and Hand ownership
 
-**Status: Accepted for the V1 source contract; decision 3 is superseded as the target architecture by [ADR 0004](0004-v1-runtime-independence.md).** Its legacy ownership remains a description of the transitional implementation until #594 is accepted. Live deployment/consumer acceptance remains a separate check.
+**Status: Accepted.** This decision defines the independently deployable V1 service/Hand boundary. Current implementation details and catalog membership remain in the [service](../services/README.md) and [Hand](../hands/README.md) owner indexes.
 
 ## Context
 
-The old monolithic MCP Bridge and scattered separate Files, Terminal, Curl and Management descriptions created unclear source ownership, coupled service restarts and conflicting runbooks. The newer V2 architecture has different Node/session/access requirements and must not be conflated with the current V1 rollout.
+The monolithic MCP Bridge and separate Files, Terminal, Curl and Management concepts obscured runtime ownership and coupled unrelated service lifecycles. V1 uses a public Gateway, independently deployed core services and optional capability-specific MCP Hands.
 
 ## Decision
 
-1. Maintain **four core resources**: Control Panel UI, Control Panel API, Gateway and Dependencies.
-2. Maintain **optional MCP Hands** in their independent directories, each owning its runtime, Compose, lock, tests and build inputs. Source presence is distinct from actual deployment/availability.
-3. Keep account administration, encrypted credentials, audit, PostgreSQL/SQLx and selected SQLite local/test backend inside Control Panel API; no standalone Management.
-4. Combine files, terminal and jobs in Server; browser in Playwright; keep source-control, analysis and read-only telemetry Hands separate. No Curl or root aggregate MCP application.
-5. Use an external identity provider, independent Gateway MCP resource routes, shared in-process discovery and per-node access role.
-6. Document owners under [Core](../core/README.md), [Services](../services/README.md), [Hands](../hands/README.md), [Operations](../operations/README.md). The manifest is the authoritative resource inventory.
+1. Core applications and Dependencies have separate service owners. Each optional MCP Hand owns its source, public contract, Compose/build inputs, dependency lock, runtime policy, data and lifecycle.
+2. A Hand's presence in source or a catalog does not prove it is deployed, connected, enabled, authorized or callable.
+3. The Control Panel is an optional human administration/observation client. It does not own MCP execution, provider credential resolution, another Hand's data or the public invocation journal.
+4. Provider accounts and policies remain with their enforcing Hands. Reusable shared libraries provide typed mechanisms only; they do not become universal account, policy or persistence owners.
+5. The Server Hand combines file access, terminal execution and durable jobs. Do not create separate Files, Terminal or Curl MCP services to reproduce another architecture.
+6. Gateway owns public ingress, authorization boundary, routing and the public MCP invocation journal. External OIDC remains the human authentication authority.
+7. Each service owns its Compose/build/dependency contract. Shared-library consumers and Watch Paths follow actual source dependencies; a change to one Hand does not imply restarting unrelated services.
 
 ## Consequences
 
-Coolify watches only the service owner directory. CI derives shared dependencies from actual source and Cargo manifests; shared-library changes require explicit deployment of affected consumers. A change to a Hand does not automatically restart the control plane or Dependencies. Live Coolify Watch Paths, resource revisions and end-to-end acceptance must be separately verified. Historical migrations remain explicitly non-operative; V2 decisions stay on V2.
+Use the live owner documentation and source-owned service directories as the current inventory. Avoid static Hand counts and duplicated architecture overviews. Verify saved deployment settings separately from source definitions. Optional future Teams/Projects/Nodes and agent-session concepts are documented separately and do not alter this accepted V1 boundary.

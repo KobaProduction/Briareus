@@ -2,7 +2,7 @@
 
 Briareus V1 is a **multi-service MCP platform**: one Gateway and Control Panel, independent MCP Hands, and stable PostgreSQL/Valkey/Chromium dependencies. Human authentication uses an external OpenID Connect provider; Briareus does not run a local user identity issuer.
 
-The active version is maintained on Git branch `v1`; **`v2` is a separate, future architecture** with autonomous Nodes, different ownership and its own documentation. Do not equate V1's deployed node with V2's Node model.
+**V1, on branch `v1`, is the only actively developed version.** V2 is a retired experimental prototype. Its former branch was removed after the complete source history was preserved in the annotated Git tag [`archive/v2-final-2026-12-14`](https://github.com/KobaProduction/Briareus/tree/archive/v2-final-2026-12-14). Only selected concepts from its documentation may be considered as optional future directions for V1; see [product direction](docs/core/product-direction.md). Do not port V2 Python source, Rauthy integration or its runtime architecture.
 
 ## Documentation by owner
 
@@ -11,15 +11,17 @@ The active version is maintained on Git branch `v1`; **`v2` is a separate, futur
 | [Agent instructions](AGENTS.md) | Required reading/routing and safe source changes |
 | [Documentation index](docs/README.md) | All current owner domains |
 | [Core architecture](docs/core/README.md) | V1 boundaries, security and service ownership |
+| [V1 architecture principles](docs/core/architecture-principles.md) | Clean Architecture/DDD adapted to the current Rust and TypeScript codebase |
+| [Optional future directions](docs/core/product-direction.md) | Selected V2 ideas retained for possible future consideration, not an implementation roadmap |
 | [Core services](docs/services/README.md) | Gateway, Control Panel UI/API and Dependencies |
 | [MCP Hands](docs/hands/README.md) | Server, Playwright, GitHub/GitLab, analyzers, SigNoz/Grafana/Coolify, Serena, Skills Manager |
 | [Connect MCPs](docs/mcp-connections.md) | All provider names, English descriptions, connection URLs, OAuth and upload-ready PNG logos |
 | [Operations](docs/operations/README.md) | Coolify, configuration, persistence, tests and Git/worktrees |
-| [Architecture decisions](docs/decisions/README.md) | Accepted/superseded choices |
+| [Architecture decisions](docs/decisions/README.md) | Current accepted architectural decisions |
 
 ## What exists in V1
 
-The independent [service directories](services/) currently contain **18 independent resources**: 4 core services and 14 **optional** MCP Hands. There is **no Briareus-owned `engines/` layer or deployable Engine service**. Native upstream runtimes for Serena, Java Ghidra and radare2 are maintained and deployed outside this repository; they are prerequisites for their respective Hands, **not additional Briareus catalog entries**. Not every Hand or upstream prerequisite is installed on every node; source presence does not confirm live availability. See [ADR 0005](docs/decisions/0005-external-native-providers.md).
+The [service directories](services/) define independently deployable core services and **optional MCP Hands**. Their source-owned Compose files determine the available catalog; not every Hand or upstream prerequisite is installed on every node, and source presence does not confirm live availability. There is **no Briareus-owned `engines/` layer or deployable Engine service**. Native upstream runtimes for Serena, Java Ghidra and radare2 are maintained and deployed outside this repository; they are prerequisites for their respective Hands, **not additional Briareus catalog entries**. See [ADR 0005](docs/decisions/0005-external-native-providers.md).
 
 - **Control Panel UI** — web frontend at `/admin/*`.
 - **Control Panel API** — node administration, encrypted account credentials, persistence and realtime at `/api/*`.
@@ -31,14 +33,14 @@ There is **no independent Management container, local OAuth issuer, legacy root 
 [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp),
 not in this repository.
 
-The binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires Gateway and Hands to operate with both Control Panel applications absent. Existing account/policy/audit coupling is transitional migration debt (#594); the current implementation is not yet certified against that requirement.
+The accepted [runtime independence contract](docs/core/runtime.md#runtime-independence-from-control-panel) was verified in the agreed #594 scope: both Control Panel applications were stopped on Tambov while Gateway and configured Hands continued serving selected MCP operations. Physical host cold-start and extended-outage/revocation scenarios were outside that acceptance scope.
 
 ## MCP connections
 
 Configure each Hand independently with its public Streamable HTTP endpoint and
 OAuth. The canonical [connection catalog](docs/mcp-connections.md) contains
-copy-ready names, descriptions, complete Tambov URLs and PNG logos for all
-14 Hands. Use Control Panel's Connections page to confirm live availability.
+copy-ready names, descriptions, complete Tambov URLs and PNG logos for the
+catalogued Hands. Use Control Panel's Connections page to confirm live availability.
 **Briareus V1 / Skills Manager** — Discover and read approved agent workflows,
 mandatory policies, and versioned supporting files.
 
@@ -57,10 +59,10 @@ services/
   control-panel/{ui,api}/       # separately deployed Control Panel applications
   gateway/                 # native public routing and bearer resource boundary
   dependencies/                 # PostgreSQL / Valkey / Chromium
-  hands/                        # 14 independently built optional MCP services
+  hands/                        # independently built optional MCP services
 shared/                         # focused consumer-imported capabilities
 deploy/templates/               # shared MCP Compose inputs
-docs/{core,services,hands,operations,history}/
+docs/{core,services,hands,operations,decisions}/
 tests/                           # cross-owner contracts and fixtures
 ```
 

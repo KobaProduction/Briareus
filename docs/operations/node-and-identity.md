@@ -6,7 +6,7 @@ Each V1 installation is a **single-server node**, with its own Gateway, Control 
 
 Different nodes share a configured external OIDC issuer but **not** their node role, physical database, persistent volumes, environment Destination or browser profile. Preserve the exact registered `/admin/` callback URI per node on its public PKCE client. The provider role is assigned by an administrator; a successful browser sign-in alone does not grant access to every node.
 
-This is the V1 node identity contract; it **does not implement V2 autonomous Node/Project/session administration or cross-node transport**.
+This is the current V1 node identity contract. Optional future multi-Node/Project management ideas are documented separately in [product direction](../core/product-direction.md); they are not implemented by this contract.
 
 ## Provisioning and resource verification
 

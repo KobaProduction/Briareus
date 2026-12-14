@@ -36,7 +36,7 @@ independent: automatic approval requires the separately launched
 require `--resume-session --session-name` and a compatible extension after
 an unexpected disconnect, but is not the normal lease lifecycle.
 
-**Accepted lifecycle (2026-12-09; partially implemented, not yet accepted in Chrome):** agent work,
+**Lifecycle target and current status:** agent work,
 Hand-owned `bs_...` browser sessions, long-lived per-session upstream MCP
 connections, and browser-visible Chrome groups are distinct identities.
 Multiple authorized agents may reuse one managed session without tearing down
@@ -49,13 +49,13 @@ owner table, checks it on the existing idle tick, and reports
 `group_release_pending` without closing the upstream connection if Chrome
 cannot acknowledge a non-destructive release. An acknowledged scoped
 ungroup capability is still missing, so automatic group dissolution must not
-be reported as working yet. The [Playwright owner contract](../../services/hands/web/playwright/README.md#browser-lease-versus-agent-work--operator-decision-2026-12-09)
+be reported as working yet. The [Playwright owner contract](../../services/hands/web/playwright/README.md#browser-lease-versus-agent-work)
 defines the boundary and acceptance cases.
 
 The old unnamed External client and Control Panel lifecycle routes are retired.
 The low-level External adapter's policy client no longer accepts a Control Panel
-HTTP origin or service token; the integration tests use owner-local SQLite
-policy state instead of the obsolete private runtime-settings endpoint.
+HTTP origin or service token; the integration tests use isolated SQLite
+policy fixtures instead of the obsolete private runtime-settings endpoint.
 Old serialized compatibility fields remain readable without becoming active
 authority. A missing/stale external tab handle with a restricted override
 blocks named-session operations until administrator rebind; the extension does

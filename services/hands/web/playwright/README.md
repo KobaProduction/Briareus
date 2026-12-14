@@ -171,7 +171,7 @@ Validate two agents/two groups, global creation policy, five-minute expiry,
 MCP user elicitation (when the client supports it), restart/resume, and browser-side approval separately against a real Chrome
 Extension before claiming that end-to-end acceptance is complete.
 
-### Browser lease versus agent work — operator decision 2026-12-09
+### Browser lease versus agent work
 
 **Accepted contract; partial implementation, not yet production-accepted.**
 An agent's request, conversation or MCP caller connection is not a browser session.

@@ -14,7 +14,6 @@ const CORE: &[&str] = &[
     "gateway",
     "dependencies",
 ];
-const EXPECTED_HANDS: usize = 14;
 const REQUIRED_DOCS: &[&str] = &[
     "AGENTS.md",
     "README.md",
@@ -30,10 +29,10 @@ fn owner_directories(root: &Path) -> Result<Vec<PathBuf>> {
     owner_paths(&root.join("services"))
 }
 
-fn names(root: &Path) -> Result<BTreeSet<String>> {
+fn names(owners: &[PathBuf]) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for path in owner_directories(root)? {
-        let model = read(&path).with_context(|| format!("Parse {}", path.display()))?;
+    for path in owners {
+        let model = read(path).with_context(|| format!("Parse {}", path.display()))?;
         let services = model["services"]
             .as_object()
             .context("Deployment owner must contain service mappings")?;
@@ -153,6 +152,22 @@ fn broken_links(root: &Path, doc: &Path) -> Result<Vec<String>> {
     Ok(failures)
 }
 
+fn owner_document_failures(root: &Path, owners: &[PathBuf]) -> Result<Vec<String>> {
+    let mut failures = Vec::new();
+    for path in owners {
+        let directory = path
+            .parent()
+            .context("Deployment owner Compose path has no directory")?;
+        if !directory.join("README.md").is_file() {
+            failures.push(format!(
+                "missing service owner README: {}",
+                directory.strip_prefix(root).unwrap_or(directory).display()
+            ));
+        }
+    }
+    Ok(failures)
+}
+
 pub fn check_docs(root: &Path) -> Result<()> {
     let mut failures = Vec::new();
     for relative in REQUIRED_DOCS {
@@ -182,39 +197,24 @@ pub fn check_docs(root: &Path) -> Result<()> {
             failures.extend(broken_links(root, &path)?);
         }
     }
-    let names = names(root)?;
-    let hands: BTreeSet<_> = names
+    let owners = owner_directories(root)?;
+    let names = names(&owners)?;
+    let hands = names
         .iter()
         .filter(|name| !CORE.contains(&name.as_str()))
-        .collect();
+        .count();
     if CORE.iter().any(|name| !names.contains(*name)) {
         failures.push("Missing core deployment directory".to_string());
     }
-    if names.len() != CORE.len() + EXPECTED_HANDS || hands.len() != EXPECTED_HANDS {
-        failures.push(format!(
-            "deployment count changed to {} resources/{} Hands; update the owner documentation and deployment contract",
-            names.len(), hands.len()
-        ));
-    }
-    let owner_index = fs::read_to_string(root.join("docs/hands/README.md"))?;
-    let documented: BTreeSet<&str> = owner_index
-        .split('\u{60}')
-        .enumerate()
-        .filter_map(|(i, part)| if i % 2 == 1 { Some(part) } else { None })
-        .collect();
-    for hand in hands {
-        if !documented.contains(hand.as_str()) {
-            failures.push(format!("docs/hands/README.md: missing Hand {hand}"));
-        }
-    }
+    failures.extend(owner_document_failures(root, &owners)?);
     if !failures.is_empty() {
         bail!("DOCUMENTATION ERROR:\n{}", failures.join("\n"));
     }
     println!(
-        "Documentation OK: all relative Markdown links resolve; {} source resources, {} core services and {} documented Hands.",
+        "Documentation OK: all relative Markdown links resolve; {} source resources, {} core services and {} Hand owner documents verified.",
         names.len(),
         CORE.len(),
-        EXPECTED_HANDS
+        hands
     );
     Ok(())
 }
@@ -289,5 +289,31 @@ mod tests {
         fs::write(service.join("pyproject.toml"), "[project]\nname='test'\n").unwrap();
         fs::write(service.join("uv.lock"), "").unwrap();
         assert!(validate_locks(root).is_err());
+    }
+
+    #[test]
+    fn hand_owner_docs_are_discovered_without_a_static_hand_index_or_count() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        for name in ["alpha", "beta"] {
+            let owner = root.join("services/hands").join(name);
+            fs::create_dir_all(&owner).unwrap();
+            fs::write(
+                owner.join("docker-compose.yaml"),
+                format!("services:\n  {name}-mcp-hand: {{}}\n"),
+            )
+            .unwrap();
+            fs::write(owner.join("README.md"), format!("# {name} owner\n")).unwrap();
+        }
+
+        let owners = owner_directories(root).unwrap();
+        assert_eq!(names(&owners).unwrap().len(), 2);
+        assert!(owner_document_failures(root, &owners).unwrap().is_empty());
+
+        fs::remove_file(root.join("services/hands/beta/README.md")).unwrap();
+        assert_eq!(
+            owner_document_failures(root, &owners).unwrap(),
+            vec!["missing service owner README: services/hands/beta"]
+        );
     }
 }

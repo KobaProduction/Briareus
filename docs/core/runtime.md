@@ -2,7 +2,7 @@
 
 ## Service ownership
 
-Briareus V1 is a collection of independently deployed applications on one node network, not a monolithic MCP Bridge. Its service-owned Compose directories currently define **18 resources: 4 core services and 14 optional MCP Hands**. Source presence is **not** a statement that all Hands run on every node.
+Briareus V1 is a collection of independently deployed applications on one node network, not a monolithic MCP Bridge. Service-owned Compose directories define the current core services and optional MCP Hands; the source catalog is authoritative and must not be duplicated as a manually maintained count. Source presence is **not** a statement that all Hands run on every node.
 
 Core services:
 
@@ -11,11 +11,11 @@ Core services:
 - **Gateway** — public HTTPS edge, MCP resource metadata, bearer authorization, routing and durable ownership of public MCP invocation audit.
 - **Dependencies** — private PostgreSQL, Valkey and persistent Chromium containers.
 
-Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints. There is no Briareus-owned `engines/` directory, Engine service family, or public Engine identity. A native Hand may depend on an independently deployed upstream runtime (Serena, Java Ghidra, radare2); these separately managed upstream provider deployments are **outside** the 18 Briareus resources and must not be deleted merely because a former Briareus Engine was retired. See [ADR 0005](../decisions/0005-external-native-providers.md).
+Hands implement MCP capabilities (source control, files/jobs, browser, analysis, telemetry and infrastructure). Their per-resource details are in [Hands](../hands/README.md); public URLs are defined by [the service catalog](../../shared/services/catalog/), and the panel exposes actual connected endpoints. There is no Briareus-owned `engines/` directory, Engine service family, or public Engine identity. A native Hand may depend on an independently deployed upstream runtime (Serena, Java Ghidra, radare2); these separately managed upstream provider deployments are external dependencies, not Briareus service owners. See [ADR 0005](../decisions/0005-external-native-providers.md).
 
-## Mandatory runtime independence — operator decision 2026-12-07
+## Runtime independence from Control Panel
 
-**Accepted target architecture, implementation tracked by [#594](https://github.com/KobaProduction/Briareus/issues/594).** Control Panel UI and API are optional administration clients. Neither is required to start, discover, authenticate, authorize, execute or recover an already configured MCP capability. The contract applies to Gateway and every enabled Hand, including future Hands. Both panel applications may be absent from the deployment; their own administrative routes may then be unavailable, but this must not disable or degrade unrelated MCP operations.
+**Accepted V1 contract ([#594](https://github.com/KobaProduction/Briareus/issues/594), closed).** Control Panel UI and API are optional administration clients. Neither is required to start, discover, authenticate, authorize, execute or recover an already configured MCP capability. The contract applies to Gateway and every enabled Hand, including future Hands. Both panel applications may be absent from the deployment; their own administrative routes may then be unavailable, but this must not disable or degrade unrelated MCP operations.
 
 The runtime dependency direction is:
 
@@ -30,10 +30,10 @@ HTTP/MCP outcome). A native Hand retains its specialized job, worker, engine
 and recovery journals; those are not replaced by Gateway audit. Hands export
 OpenTelemetry metrics, traces and diagnostics directly to their configured
 collector, independently of Control Panel API. Shared libraries provide
-implementation, not a mandatory management runtime. Where persistent storage is required, the owner
-accesses its own schema/tables directly through existing node PostgreSQL or
-appropriate owned storage. Do not introduce a database server per Hand, a
-generic Management service or unrestricted access to another owner's tables.
+implementation, not a mandatory management runtime. Where persistent storage is required, the owner accesses its own schema/tables
+through the node's shared PostgreSQL database or its explicitly owned storage.
+Do not introduce a database server per Hand, a generic Management service or
+unrestricted access to another owner's schema.
 Keep schema/migration ownership, credentials and access grants explicit.
 The panel administers the owners and reads their state; it is not the
 required data path. Gateway remains the public identity/routing boundary.
@@ -47,21 +47,17 @@ must be independent of administration availability, with bounded resources
 and explicit delivery/overload semantics; neither silent loss nor an
 unbounded buffer is acceptable.
 
-**Acceptance boundary:** current production provider Hands resolve accounts and
-runtime policies from owner-local state; Gateway writes its own durable
-invocation journal and the Panel reads it as an administration client. Revision
-`0008_retire_panel_audit` removes the old Panel audit, and
-`0009_retire_panel_compat` retires five old provider account tables, six
-legacy policy tables and two old Skills registry tables. Panel admin readers
-use current owner contracts; historical data is not runtime authority. Do not declare complete compliance until isolated
-cold startup, authenticated reads/writes, policy enforcement, audit and
-independent recovery of every enabled Hand have passed with **both** Panel
-applications absent, including an extended outage and restoration.
-See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
-and [acceptance](../operations/testing.md). Administrative API rolling
-availability remains [#588](https://github.com/KobaProduction/Briareus/issues/588).
+Provider Hands resolve accounts and runtime policies from their own schemas
+in the node's shared PostgreSQL database. Gateway writes its durable invocation
+journal; the Panel reads it as an administration client. The accepted #594
+scope stopped both Panel applications on Tambov while Gateway and configured
+Hands remained healthy; selected authenticated MCP operations continued to
+work. A physical host cold-start and the extended-outage/revocation matrix were
+outside that acceptance scope. See [ADR 0004](../decisions/0004-v1-runtime-independence.md)
+and [validation boundaries](../operations/testing.md). Administrative API
+rolling availability is tracked separately in [#588](https://github.com/KobaProduction/Briareus/issues/588).
 
-## Interactive administration and owner event delivery — operator decision 2026-12-09
+## Interactive administration and owner events
 
 **Binding V1 UI/runtime contract:** the Control Panel is an automatically updating
 observer/administrator, not a polling console. Operational state updates are
@@ -85,8 +81,8 @@ reconciliation must have explicit loss/backpressure semantics. The Panel must
 not write another owner's data or reach Hands through ad-hoc browser sockets.
 When an owner has not yet exposed push notifications, the Panel API may perform
 **one bounded node-wide reconciliation read at a documented interval** and
-broadcast its changed snapshot to all subscribers; this is a transitional
-server-side coalescing mechanism, **not** per-view polling or a new runtime
+broadcast its changed snapshot to all subscribers; this is a bounded
+server-side reconciliation fallback, **not** per-view polling or a new runtime
 execution dependency. Missing events and reconnects require authoritative
 snapshot repair; no stale UI state may be silently portrayed as synchronized.
 
@@ -95,9 +91,8 @@ latest-100 **read-only Gateway journal projection** at most every five seconds,
 publishes changed `gateway.calls` snapshots through the existing authenticated
 WebSocket and sends a distinct unavailable event on source failure. The
 full Calls history is a separately authorized cursor-paginated read, requested
-only when the operator explores older entries. The old `mcp.calls` realtime topic, Panel audit retention worker and
-Calls read/delete/SSE endpoints are retired. Only `gateway.calls` is
-authoritative for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
+only when the operator explores older entries. `gateway.calls` is authoritative
+for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
 admissions, not protocol initialization or discovery traffic. The raw
 Gateway audit retains all transport admissions. Unverifiable MCP outcomes
 remain explicit **audit errors**, never presumed tool success. Journal capacity
@@ -111,24 +106,24 @@ Gateway audit ownership in [Gateway](../../services/gateway/README.md).
 
 Clients authenticate with the **external OIDC provider**. Gateway alone validates access-token issuer, audience, lifetime, node role and signatures; explicitly configured token introspection is an alternative. API uses the authenticated private identity contract. Gateway also owns browser OAuth and node-role provisioning. Gateway publishes the resource metadata and routes independently to available Hands. There is no local user/password authority, local OAuth issuer, standalone Management service, root aggregate `/mcp`, separate Files MCP, Terminal MCP, Curl MCP, or Chrome DevTools MCP.
 
-The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. Provider Hands resolve selected credentials and policies from their own PostgreSQL owner schemas, not the Panel API or its legacy tables. Panel removal must not produce stale cached grants or fail-open access. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
+The shared Valkey holds discovery leases and bounded caches, **not user authorization authority**. Provider Hands resolve selected credentials and policies from their separate schemas in the node's shared PostgreSQL database, not through the Panel API. Panel removal must not produce stale cached grants or fail-open access. A Hand being registered, connected, enabled and callable are distinct states. Missing optional Hands must not prevent healthy providers from serving callers.
 
 ## Persistence and failure isolation
 
-Migrated provider account state and runtime policy are authoritative in their
-Hand-owned schemas. Panel revisions `0008_retire_panel_audit` and
-`0009_retire_panel_compat` remove historical Panel invocation, logging,
-provider-account, policy and Skills-registry tables after strict schema
-validation. Immutable source DDL is retained for old-version upgrades and
-disposable tests. `cached_snapshots` remains Panel-owned and active. Panel
-runtime neither owns provider credential resolution nor Gateway's journal. Skills Manager owns its domain data in the `skills_manager`
-schema of the existing PostgreSQL database, using the common node connection
-settings; the panel is its management client. Production defaults to PostgreSQL; **SQLite is an explicit lightweight local/test backend**, never an implicit production fallback or migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
+Provider Hands own provider account state, encrypted credentials and runtime
+policies in their separate schemas in the node's shared PostgreSQL database.
+Gateway owns the durable public MCP invocation journal. Control Panel API owns
+its administrative snapshots and schema metadata; it administers Hand-owned
+state through authenticated private APIs and does not query Hand schemas.
+Skills Manager owns its current registry in the `skills_manager` schema of the
+same node database. Production defaults to PostgreSQL; **SQLite is an explicit
+lightweight local/test backend**, never an implicit production fallback or
+data migration mechanism. See [API database tests](../../services/control-panel/api/tests/README.md). Server and authorized consumers share the configured persistent workspace; Chromium's browser profile and transfer storage are separately owned. Ghidra native project data is external and does not become a shared Files directory.
 
 Deployments have independent builds, locks, Watch Paths and image lifecycles. Rebuilding a Hand should not select the Dependencies application. Coolify's live network, persistent volumes, variables, saved Watch Paths and rollout state remain separate from source declarations.
 
 ## Identity and versioning
 
-`BRIAREUS_NODE_ID` selects the external identity-provider role for one V1 node; users require that assignment. Multiple deployed V1 nodes are separate deployments and do not imply V2's autonomous Node control channel. See [OIDC](../oidc.md), [MCP OAuth](../oauth-chatgpt.md), [deployment](../operations/deployment.md).
+`BRIAREUS_NODE_ID` selects the external identity-provider role for one V1 installation; users require that assignment. Multiple deployed V1 installations remain independently administered. Optional future multi-Node/Project management ideas are listed separately in [product direction](product-direction.md); they are not current runtime requirements. See [OIDC](../oidc.md), [MCP OAuth](../oauth-chatgpt.md) and [deployment](../operations/deployment.md).
 
-**V2 is intentionally separate.** Its design includes Infrastructure/Hands, Node-local Project isolation, Cedar session grants, standalone Nodes and gRPC/WSS management. V1 documentation does not authorize implementing those V2 requirements in the currently deployed services.
+V2 is a retired experimental prototype. Its implementation and source architecture are not maintained or deployed; only selected product ideas are retained as optional future directions for V1.

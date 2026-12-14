@@ -1,6 +1,6 @@
 # Control Panel V1 — local UI development and browser acceptance
 
-**Binding operator decision, 2026-12-11.** UI development is a local feedback
+**Local UI development contract.** UI development is a local feedback
 loop, **not** a series of GitHub Actions / Coolify deployments. This procedure
 applies to agents editing Control Panel Vue/TypeScript, UX flows and visual
 layout; it does not weaken the mandatory release Quality Gate.

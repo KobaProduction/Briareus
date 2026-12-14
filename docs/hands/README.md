@@ -1,85 +1,48 @@
-# MCP Hands — V1 capabilities
+# MCP Hands — V1
 
-Each Hand is an **independently packaged, optionally deployed MCP application** under `services/hands/`. All Hands share the node's Gateway, externally verified user authority and typed discovery. The [runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) requires every Hand to operate without Control Panel UI/API; existing private panel account resolution, policy and audit paths are migration debt under #594. Each Hand has its own build/Compose/lock and owner-focused tests.
+Each Hand is an independently packaged, optionally deployed MCP application
+under `services/hands/`. It owns its capability, public tool contract, runtime
+policy, data and lifecycle. Gateway provides public ingress, external identity
+validation, discovery and MCP routing. Control Panel is an optional
+administration client, not an execution or authorization dependency. See the
+accepted [runtime boundary](../core/runtime.md#runtime-independence-from-control-panel).
 
-**Current catalog: 14 Hands**, grouped by responsibility:
+## Find the owner
 
-| Family | Catalog entries | Focused documentation |
-| --- | --- | --- |
-| Files, terminal, jobs | `server` | [Server](server.md) |
-| Browser | `playwright` | [Browser](browser.md) |
-| Virtualization and emulation | `appium` | [Appium](../../services/hands/appium/README.md) |
-| Source control | `github`, `gitlab` | [Source control](source-control.md) |
-| Program analysis | `analysis-r` (Analyzer-R), `analysis-g`, `ghidra`, `radare2` | [Analysis](analysis.md) |
-| Observability and controlled infrastructure | `signoz`, `grafana`, `coolify` | [Telemetry & infrastructure](telemetry.md) |
-| Knowledge and agent context | `skills-manager` | [Skills Manager](skills.md) |
-| Semantic code tools | `serena` | [Serena](semantic.md) |
+Use the source tree and service-owned Compose files to discover current Hands.
+The canonical implementation and operational contract live with each owner
+under `services/hands/**/README.md`; cross-Hand behavior belongs in the focused
+documents in this directory. Do not maintain a second static Hand inventory,
+count or deployment-status list here. A source directory or catalog entry does
+not prove that a Hand is installed, connected, enabled or callable.
 
-## Virtualization and emulation family
+## MCP operation contract
 
-The `virtualization` transport namespace groups independently owned services
-for Android emulators, iOS simulators, virtual machines, and isolated,
-resource-intensive build, test and validation environments. **Appium is the
-first implemented Hand in this family** and owns only approved Android/iOS
-WebDriver sessions. It does not expose hypervisor lifecycle, general VM
-provisioning or build workers. Those capabilities require distinct owner
-contracts and deployments before being advertised as available. This
-category is a navigation and routing family, not a shared privileged engine.
+Before a call, inspect the live tool list and input schema, confirm the exact
+resource/account/workspace/repository target, and follow the selected Hand's
+current authorization and provider policy. Tool visibility is not permission.
+A Hand enforces its own write/approval policy; shared decision types do not
+turn into a platform-wide approval requirement. Do not pass credentials or
+secrets through tool arguments unless the owner's contract explicitly requires
+it, and never echo secret values in results or diagnostics.
 
-## Public tool contracts
+For checkout, publish/merge, OAuth reconnect, browser mutation, privileged
+Coolify operations or other uncertain writes, consult the relevant
+[failure-prevention guide](troubleshooting/README.md). Classify client, Gateway,
+discovery, Hand, provider and job state before retrying. Never replay a write
+that may already have completed or restart unrelated services as a generic
+recovery step.
 
-Tool authorization and prompts remain **Hand-specific**. A reusable
-[`Deny / Ask / Allow` tool policy kernel](../../shared/tool-permissions/README.md)
-is available in `shared` for owners to adopt; it does not switch on prompts
-for other Hands. In particular,
-Grafana's opt-in inline write proposal is documented under the
-[Grafana owner](../../services/hands/observability/grafana/README.md);
-it does not enable or require inline approvals for any other Hand.
+## Runtime and deployment boundaries
 
-Follow the [canonical MCP catalog contract](tool-catalog.md) for semantic deduplication, explicit target selection and managed capability exposure.
+Provider credentials and execution policies remain with their enforcing Hands.
+The Control Panel administers them through authenticated private owner APIs;
+it does not resolve credentials for MCP calls or read another Hand's schema.
+Gateway owns the durable public MCP invocation journal. Server combines files,
+terminal execution and jobs; do not create separate Files, Terminal or Curl
+MCP services. Internal Hand `/mcp` endpoints are not public Gateway paths.
 
-## Knowledge family
-
-The independent `knowledge` category is not limited to software development.
-Skills Manager is its first implemented Hand; do not advertise planned
-services as connected or allocate public MCP identities before implementation.
-
-The intended functional boundaries for future design are:
-
-- **Skills:** versioned, explicitly approved instructions, references and
-  workflow policies, discoverable and readable by agents.
-- **Documentation:** authoritative documents and repository references with
-  source attribution, versioning, permissions and full-content access.
-- **Knowledge and retrieval:** indexed source material, metadata filters,
-  lexical and semantic search (a vector index is a possible derived store,
-  not the authoritative document or approval record). Preserve exact source
-  references and support reindexing after changes.
-- **Work context:** scoped decisions, task state, outcomes and resumable work.
-  Store or reference relevant actions and evidence; do not duplicate or
-  replace the authoritative MCP invocation audit, Git history or Server job
-  records.
-
-These responsibilities may become independently owned services after their
-contracts and access scopes are designed. They share a navigation family,
-not an implicit trust boundary or a required monolithic database. Imported
-documents, retrieved context and agent-generated notes remain distinguishable
-from operator-approved instructions. Retrieval does not grant tool permissions.
-Knowledge administration uses Control Panel API as a client of the owning
-service. Skills Manager owns its registry and private management API; neither
-MCP reads nor registry persistence requires a running Control Panel. See the
-[registry migration procedure](../../services/hands/skills-manager/README.md#existing-registry-cutover)
-before replacing the transitional Control Panel-owned deployment.
-
-## Briareus MCP-specific failure prevention
-
-Before high-risk MCP operations (checkout, publish/merge, OAuth reconnect,
-browser mutation, privileged Coolify calls) read the relevant preventive
-checks from [MCP failure diagnosis](troubleshooting/README.md).
-On failure or uncertainty, select only the matching guide. Each links
-to the single owner and grounded incidents. These are
-**Briareus-specific** lessons, not copies of general terminal/Git practices.
-AI Agent Workflow remains a completely independent universal Skill library.
-
-Service-owned Compose entrypoints define **possible deployments**, not their real-time health. Verify live availability before selecting a Hand; use [Serena](semantic.md) for semantic code navigation and refactoring when appropriate. Analyzer-G and Analyzer-R are separate Hands, not one legacy Analysis stack.
-
-The [service directories](../../services/hands/) own their Compose entrypoints, builds and directory-only watches. The public MCP connection instructions are [here](../mcp-connections.md); internal Hand `/mcp` endpoints must not be confused with Gateway's public path. Do not introduce independent Files, Terminal, Curl, root MCP bridge, aggregate Web/Observability or DevTools MCP services.
+Each service/Hand owns its Compose entrypoint, image/build inputs, lockfile and
+Watch Path. A shared-library change affects only its actual consumers. Use the
+[service directory](../../services/hands/) and the specific owner README rather
+than copying service inventories into this document.

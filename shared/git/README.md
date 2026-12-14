@@ -13,8 +13,9 @@ Cargo locks remain independent; there is no cross-provider source dependency.
 - `local_git.rs`: checkout, account/remote-bound authorization, protected branches,
   publication and bounded credential refresh signaling. Git remains the local transport.
 - `policy.rs`: deployed GitHub/GitLab read current policy directly from their
-  revisioned owner-local PostgreSQL tables; account directory fixtures are
-  in-process and reject legacy Panel callbacks; there is no runtime Panel policy HTTP fallback.
+  revisioned tables in the consuming Hand's schema in the node's shared
+  PostgreSQL database; account directory fixtures are in-process and reject
+  Panel callbacks; there is no runtime Panel policy HTTP fallback.
 - `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP handlers, embedded resources/prompts,
   explicit local/private launch, discovery and telemetry composition.
 
@@ -22,9 +23,9 @@ Provider-specific REST/GraphQL behavior stays in the owning Hand. Shared HTTP,
 account resolution, credential-scoped pools, bounded downloads and telemetry
 are owned by `shared/hand-core`; private HTTP by `shared/mcp-runtime`.
 Gateway owns public MCP invocation audit, not the Git Hands or Control Panel.
-Runtime authority is owner-local PostgreSQL for GitHub/GitLab.
-The Panel remains an optional administrative client and a retained legacy
-recovery source, not a mandatory account or policy endpoint. The common layer
+Runtime authority is the selected GitHub/GitLab Hand's schema in the node's
+shared PostgreSQL database. The Panel is an optional authenticated
+administrative client, not a credential broker or runtime policy endpoint. The common layer
 never replaces actual provider authorization. Coolify watches only the existing
 service-owner directory, while CI checks its actual shared dependencies.
 
@@ -124,12 +125,9 @@ revocation and audit acceptance. Shared native tests cover real Git checkout,
 publication/lease, binary encoding, and authorization guards. JSON contract
 fixtures are independent test data, not a second executable implementation.
 
-The migration's isolated real Gateway/Panel SQLite/Valkey acceptance was run
-before production cutover (see issue #569). The generic cross-service tests
-remain with their owners. The modern MCP Gateway mismatch is tracked separately
-in #571; this crate does not own public ingress or Gateway protocol adaptation.
-Actual deployment, upstream rights and authenticated consumers must be checked
-separately from local fixture tests.
+Local fixtures verify provider contracts and Git behavior; they do not prove
+upstream account rights or authenticated deployed consumers. Gateway owns
+public ingress and MCP protocol adaptation; this crate owns neither.
 
 Selected provider resource/credential rejections can be classified as
 caller errors without changing the HTTP status, tool result or authorization.

@@ -1,6 +1,6 @@
 # Grafana-only inline write prompts — Briareus V1
 
-**Owner: Grafana Hand only (2026-12-11).** This is **not a platform-wide
+**Owner: Grafana Hand only.** This is **not a platform-wide
 Briareus approval policy**. Do not apply it to Server, GitHub, GitLab,
 Coolify, SigNoz, Playwright, or any other Hand. They retain their own
 authorization contracts, without extra inline prompts from this document.

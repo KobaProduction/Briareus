@@ -1,10 +1,11 @@
 # GitHub and GitLab Hands
 
 The GitHub and GitLab Hands resolve accounts and policies from their own
-PostgreSQL owner schemas. Control Panel UI/API are optional administration
-clients, not MCP authorization services. The #594 owner cutover is part of
-shared `v1`; the remaining cold-start acceptance caveat is documented by
-[core runtime](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07).
+schemas in the node's shared PostgreSQL database using the reusable
+[provider-account contract](../../shared/provider-accounts/README.md).
+Control Panel UI/API are optional administration clients, not MCP
+authorization services. The accepted #594 runtime-independence scope is
+recorded in [core runtime](../core/runtime.md#runtime-independence-from-control-panel).
 
 **Catalog:** `github`, `gitlab`. **Sources:** [GitHub](../../services/hands/svc/github/README.md), [GitLab](../../services/hands/svc/gitlab/README.md).
 
@@ -125,7 +126,7 @@ local-first mutation policy. Provider clients implement native REST/GraphQL
 operations and retain their provider-specific permissions and data models.
 Refresh both MCP catalogs after upgrading; shared schemas use canonical
 repository/number/run identifiers, while native-only operations retain their
-own fields. See the linked Hand contracts for migration details.
+own fields. See the linked Hand contracts for current usage and provider-specific behavior.
 
 GitLab supports native approvals, review requests, discussions and notes,
 reviewer assignment, rebase, draft/ready state, pipelines, jobs, commit

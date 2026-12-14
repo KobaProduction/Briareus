@@ -71,7 +71,10 @@ The current UI Kit uses these provenances (the `components.json` shadcn-vue file
 | Dense data tables | TanStack Table + TanStack Virtual with repository-owned `DataTable`, `PaginatedTable`, `VirtualInfiniteTable` UI |
 | Inputs and forms | Native labelled HTML controls or existing Ant components, no separate generic form runtime |
 
-The centralized `shared/api`, `shared/services` and i18n catalogs still contain some domain-specific types and names. Those are existing cross-cutting infrastructure and migration debt, **not** evidence that the whole application has completed entity-layer ownership. FSD cleanup must preserve the Gateway identity and account/permission boundaries.
+The `shared/api`, `shared/services` and i18n catalogs contain cross-cutting
+contracts used by multiple UI features. Keep domain-specific state with its
+owning entity/feature where practical, and preserve Gateway identity and
+account/permission boundaries when changing these shared interfaces.
 
 ### Server-state ownership and TanStack Query decision (#598)
 
@@ -236,7 +239,7 @@ real account credentials or ZITADEL sign-in were exercised.
 
 ### Dashboard MCP activity and Workspace (#598)
 
-Follow the [binding interactive administration and event-delivery rule](../../../docs/core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09).
+Follow the [binding interactive administration and event-delivery rule](../../../docs/core/runtime.md#interactive-administration-and-owner-events).
 The Dashboard and MCP Calls subscribe to one authenticated `gateway.calls`
 WebSocket topic; they do not initiate read requests on timers. The Control Panel
 API reads the Gateway recent snapshot once per node every five seconds and

@@ -16,7 +16,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Playwright | `BROWSER_CLICK_TIMEOUT_MS`, CDP connect/reconnect and idle cleanup settings | Runtime behavior, not Chromium cgroup |
 | radare2 Hand + external engine | `RADARE2_ENGINE_TOKEN` (dedicated protected credential), private `RADARE2_ENGINE_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
 | Appium Hand | Existing node `POSTGRES_*`, existing shared `BRIAREUS_SERVICE_TOKEN` for inbound Panel administration | Appium owns revisioned profiles in its own schema; API is an authorized editor, not runtime storage. No static profile seed or external file bind |
-| Hands | Provider account selectors, scoped policies and upstream URLs | Provider credentials and current runtime policies are owner-local; historical Panel copies are protected recovery data pending #594 cleanup; follow [runtime ownership](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) for secure owner-scoped migration |
+| Provider Hands | Provider account selectors, scoped policies and upstream URLs | Credentials and runtime policies are stored in each Hand's schema in the node's shared PostgreSQL database through the shared provider-account contract; the Panel is an authenticated management client. Follow [runtime ownership](../core/runtime.md#runtime-independence-from-control-panel) |
 
 For a shared external OIDC provider, put the **non-secret** `OIDC_ISSUER_URL` in
 Team Shared Variables and supply it to each explicitly authorized consuming
@@ -24,7 +24,7 @@ Gateway through its own `${OIDC_ISSUER_URL:?}` application variable
 (reference `{{team.OIDC_ISSUER_URL}}`). The common `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_ROLES_ORGANIZATION_ID`, `OIDC_JWT_ALGORITHMS`, and `OIDC_TOKEN_VERIFICATION` belong at project scope, with runtime-only `{{project.KEY}}` references. Environment scope is for node-specific values. Verify actual equality and ownership before consolidating existing credentials. Role mappings and scopes are derived; the supported verification strategy and algorithm allowlist preserve the deployed policy.
 Do not place ZITADEL admin credentials or resource-server introspection
 credentials at Team scope solely because the issuer URL is shared. Team Shared
-values are not inherited automatically; check each reference at cutover.
+values are not inherited automatically; check each reference when changing scope.
 
 Configured public addresses, node names and non-secret deployment labels belong to application runtime variables. Secret **values** must be protected; no raw tokens/keys in Git, docs, logs, pasted commands, or build artifacts. OIDC external HTTPS, audience and project-role semantics: [OIDC](../oidc.md), [MCP OAuth](../oauth-chatgpt.md).
 

@@ -25,14 +25,14 @@ is an example, not a required schema for other domains.
 
 Large catalogs may have administrator-managed categories and individual
 tool exclusions. One owning Hand controls the authoritative policy; follow
-the [runtime independence contract](../core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07).
+the [runtime independence contract](../core/runtime.md#runtime-independence-from-control-panel).
 Administration is a client of the owner, not a runtime dependency. A profile
 or group selection must not duplicate tools per target/account or implicitly
 grant write permission. Keep the supported inventory distinct from the
 effective published inventory.
 
 By default, Hands publish policy-admitted capabilities in `tools/list`.
-**Grafana module/permission separation (operator correction 2026-12-11):**
+**Grafana module/permission separation:**
 the module switch alone controls tool discovery. Enabling a module publishes
 all its registered read **and write** tools, regardless of permission to
 execute them; disabling it removes every tool in that module. Individual

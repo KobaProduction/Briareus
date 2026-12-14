@@ -21,7 +21,8 @@ The full native binary integration tests now start an isolated disposable
 PostgreSQL cluster on 127.0.0.1 with a random port and synthetic credentials.
 The test runner must supply `BRIAREUS_TEST_PG_BIN_DIR` containing `initdb` and
 `pg_ctl`. No production PostgreSQL URL or application key is accepted.
-The fixture stages one owner-local account, activates the store, starts the
+The fixture stages one Coolify Hand account in its schema in shared PostgreSQL,
+activates the store, starts the
 real Coolify Hand without `CONTROL_PANEL_URL`, verifies MCP operations and
 provider failures, then checks that no account calls reached the legacy
 Panel mock. Revocation and credential revision are changed in PostgreSQL.

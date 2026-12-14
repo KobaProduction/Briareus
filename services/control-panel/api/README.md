@@ -7,7 +7,7 @@ cached snapshots and authenticated HTTP/realtime contracts. Gateway owns
 public MCP invocation audit, including durability and history. PostgreSQL provider account and Git/SigNoz policy administration are
 delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
-[native schema](migrations/README.md); revisions 0008–0009 retire Panel audit and historical owner-compatibility tables. No Python runtime is needed.
+[native schema](migrations/README.md). No Python implementation runtime is used by this Rust API.
 
 The [Skills Manager Hand](../../hands/skills-manager/README.md) stores only
 current validated GitHub library contents in its own PostgreSQL schema. The
@@ -72,14 +72,10 @@ revision; missing or changed accounts cannot retain a previous grant.
 Rule writes and test notification delivery are separately authorized and
 initially disabled.
 
-The old private Panel MCP audit ingestion routes `/internal/events`,
-`/internal/events/batch` and `/internal/events/recent` are retired: new
-invocations are recorded only by Gateway. Revision 0008 deletes obsolete
-`invocations` and `management_config` transactionally. Revision 0009 also
-deletes the previous Panel account/policy/Skills copies after validating
-the exact 0008 schema. Neither production reader nor writer uses the
-retired private `/internal/accounts*` or `/internal/runtime-settings/*`
-routes; authenticated Skills Manager reader proxies remain available.
+Gateway is the sole owner of public MCP invocation audit. The Panel API is a
+read-only administration client for that journal and administers provider
+accounts/policies through authenticated private Hand contracts. It does not
+own or resolve provider credentials for MCP execution.
 
 Realtime fanout is bounded. If a WebSocket receiver falls behind its event
 queue, close it with 1013 rather than silently dropping events. Fresh
@@ -185,28 +181,17 @@ an explicit unavailable event while preserving the previous snapshot; the
 Gateway still executes and journals without the Panel running. Individual
 HTTP GETs are reserved for explicit older-history pagination. This is the
 bounded interim reconciliation mode of the [binding interactive administration
-rule](../../../docs/core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09).
+rule](../../../docs/core/runtime.md#interactive-administration-and-owner-events).
 
-## Transitional Gateway-owned MCP audit reader (#594)
+## Gateway-owned MCP audit reader
 
-The API exposes authenticated, read-only
-`GET /admin/api/calls/gateway?cursor=<byte-offset>&max_bytes=<2048..65536>`.
-It delegates to Gateway's existing private service-token connection at
-`GET /internal/audit/v1/events`, validates the bounded owner response and
-returns it with the same admin identity and `no-store` protections as the
-other `/admin/api/*` routes. This is a separate view of Gateway-owned
-append-only records; the API does not write into Gateway's audit store or
-make Gateway execution depend on this read. An additional authenticated read-only endpoint,
-`GET /admin/api/calls/gateway/recent?limit=<1..100>&before=<optional-start-offset>`,
-forwards Gateway's bounded cursor-paginated retained history plus cumulative
-`total_calls`, without exposing client IDs, subjects, request arguments or
-response bodies. This endpoint requires the corresponding Gateway
-revision before the current-calls UI is rolled out. The old `/admin/api/calls`
-read/delete and `/admin/api/calls/stream` endpoints are retired with the
-obsolete browser archive. Historical `public.invocations` and `management_config` are removed by
-revision 0008. Revision 0009 removes 13 additional old Panel account,
-policy and Skills-registry tables, preserving `cached_snapshots`,
-the authenticated administrative API and owner-local account/policy state. The Panel audit
-retention worker, source module, logging settings, cleanup endpoint and
-`mcp.calls` realtime topic are retired; Gateway alone owns current audit. Read cursor refers to whole NDJSON lines, not event
-counts; interruption preserves unmatched `started` events as unknown.
+The API exposes authenticated, read-only Gateway journal views under
+`/admin/api/calls/gateway`. It delegates to Gateway's private service-token
+endpoint, validates bounded owner responses and returns them with the same
+admin identity and `no-store` protections as other administration routes.
+The recent-history view uses Gateway's cursor-paginated retained journal and
+cumulative `total_calls`; it does not expose client IDs, subjects, request
+arguments or response bodies. Cursor offsets refer to complete NDJSON lines.
+The API does not write, delete or retain Gateway audit records and does not
+make MCP execution depend on this read. Interrupted `started` events remain
+explicitly unknown rather than being presumed successful.

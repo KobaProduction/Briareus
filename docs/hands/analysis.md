@@ -9,7 +9,7 @@
 | radare2 (`radare2`) | Thin Rust MCP client of the independently deployed native radare2 engine | [README](../../services/hands/radare2/README.md) |
 | Ghidra (`ghidra`) | Native Rust owner of Java Ghidra workers, projects, jobs and transfers | [README](../../services/hands/ghidra/README.md) |
 
-## Integration boundary — operator decision, 2026-12-06
+## Integration boundary
 
 The platform's acceptance target is **complete, usable MCP access to native
 analysis capabilities**, not perfect recovery of a particular binary or
@@ -28,7 +28,7 @@ projects the public semantic vocabulary.
   native references and actual runtime observations.
 - Accept a platform capability with representative positive, negative and
   persistence tests through the public MCP. Real corpus runs demonstrate
-  applicability and diagnostics; exact historical function counts or complete
+  applicability and diagnostics; exact function counts or complete
   recovery of every indirect target are not MCP release gates. Unresolved
   native analysis is a reported outcome, not automatically a platform defect.
 - If a native capability is missing or fails despite a correct contract,

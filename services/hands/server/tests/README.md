@@ -10,9 +10,9 @@ cargo test --locked --manifest-path scripts/compose-native/Cargo.toml
 Service-local behavior belongs in this directory. Cross-service authority, telemetry and deployment contracts are owned by `tests/integration/contracts`; test helpers are in `tests/support`. The runner resolves each service and shared module from its independent source root.
 
 
-## Native Server migration acceptance
+## Native Server integration acceptance
 
-Run in the isolated migration worktree before any rollout:
+Run the focused Server contracts locally against disposable fixtures:
 
 ```sh
 cargo fmt --check --manifest-path services/hands/server/Cargo.toml
@@ -25,7 +25,7 @@ cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --check
 
 The `native_wire.rs` Rust integration test starts the actual Server binary on
 loopback with disposable workspace/home/cache directories and a disposable
-native PostgreSQL cluster containing the owner-local terminal policy.
+native PostgreSQL cluster containing the `server_hand` terminal policy.
 Set `BRIAREUS_TEST_PG_BIN_DIR` to a directory containing `initdb` and `pg_ctl`
 (or install PostgreSQL development tools exposing `pg_config`). The test never
 connects to production Postgres or reads real secrets. It uses synthetic
@@ -35,19 +35,18 @@ HTTP callback; runtime terminal policy is read exclusively from its PostgreSQL
 owner store. Runtime policy writes use the Server private, authenticated CAS API.
 The dedicated Server CI workflow uses only native Rust tools and does not install Python or uv. It
 verifies the 31 captured tool schemas, tool dispatch, Skills/resources,
-prompt and fallback, owner-local PostgreSQL terminal policy updates,
+prompt and fallback, Server Hand PostgreSQL terminal policy updates,
 stale revision rejection, dynamic shared policy and process admission,
 discovery lease registration/withdrawal, audit metadata and all three OTLP
 signals. Native tests exercise real local Git publication, PTY/process
-cleanup, old job metadata, shared mount behavior, symlink races, and
+cleanup, retained job metadata, shared mount behavior, symlink races, and
 streamed HTTPS attachments against an isolated TLS fixture. The fixture
 resolver does not change the production public-address validation.
 
 The native suite also exercises the actual native Control Panel administrative router
 against the Rust endpoint, including overview, job status/tail, cancellation,
-deletion, cleanup and workspace deletion. The legacy Python runtime and its
-service-local tests have been retired; their recoverable source remains in
-Git history. The native regression suite is the Server acceptance authority.
+deletion, cleanup and workspace deletion. The native regression suite is the
+Server acceptance authority.
 `native_toolchains.rs` exercises the compiled original-name decorator with
 isolated native executable fixtures: argv/exit/JSON passthrough, explicit
 overrides, managed Cargo build-dir, cleanup leases, private Files paths, native Cargo ownership records,
@@ -76,7 +75,7 @@ opt-in Docker acceptance. It creates a disposable volume, verifies the
 actual image entrypoint, repeated startup, same-mount hardlinks, native
 decorator output and rejection of an unsafe cache parent. It never uses the
 production workspace or network.
-The fixture also verifies Gradle and Maven migration by inode, preserved
+The fixture also verifies Gradle and Maven cache relocation by inode, preserved
 private settings, and repeat startup. Native process tests cover JDK/SDK
 detection, Gradle Wrapper environment defaults, explicit overrides, and
 CMake's ccache launcher defaults. Decorator tests distinguish compiler
@@ -95,5 +94,5 @@ with:
 cargo test --locked --manifest-path services/hands/server/Cargo.toml --test native_process short_exec_latency_sample -- --ignored --nocapture
 ```
 The sample measures local process-runtime latency, not Gateway/network latency.
-The canonical route is `/infrastructure/server/mcp`; keep the stable service
-ID, private endpoint and existing volume mounts across the cutover.
+The canonical route is `/infrastructure/server/mcp`; preserve the stable
+service ID, private endpoint and existing volume mounts across releases.

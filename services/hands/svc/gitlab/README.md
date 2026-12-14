@@ -2,7 +2,7 @@
 
 Independent GitLab MCP Hand. Its production runtime resolves accounts
 and mutable Git policy from the `gitlab_hand` PostgreSQL schema. It does not
-contact Control Panel API or access legacy Panel tables to authorize a call.
+contact Control Panel API or access another Hand's schema to authorize a call.
 
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
