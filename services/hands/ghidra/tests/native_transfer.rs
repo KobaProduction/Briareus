@@ -8,7 +8,10 @@ use axum::{
 use briareus_ghidra::{
     engine::{Engine, EngineError},
     projects::{Project, ProjectPool},
-    transfer::{ExportProgram, ImportFile, ImportFirmwareSection, InventoryFirmware, Transfers},
+    transfer::{
+        ExportProgram, ImportFile, ImportFirmwareSection, InventoryFirmware, RestoreProject,
+        Transfers,
+    },
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -143,6 +146,16 @@ async fn fixture_import_file(State(s): State<Arc<Fixture>>) -> Response {
     result
 }
 
+async fn fixture_restore_project(
+    State(state): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    state.opened.store(false, Ordering::SeqCst);
+    let name = args["project_name"].as_str().unwrap();
+    Json(json!({"success":true,"project":name,
+        "project_path":format!("/projects/{name}.gpr")}))
+}
+
 async fn fixture_get_storage_info() -> Json<Value> {
     Json(json!({"file_root":{"path":"/artifacts"}}))
 }
@@ -203,6 +216,7 @@ fn transfer_import_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> 
             post(fixture_import_firmware_section),
         )
         .route("/import_file", post(fixture_import_file))
+        .route("/restore_project", post(fixture_restore_project))
 }
 
 fn transfer_export_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
@@ -356,6 +370,37 @@ async fn firmware_inventory_uses_verified_workspace_stage_and_cleans_up() {
     assert_eq!(result["result"]["corpus_complete"], false);
     assert_eq!(state.cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(state.imported.load(Ordering::SeqCst), 0);
+    task.abort();
+}
+
+async fn restore_fixture(transfers: &Transfers, pool: &ProjectPool, id: &str) -> Value {
+    transfers
+        .restore_project(
+            pool,
+            RestoreProject {
+                project_id: id.into(),
+                workspace_path: "input.bin".into(),
+                project_name: "fixture_restored".into(),
+                parent_dir: String::new(),
+            },
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn restored_project_releases_session_and_confirms_stage_cleanup() {
+    let (state, pool, id, task) = setup(Fault::Success).await;
+    let (_dir, transfers) = workspace();
+    let result = restore_fixture(&transfers, &pool, &id).await;
+    assert_eq!(result["result"]["success"], true);
+    assert_eq!(result["result"]["session"], "available");
+    assert_eq!(result["transfer_cleanup_error"], "");
+    assert_eq!(state.cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        pool.session_info(&id).await.unwrap()["session"],
+        "available"
+    );
     task.abort();
 }
 

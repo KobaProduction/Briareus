@@ -264,14 +264,20 @@ pub(crate) async fn cleanup_stage(lease: &mut ProjectLease<'_>, stage: &str) -> 
     if !lease.confirmed() {
         return "Stage retained: native request outcome unknown";
     }
-    match stage_post(
-        lease,
-        "/artifact_stage_cancel",
-        body(json!({"stage_id":stage})),
-        REQUEST,
-    )
-    .await
-    {
+    // A verified archive restore releases its project session. Stage cleanup
+    // is worker-scoped and must also work in the confirmed idle state.
+    let query = BTreeMap::new();
+    let args = body(json!({"stage_id":stage}));
+    let result = lease
+        .request(NativeCall {
+            method: Method::POST,
+            path: "/artifact_stage_cancel",
+            query: &query,
+            body: Some(&args),
+            timeout: REQUEST,
+        })
+        .await;
+    match result {
         Ok(response) if stage_cancel_confirmed(&response, stage) => "",
         _ => "Stage cleanup not confirmed",
     }
