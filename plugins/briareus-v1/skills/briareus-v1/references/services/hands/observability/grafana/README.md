@@ -3,9 +3,9 @@
 Independent native MCP backend for Grafana, exposed by the Gateway at
 `/observability/grafana/mcp`. Register a Grafana service account token and
 base URL through the administrator UI. The deployed Hand resolves `account_id` from its encrypted
-`grafana_hand.owner_accounts` table and enforces its independent
-owner-local tool policy. The Tambov migration and two activated accounts were
-verified through the private owner contract on 2026-12-09. It does not
+`grafana_hand.owner_accounts` table in the node's shared PostgreSQL database
+and enforces its Hand-owned tool policy. The Panel administers accounts and
+policy through the private owner contract. It does not
 resolve provider credentials through Control Panel API.
 No provider credentials are exposed to agents.
 
@@ -97,8 +97,8 @@ enabled category. Group switch, exclusions, writes and dependencies intersect.
 The Hand checks its classified inventory against actual tool metadata at
 startup. Policy reads fail closed on owner-storage failure, not on absence of
 Control Panel. Account resolution uses Grafana Hand-owned encrypted account state, independently
-of the Control Panel. Owner-local provider credentials and policy remain
-authoritative without the administration UI/API. Public MCP invocation audit has moved
+of the Control Panel. Grafana Hand-owned provider credentials and policy
+remain authoritative without the administration UI/API. Public MCP invocation audit has moved
 to Gateway; Grafana continues direct OTLP export and owner-managed policy.
 
 The connection editor shows compact rows for enabled modules; disabled modules

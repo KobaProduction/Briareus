@@ -9,10 +9,9 @@ Gateway retains the external OIDC boundary.
 
 The independently built [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
 provider owns the upstream Python distribution and its multi-project stdio
-children in a separate private container. The former Briareus-owned Engine source and image recipe have been retired.
-There is no Briareus-owned Engine application: the separate upstream provider
-is a prerequisite of this Hand, not one of V1's 18 core/Hand resources (see
-[ADR 0005](../../../docs/decisions/0005-external-native-providers.md)). The
+children in a separate private container. There is no Briareus-owned Engine application: the separate upstream provider
+is a prerequisite of this Hand and retains its own runtime, state and release
+lifecycle (see [ADR 0005](../../../docs/decisions/0005-external-native-providers.md)). The
 Hand opens an authenticated-by-UID Unix socket in the existing private Serena
 state volume. No TCP listener, extra public MCP identity, or new shared secret
 is introduced. The Hand's workspace mount is read-only; the upstream provider

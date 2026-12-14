@@ -1,17 +1,17 @@
 # Briareus V1 — agent entrypoint
 
-**Scope:** this file applies to source on branch `v1`. The separate `v2` branch has its own architecture and agent policy. For Git and Server workspace operations, read [the active V1 Git/worktree policy](docs/operations/git-and-worktrees.md) before acting. That document owns the canonical checkout name, repository reuse, worktrees and cleanup; do not rely on a parent workspace file.
+**Scope:** this file applies to the actively developed source on branch `v1`. V2 is a retired experimental prototype; do not maintain its code, deploy it or use its `AGENTS.md` as V1 implementation authority. Only selected concepts from V2 documentation may be considered as optional future directions in [product direction](docs/core/product-direction.md). For Git and Server workspace operations, read [the active V1 Git/worktree policy](docs/operations/git-and-worktrees.md) before acting. That document owns the canonical checkout name, repository reuse, worktrees and cleanup; do not rely on a parent workspace file.
 
 ## Read by ownership, not by filename search
 
-1. For any change: [project introduction](README.md), [documentation index](docs/README.md), and [core runtime architecture](docs/core/runtime.md).
+1. For any change: [project introduction](README.md), [documentation index](docs/README.md), and [core runtime architecture](docs/core/runtime.md). For architectural changes also read [V1 architecture principles](docs/core/architecture-principles.md).
 2. For public ingress, UI, API or shared dependencies: [core services](docs/services/README.md), then the corresponding service's `README.md`.
 3. For MCP behavior, browser, Git, files/jobs, analysis, telemetry or semantic tools: [Hands](docs/hands/README.md), then the specific Hand's `README.md`.
 4. For Compose/Coolify, identity configuration, Git and data changes: [operations](docs/operations/README.md) and [deployment owner](https://github.com/KobaProduction/Briareus/blob/v1/deploy/README.md).
 5. For migrations/tests: [test contracts](https://github.com/KobaProduction/Briareus/blob/v1/tests/README.md), [API test backends](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md) and [local quality gate](docs/operations/testing.md).
 
 For Control Panel operational views follow the binding
-[interactive administration event-delivery contract](docs/core/runtime.md#interactive-administration-and-owner-event-delivery--operator-decision-2026-12-09):
+[interactive administration event-delivery contract](docs/core/runtime.md#interactive-administration-and-owner-events):
 use authenticated owner snapshots and shared events rather than per-tab polling
 or redundant Refresh actions. This decision is independent of #594 runtime
 migration and does not make the Panel a required MCP service.
@@ -32,14 +32,14 @@ Read any adjacent owner domain required by the change; never substitute a histor
 
 ## Version and runtime boundaries
 
-- V1 has **four core services** and **optional MCP Hands** (discover owners by their own `docker-compose.yaml` under `services/`). Source presence does not mean deployed or healthy.
-- **Control Panel UI/API must be removable from the runtime.** Follow the binding [runtime independence contract](docs/core/runtime.md#mandatory-runtime-independence--operator-decision-2026-12-07) and [ADR 0004](docs/decisions/0004-v1-runtime-independence.md). Existing account/policy/audit coupling is migration debt (#594), not a pattern for new Hands. No independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
-- V2 Node/Infrastructure/Cedar/grant architecture must not be silently mixed into V1. Live deployment details need independent Coolify/consumer verification.
+- V1 has independently deployed core services and **optional MCP Hands** (discover the current catalog from their own `docker-compose.yaml` under `services/`). Source presence does not mean deployed or healthy.
+- **Control Panel UI/API are optional administration clients, not MCP runtime dependencies.** Follow the accepted [runtime independence contract](docs/core/runtime.md#runtime-independence-from-control-panel) and [ADR 0004](docs/decisions/0004-v1-runtime-independence.md). Provider credentials and policies remain with their enforcing Hands; Gateway owns public invocation audit. No independent Management service. **Server Hand** owns files, terminal and jobs; no separate Files/Terminal/Curl MCP services. `curl` is only an optional terminal utility. The external identity provider owns human sign-in/tokens.
+- V2 proposals such as Teams, logical Projects, platform-wide human roles, cross-Hand AgentSessions, centralized Node management and platform-wide approval modes are optional future directions, not current V1 requirements. Existing Playwright browser sessions and Hand-specific permission policies remain current V1 capabilities; do not generalize them into a platform-wide model. Do not port V2 Python source, Rauthy, Node Access/Cedar runtime, separate Files/Terminal Hands or mandatory gRPC/WSS architecture.
 
-## Implementation language — mandatory operator decision 2026-12-07
+## Implementation language
 
 - **Do not add Python code to Briareus V1.** New Briareus-owned backend, Hand, CLI, build/deployment tooling, generators, scripts, adapters, wrappers and native test harnesses must use Rust. UI remains TypeScript; declarative configuration and ordinary shell command orchestration are not a new implementation runtime. Do not introduce Python launchers for Rust tools.
-- The former Briareus-owned Python CLI, contract harness and Serena Engine have been retired: native Rust owns Briareus tooling and the independently versioned [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp) fork owns upstream Serena. The completed migration is recorded in [#597](https://github.com/KobaProduction/Briareus/issues/597). The existing native aggregate quality gate includes a small `.py` source-inventory check; it is not a separate CI framework. Preserve mandatory validation and do not recreate Python tooling.
+- Briareus-owned backend, Hands, CLI, build/deployment tooling, generators and native test harnesses use Rust; the UI uses TypeScript/Vue. The external Serena provider is independently maintained and retains its own runtime. The Server Hand may execute user-owned Python projects; that does not make Python part of Briareus implementation. Preserve the existing native Quality Gate and do not introduce a Python implementation layer.
 - Briareus V1 has **no `engines/` service family, owned Engine Docker application or Python source**. Native provider runtimes (Serena, Java Ghidra, radare2) remain independently owned dependencies of their Hands, not extra Briareus services. Their upstream languages are outside the Briareus implementation-language rule; the general-purpose Server toolchain may still run users' Python projects. See [ADR 0005](docs/decisions/0005-external-native-providers.md).
 
 ## Serena semantic code analysis — mandatory for refactoring
@@ -72,11 +72,11 @@ not require starting Serena for a purely textual or administrative task.
 
 ## Native analysis integration scope
 
-For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary--operator-decision-2026-12-06).
+For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary).
 MCP capability completeness is not perfect native analysis. Keep engine
 algorithm development and board-specific recovery outside ordinary integration.
 
-## GitHub issue hygiene — mandatory operator decision 2026-12-07
+## GitHub issue hygiene
 
 **Work in the existing task; do not create an issue for every step.** An issue
 tracks a deliverable or an independently managed long-lived decision, not a

@@ -14,4 +14,4 @@ Specialized references remain available where relevant: [repository map](reposit
 
 The **service-owned Compose entrypoints**, not a handwritten deployment registry or Hand count, determine deployable resources. Read the owner service README for implementation details, [operations](operations/README.md) before changes to infrastructure, and [the root agent instructions](../AGENTS.md) before development.
 
-For `v2`, switch to that branch and use **its** `AGENTS.md` and `docs/README.md`. V2 requirements are not V1 deployment instructions.
+**V2 is retired.** Its former branch was removed after the complete source history was preserved in the annotated Git tag [`archive/v2-final-2026-12-14`](https://github.com/KobaProduction/Briareus/tree/archive/v2-final-2026-12-14). Do not use its `AGENTS.md`, Python source, Rauthy assumptions or implementation workflow as V1 authority. Selected concepts are summarized as optional future directions in [V1 product direction](core/product-direction.md); they are not an approved roadmap.

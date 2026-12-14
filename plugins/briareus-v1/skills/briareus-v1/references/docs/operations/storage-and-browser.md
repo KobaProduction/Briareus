@@ -12,7 +12,7 @@ Several resources use the same explicitly mounted **V1** persistent files; other
 
 Do not attach two independent node environments to the same writable physical data volume merely because their names match. New V1 installations require distinct, reviewed external volume names, node network and Destination. Preserve existing volume identities when changing an application's display name.
 
-## Server storage provisioning and migration
+## Server storage layout and permissions
 
 Keep project source, project-local dependencies and artifacts under
 `projects/<repository-name>`; use `toolchains/` for intentionally shared
@@ -44,17 +44,12 @@ The local launcher provisions a fresh installation and refuses to bypass an
 existing `home/agent` or separate terminal-home volume. Standalone/Coolify
 operators provision the actual node's volume before deploying.
 
-For an existing same-volume `home/agent`, validate the new Compose, exact
-volume, ownership, consumers and absence of active Server jobs/execs. Stop
-Server and other state writers, then rename the old subdirectory to
-`.state/server` on that same filesystem, preserving its inode and metadata.
-Remove only the now-empty `home` parent. Do not create an empty replacement
-or a second copy of mutable state. For a separate legacy terminal-home
-volume, copy with metadata and hardlinks while writers are stopped; compare
-the copy and retain that volume until acceptance. Keep the prior image and
-configuration available for rollback: with writers stopped, restore the old
-subpath if the deployment must be reverted. Do not remove private state,
-credentials or retained job records as part of cache cleanup.
+The existing node workspace uses this layout. A normal Server redeploy must
+reuse the same physical volume and preserve `/home/agent` state, job metadata,
+credentials and project data; it must not copy, reset or relocate them.
+Any future layout change requires a separately reviewed owner migration based
+on the actual volume, mounts, active consumers and recoverability. Do not turn
+a routine image update into a storage migration.
 
 Verify the persisted Coolify Compose has three mounts of the same workspace
 volume: the root, `.state/server`, and `caches/server/data`. The latter

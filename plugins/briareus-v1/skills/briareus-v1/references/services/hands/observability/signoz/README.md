@@ -3,9 +3,9 @@
 The native SigNoz Hand provides 19 tools for telemetry and account-scoped alert management on
 `/observability/signoz/mcp` through Gateway. Its canonical private service is
 `signoz-mcp-hand`. In deployed V1, credentials and alert grants
-are read from the owner-local `signoz_hand` schema rather than Panel API.
-Tambov's two accounts and current SigNoz grants were transferred to its
-owner tables without rotating credentials. Tambov deployment and real read-only MCP calls have been accepted; the
+are read from the `signoz_hand` schema in the node's shared PostgreSQL
+database rather than Panel API. The SigNoz Hand owns its account records and
+alert grants; the Panel administers them through its private API. Tambov deployment and real read-only MCP calls have been accepted; the
 full 14-Hand cold-start-without-Panel/extended-outage matrix remains open.
 
 ## Runtime contract

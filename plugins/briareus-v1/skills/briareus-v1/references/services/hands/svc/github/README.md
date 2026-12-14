@@ -2,7 +2,7 @@
 
 Independent GitHub MCP Hand. Its production runtime resolves accounts
 and mutable Git policy from the `github_hand` PostgreSQL schema. It does not
-contact Control Panel API or access legacy Panel tables to authorize a call.
+contact Control Panel API or access another Hand's schema to authorize a call.
 
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
@@ -115,8 +115,9 @@ reauthorizes the current account before using local Git.
 ## Rust module boundaries
 
 `src/provider.rs` owns GitHub account authority, installation-token lifetime and
-selection of read versus write transport. The owner-local `accounts`, `identity`,
-`provision` and `local_git` modules handle capabilities, Git identities,
+selection of read versus write transport. The GitHub Hand's `accounts`, `identity`,
+`provision` and `local_git` modules handle capabilities; its account schema
+resides in the node's shared PostgreSQL database. Git identities,
 repository creation and authorized checkout/push respectively. Read-only
 repository operations, CI, issues and reviews stay in their `read`, `ci`,
 `collaboration` and `review` modules; each routes to operation-specific handlers

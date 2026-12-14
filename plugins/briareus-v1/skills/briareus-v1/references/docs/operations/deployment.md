@@ -1,6 +1,6 @@
 # Deploying Briareus V1 on Coolify
 
-**Source branch:** `v1`. **Deployment model:** four independent core applications plus whichever of the **14 optional Hands** are selected for this node. These are **18 possible independent resources**, not one Docker Compose application. Each resource is identified by its [service directory](https://github.com/KobaProduction/Briareus/blob/v1/services) containing `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
+**Source branch:** `v1`. **Deployment model:** independently deployed core applications plus whichever optional Hands are selected for each node, not one global Docker Compose application. Each resource is identified by its [service directory](https://github.com/KobaProduction/Briareus/blob/v1/services) containing `docker-compose.yaml` and generated `docker-compose.coolify.yaml`.
 
 ## Topology and isolation
 
@@ -9,8 +9,8 @@ One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependenci
 provider are managed outside these resources. The fork owns its Python
 runtime, multi-project manager, image and Watch Paths; it is not a public
 MCP application or a Briareus-owned Engine resource. These upstream runtimes
-remain prerequisites for their Hands; do not remove their production containers
-or volumes when retiring a former Briareus Engine. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
+remain prerequisites for their consuming Hands and keep their own deployment
+and data ownership. Two V1 nodes have separate public origins, `BRIAREUS_NODE_ID` roles, Destinations, databases, workspaces, browser profiles and volumes.
 
 Gateway is the only public receiver. It proxies `/admin/*`, `/api/*` and each independently connected MCP path. Missing optional Hands do not block the core; an identity-provider outage and a Hand outage are different operational failures.
 
@@ -58,4 +58,4 @@ Source checks, green builds and container health are necessary but **not suffici
 
 ## Scope
 
-This document describes V1 and must not be used as V2's autonomous Node deployment contract. V2 has independent requirements and branch-specific configuration.
+This document describes the only actively developed V1 deployment model. V2 is a retired experimental prototype; its source and deployment configuration are not maintained. Optional future multi-Node concepts do not authorize deployment changes.

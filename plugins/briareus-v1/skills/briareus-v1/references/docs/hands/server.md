@@ -2,9 +2,7 @@
 
 **Catalog:** `server`. **Source:** [`services/hands/server`](../../services/hands/server/README.md). **Public MCP:** `/infrastructure/server/mcp`.
 
-One service owns file operations, workspaces, shell commands, persistent asynchronous jobs and interactive PTYs. There is **no separate Files MCP or Terminal MCP**. Server owns execution limits in `server_hand.terminal_policy` on existing PostgreSQL; every admitted terminal/job request reads that owner state and fails closed if it is unavailable. Control Panel is an optional administrative client through the Server's private token-authenticated revisioned route. The source-owned one-time migration preserves the original Panel row. The Server
-runtime and its disposable acceptance fixture contain no old Panel HTTP
-terminal-policy reader or Valkey terminal-policy fallback. Git and other system utilities, including `curl`, may be invoked as terminal commands; none is a separate Curl MCP service.
+One service owns file operations, workspaces, shell commands, persistent asynchronous jobs and interactive PTYs. There is **no separate Files MCP or Terminal MCP**. Server owns execution limits in `server_hand.terminal_policy` in the node's shared PostgreSQL database; every admitted terminal/job request reads the current Hand policy and fails closed if it is unavailable. Control Panel is an optional administrative client through the Server's private token-authenticated revisioned route, not a runtime dependency. Valkey is not a terminal permission authority. Git and other system utilities, including `curl`, may be invoked as terminal commands; none is a separate Curl MCP service.
 
 ## Shared filesystem
 

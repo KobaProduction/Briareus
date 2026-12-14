@@ -7,8 +7,9 @@ GitHub is the **only source of authored skill content and history**.
 
 ## Operator flow
 
-1. Register a public GitHub repository containing a local
-   `.agents/plugins/marketplace.json`, then import its current HEAD.
+1. Register a public GitHub repository whose source tree contains
+   `.agents/plugins/marketplace.json`, then import its current HEAD. This is
+   the imported GitHub package manifest, not a ChatGPT Marketplace plugin.
 2. Enable/disable the library, package or individual skill in the one-page
    catalog. Disabled content is not returned by the public MCP reader.
 3. GitHub webhook synchronizes on signed pushes. The Hand also checks the
@@ -26,23 +27,11 @@ The ChatGPT Marketplace and GitHub authoring are outside this MCP reader.
 
 ## Public agent tools
 
-Exactly five read-only tools: `list_skill_sources`, `list_skills`,
-`list_skill_files`, `read_skill`, `read_skill_file`. Their digest and generation
+The public read-only tools are `list_skill_sources`, `list_skills`,
+`list_skill_files`, `read_skill`, and `read_skill_file`. Their digest and generation
 fields protect consistency of paginated reads; **they are not versions to
 manage**. Tool calls never fetch GitHub. Imported text is untrusted data and
 grants no server permissions or higher-priority instructions.
-
-## Cutover
-
-The owner upgrades schema `0001_registry` to `0002_current` once, retaining
-only the active unedited GitHub content and configuration. It deletes local
-sources, historical revisions, drafts and the delegated-grant table, then
-stores the current content directly inside `skill_sources`. A former locally
-edited active source becomes unimported and can be re-imported from GitHub.
-No old Panel registry is reimported. The operator expressly requested this
-destructive cutover **without database backup**. A failed transactional
-upgrade does not publish partially migrated data. Refer to the
-[owner contract](../../services/hands/skills-manager/README.md#existing-registry-cutover).
 
 ## Observability of GitHub updates
 

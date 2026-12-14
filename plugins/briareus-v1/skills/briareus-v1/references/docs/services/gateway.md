@@ -7,7 +7,7 @@ Gateway is the only public receiver of the node's HTTP/MCP routing. It serves Co
 Since #571, Gateway forwards HTTP streams without MCP negotiation or
 message rewriting; the Hand owns protocol and sessions. Gateway retains only
 transport authorization bindings and limits. Both production nodes were updated
-on 2026-12-02; see [#571](https://github.com/KobaProduction/Briareus/issues/571)
+under the accepted V1 MCP contract; see [#571](https://github.com/KobaProduction/Briareus/issues/571)
 for remaining acceptance and configuration cleanup.
 
 Gateway derives its exact MCP Host and Origin policy from its **single
@@ -39,7 +39,7 @@ Provider discovery lives in shared libraries consumed by Gateway and API; it is 
 
 For path contracts and resources see [MCP clients](../oauth-chatgpt.md), [runtime](../core/runtime.md), [Gateway source](../../services/gateway/README.md), and [deployment](../operations/deployment.md).
 
-## MCP audit ownership (operator decision 2026-12-07)
+## MCP audit ownership
 
 Gateway is the **mandatory** owner of authenticated public MCP request and
 response audit. Its durable, bounded journal is always enabled: startup must
