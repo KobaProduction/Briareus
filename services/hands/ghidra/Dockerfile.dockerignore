@@ -4,7 +4,7 @@
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/
-!shared/telemetry/src/lib.rs
+!shared/telemetry/src/**
 !shared/hand-core/
 !shared/hand-core/Cargo.toml
 !shared/hand-core/src/
