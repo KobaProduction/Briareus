@@ -114,7 +114,10 @@ When the supervisor directory is mounted, the job journal is stored in its
 `analyzer-jobs` subdirectory. A separate existing directory can be selected
 with `GHIDRA_MCP_JOB_ROOT`. One process holds the journal's exclusive lock.
 `GHIDRA_MCP_ALLOW_SCRIPTS=true` additionally enables `start_script_job`;
-the engine must independently authorize scripts. This is authorized Java
+the engine must independently authorize scripts. Direct Java script routes
+remain private execution primitives: neither `run_script_inline` nor
+`run_ghidra_script` is published as a public MCP tool. All script invocation
+passes through managed jobs with durable identity. This is authorized Java
 execution, not a sandbox or read-only guarantee.
 
 Generate a UUID once per intended operation and retain it before submission.

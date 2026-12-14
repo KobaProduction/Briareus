@@ -373,11 +373,13 @@ async fn duplicate_worker_origins_are_rejected() {
 }
 
 fn assert_scripts_require_managed_jobs() {
-    let script: NativeTool = serde_json::from_value(json!({
-        "path":"/run_script_inline","method":"POST","params":[]
-    }))
-    .unwrap();
-    assert!(NativeRequest::from_descriptor(&script, Arguments::new(), true).is_err());
+    for path in ["/run_ghidra_script", "/run_script_inline"] {
+        let script: NativeTool = serde_json::from_value(json!({
+            "path":path,"method":"POST","params":[]
+        }))
+        .unwrap();
+        assert!(NativeRequest::from_descriptor(&script, Arguments::new(), true).is_err());
+    }
 }
 
 fn batch_native_tool() -> NativeTool {
@@ -423,6 +425,7 @@ fn decompile_tool_descriptor() -> Value {
 
 fn assert_public_catalog_shape(catalog: &briareus_ghidra::catalog::Catalog) {
     assert!(catalog.get("run_script_inline").is_none());
+    assert!(catalog.get("run_ghidra_script").is_none());
     let entry = catalog.get("decompile_function").unwrap();
     assert_eq!(
         entry.tool.input_schema["properties"]["timeout"]["default"],
@@ -465,7 +468,8 @@ fn public_catalog_rejects_collisions_and_unreviewed_routes() {
     use briareus_ghidra::{catalog::Catalog, engine::NativeSchema};
     let native = decompile_tool_descriptor();
     let schema: NativeSchema = serde_json::from_value(json!({"tools":[native.clone(),
-        {"path":"/run_script_inline","method":"POST","params":[]}
+        {"path":"/run_script_inline","method":"POST","params":[]},
+        {"path":"/run_ghidra_script","method":"POST","params":[]}
     ]}))
     .unwrap();
     let catalog = Catalog::from_schema(schema).unwrap();

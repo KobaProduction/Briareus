@@ -14,16 +14,20 @@ Ghidra storage. Its existing service identity and public MCP route remain
   Code, paths, data, symbols and retained job output are not rewritten.
 - `mcp.rs`: public forwarding, caller-facing result/error projection,
   native telemetry; Gateway owns public MCP invocation audit, not this Hand.
-- `main.rs` and `config.rs`: independent Hand identity, private HTTP
-  listener and shared discovery. Publish only after upstream catalog readiness.
+- `runtime.rs`: resource composition, upstream catalog readiness, private
+  HTTP router, discovery registration and graceful telemetry/backend shutdown.
+- `main.rs` and `config.rs`: independent Hand identity, environment and
+  telemetry settings, private listener address and application entrypoint.
 
 Ghidra Hand exposes native names through its ordinary `/mcp`.
 Analyzer-G maps those names, for example `list_functions` to
 `list_actions`, without exposing an additional native MCP endpoint.
 Project lifecycle, transfer, supervisor and job APIs are forwarded to
 the sole Ghidra owner. Catalog search and terminology are presentation
-operations over the projected public catalog. MCP `tools/list` and explicit
-catalog discovery (`search_tools`, `check_tools`, `list_tool_groups`,
+operations over the projected public catalog. Direct synchronous script
+execution is not a public capability: only Ghidra-owned managed job tools
+may execute scripts, subject to their native authorization. MCP `tools/list`
+and explicit catalog discovery (`search_tools`, `check_tools`, `list_tool_groups`,
 `load_tool_group`) refresh it from the current Ghidra Hand. A rolling
 deployment may update Analyzer-G before its upstream; discovery must not
 retain an earlier schema or replay native operations.

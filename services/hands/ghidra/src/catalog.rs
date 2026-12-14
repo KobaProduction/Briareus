@@ -1525,10 +1525,6 @@ impl Catalog {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .collect();
-        let count = names
-            .iter()
-            .filter(|name| self.0.contains_key(**name))
-            .count();
         let results: Arguments = names
             .iter()
             .map(|name| {
@@ -1536,7 +1532,12 @@ impl Catalog {
                 (key.into(), value)
             })
             .collect();
-        json!({"results":results,"summary":format!("{count}/{} callable",names.len())})
+        let count = results
+            .values()
+            .filter(|result| result.get("status").and_then(Value::as_str) == Some("callable"))
+            .count();
+        let requested = results.len();
+        json!({"results":results,"summary":format!("{count}/{requested} callable")})
     }
 }
 
@@ -1590,5 +1591,25 @@ mod compact_mapping_contract_tests {
         assert!(compact_pe_repair_parameter(&exact[&tool.path]));
         tool.params.last_mut().unwrap().required = true;
         assert!(transfer_contract(&NativeSchema { tools: vec![tool] }).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod catalog_query_contract_tests {
+    use super::*;
+
+    #[test]
+    fn check_summary_counts_unique_result_entries() {
+        let native: NativeTool = serde_json::from_value(json!({
+            "path":"/list_open_programs","method":"GET","params":[]
+        }))
+        .unwrap();
+        let catalog = Catalog::from_schema(NativeSchema {
+            tools: vec![native],
+        })
+        .unwrap();
+        let result = catalog.check("list_projects,list_projects,missing");
+        assert_eq!(result["summary"], "1/2 callable");
+        assert_eq!(result["results"].as_object().unwrap().len(), 2);
     }
 }

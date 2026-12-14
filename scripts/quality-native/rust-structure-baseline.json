@@ -157,36 +157,6 @@
       "max_nesting": 2,
       "args": 0
     },
-    "services/hands/analysis-g/src/catalog.rs::Catalog::new#0": {
-      "lines": 121,
-      "branch_score": 49,
-      "max_nesting": 5,
-      "args": 1
-    },
-    "services/hands/analysis-g/src/mcp.rs::tests::two_independent_mcp_services_forward_once_and_keep_concurrency#0": {
-      "lines": 168,
-      "branch_score": 0,
-      "max_nesting": 0,
-      "args": 0
-    },
-    "services/hands/analysis-g/tests/firmware_acceptance.rs::existing_firmware_acceptance#0": {
-      "lines": 363,
-      "branch_score": 56,
-      "max_nesting": 4,
-      "args": 1
-    },
-    "services/hands/analysis-g/tests/firmware_acceptance.rs::real_firmware_job#0": {
-      "lines": 179,
-      "branch_score": 20,
-      "max_nesting": 3,
-      "args": 0
-    },
-    "services/hands/analysis-g/tests/java_acceptance.rs::real_java_project_roundtrip#0": {
-      "lines": 685,
-      "branch_score": 32,
-      "max_nesting": 3,
-      "args": 0
-    },
     "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_routing_read#0": {
       "lines": 81,
       "branch_score": 10,

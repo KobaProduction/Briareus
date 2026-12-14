@@ -28,33 +28,43 @@ pub struct Backend {
     calls: Arc<Semaphore>,
 }
 
+/// Validate exactly one native Ghidra MCP endpoint; never permit URL-supplied
+/// credentials, query routing or paths outside the private /mcp boundary.
+fn validate_native_endpoint(endpoint: &str) -> anyhow::Result<()> {
+    let url = reqwest::Url::parse(endpoint).context("invalid GHIDRA_MCP_URL")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url.query().is_none()
+            && url.path() == "/mcp",
+        "invalid GHIDRA_MCP_URL"
+    );
+    Ok(())
+}
+
+fn native_http_client() -> anyhow::Result<reqwest::Client> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-koba-proxy-origin",
+        HeaderValue::from_static("analysis-g"),
+    );
+    Ok(reqwest::Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .build()?)
+}
+
 impl Backend {
     pub fn new(url: String) -> anyhow::Result<Self> {
-        let parsed = reqwest::Url::parse(&url).context("invalid GHIDRA_MCP_URL")?;
-        ensure!(
-            matches!(parsed.scheme(), "http" | "https")
-                && parsed.host_str().is_some()
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.fragment().is_none()
-                && parsed.query().is_none()
-                && parsed.path() == "/mcp",
-            "invalid GHIDRA_MCP_URL"
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-koba-proxy-origin",
-            HeaderValue::from_static("analysis-g"),
-        );
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
+        validate_native_endpoint(&url)?;
         Ok(Self {
             url: url.into(),
-            http,
+            http: native_http_client()?,
             session: Arc::new(Mutex::new(None)),
             calls: Arc::new(Semaphore::new(32)),
         })
@@ -118,8 +128,7 @@ impl Backend {
         connection: &Arc<Connection>,
         request: CallToolRequestParams,
     ) -> Result<CallToolResult, ErrorData> {
-        // Bound concurrency without serializing independent Ghidra workers or
-        // preventing a job status/cancel call while another request executes.
+        // Hold one permit for the native exchange without serializing workers.
         let _permit = self.calls.try_acquire().map_err(|_| {
             ErrorData::internal_error("Analyzer-G request capacity exhausted", None)
         })?;
@@ -131,15 +140,20 @@ impl Backend {
             {
                 Err(error)
             }
-            _ => {
-                self.invalidate(connection).await;
-                // No replay: Ghidra is the authority on the native outcome.
-                Err(ErrorData::internal_error(
-                    "Ghidra MCP request outcome unknown; inspect project or job state before retrying",
-                    None,
-                ))
-            }
+            _ => self.uncertain_native_outcome(connection).await,
         }
+    }
+
+    async fn uncertain_native_outcome(
+        &self,
+        connection: &Arc<Connection>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.invalidate(connection).await;
+        // A dispatched Ghidra mutation may already have committed: no replay.
+        Err(ErrorData::internal_error(
+            "Ghidra MCP request outcome unknown; inspect project or job state before retrying",
+            None,
+        ))
     }
 
     pub async fn close(&self) {
@@ -175,4 +189,56 @@ async fn read_catalog(session: &Session) -> Result<Catalog, ErrorData> {
 
 fn unavailable() -> ErrorData {
     ErrorData::internal_error("Ghidra MCP unavailable", None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_endpoint_rejects_noncanonical_authority_and_routing() {
+        for endpoint in [
+            "file:///tmp/native",
+            "http://user:token@ghidra:8000/mcp",
+            "http://ghidra:8000/other",
+            "http://ghidra:8000/mcp?token=leak",
+            "http://ghidra:8000/mcp#fragment",
+        ] {
+            assert!(validate_native_endpoint(endpoint).is_err(), "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn native_endpoint_preserves_known_private_transport() {
+        for endpoint in [
+            "http://ghidra-mcp-hand:8000/mcp",
+            "http://127.0.0.1:8000/mcp",
+            "https://ghidra.example/mcp",
+        ] {
+            assert!(validate_native_endpoint(endpoint).is_ok(), "{endpoint}");
+        }
+    }
+
+    async fn inspect_native_headers(headers: axum::http::HeaderMap) -> axum::http::StatusCode {
+        assert_eq!(headers["x-koba-proxy-origin"], "analysis-g");
+        assert!(!headers.contains_key(axum::http::header::AUTHORIZATION));
+        axum::http::StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn native_client_sets_private_proxy_origin_without_auth_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = axum::Router::new().route("/mcp", axum::routing::get(inspect_native_headers));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let response = native_http_client()
+            .unwrap()
+            .get(format!("http://{address}/mcp"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        server.abort();
+        let _ = server.await;
+    }
 }

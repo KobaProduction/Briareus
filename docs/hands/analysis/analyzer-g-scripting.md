@@ -4,18 +4,17 @@
 This document contains **Briareus API-specific** operations. General methodology belongs to the standalone AI Agent Workflow
 `reverse-analysis` Skill.
 
-## Critical: do not launch an unmanaged synchronous script
+## Critical: scripts execute only through durable managed jobs
 
 [Issue #388](https://github.com/KobaProduction/Briareus/issues/388)
-records a direct `run_analysis_script_inline` call timing out while
-the analysis worker still had an in-flight operation. No durable
-`job_id` was returned, so repeating the call risked duplicate heavy work.
+records a former synchronous script request timing out while native work
+remained in flight. It returned no durable `job_id`, making a retry unsafe.
 
 Ghidra Hand owns `start_script_job` and `start_behavior_job` with
-durable UUID/status/output/cancel. Confirm actual catalog availability.
-For older deployments use an authorized Server persistent job making
-one real MCP request with retained logs. Do **not** invent job IDs or
-create ad-hoc wrappers or duplicate databases.
+durable UUID/status/output/cancel. Confirm their actual availability in
+the public catalog. If managed execution is unavailable, report that
+capability as unavailable. Do **not** invent job IDs or bypass the Hand
+using direct native requests, unmanaged Server wrappers or duplicate databases.
 
 ## Exact public tools and permissions
 
@@ -35,8 +34,9 @@ also supports stored Java sources under the existing Server workspace
 Use Server file operations or the owner contract's reviewed source install; do not infer
 that the native engine's old global script directory is already migrated.
 This scopes source selection, not the privileges of Java execution.
-Older deployed versions expose synchronous `run_analysis_script_inline` and
-`run_analysis_script`; the tracked execution requirement still applies.
+The synchronous script aliases `run_analysis_script_inline` and
+`run_analysis_script` are not public capabilities. The native Java
+execution route remains private to Ghidra Hand's managed job executor.
 
 Before execution, verify the project, exact open program, scope, source
 identity and permissions. Inspect `get_storage_info(project_id)`: engine

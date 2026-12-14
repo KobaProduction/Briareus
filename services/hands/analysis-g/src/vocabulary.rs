@@ -1,13 +1,11 @@
 //! Stable public vocabulary of Analyzer-G, independent of the native engine.
-//! This is an API compatibility mapping, not a catalog of supported operations.
+//! This projects the current native vocabulary; it does not define executable operations.
 const ANALYSIS_TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("disassemble_bytes", "inspect_low_level_region"),
     ("force_decompile", "refresh_high_level_behavior_view"),
     ("get_assembly_context", "get_low_level_context"),
     ("get_action_pcode", "get_action_ir"),
     ("detect_malware_behaviors", "detect_behavior_patterns"),
-    ("run_ghidra_script", "run_analysis_script"),
-    ("run_script_inline", "run_analysis_script_inline"),
     ("exit_ghidra", "stop_analysis_runtime"),
     ("read_memory", "read_program_data"),
     ("inspect_memory_content", "inspect_program_data"),
@@ -231,28 +229,120 @@ pub fn group_name(group: &str) -> String {
     alias(GROUP_ALIASES, group).unwrap_or(group).into()
 }
 
+const PUBLIC_TERMS: &[(&str, &str)] = &[
+    (
+        "action",
+        "A named behavior unit that can be addressed and inspected.",
+    ),
+    ("actions", "A collection of behavior units."),
+    (
+        "inbound_action",
+        "An action that links into the selected action.",
+    ),
+    (
+        "outbound_action",
+        "An action reached from the selected action.",
+    ),
+    (
+        "link",
+        "A relationship between locations, data, or actions.",
+    ),
+    (
+        "link_map",
+        "A graph of inbound and outbound action relationships.",
+    ),
+    (
+        "behavior",
+        "A high-level behavioral representation of an action.",
+    ),
+    (
+        "low_level_view",
+        "An ordered view of low-level operations for an action or data region.",
+    ),
+    (
+        "low_level_operation",
+        "One decoded operation in a low-level view.",
+    ),
+    (
+        "ir",
+        "An intermediate representation used for value-flow and behavior inspection.",
+    ),
+    ("program", "A loaded analysis target within a project."),
+    (
+        "project",
+        "A persistent analysis workspace containing programs and metadata.",
+    ),
+    (
+        "data_region",
+        "A bounded region of program data addressed within a program.",
+    ),
+    ("data_link", "A relationship between data locations."),
+    (
+        "action_route",
+        "A connected path through action links and transitions.",
+    ),
+    (
+        "annotation",
+        "A semantic note attached to an action, operation, or data location.",
+    ),
+    ("data_space", "A named address space used by a program."),
+    (
+        "forwarder",
+        "A small action whose primary behavior is forwarding control to another action.",
+    ),
+    (
+        "behavior_annotation",
+        "A semantic annotation attached to a behavior view.",
+    ),
+    (
+        "low_level_annotation",
+        "An annotation attached to a low-level operation view.",
+    ),
+];
+
 /// Established public terminology; native engine data are not rewritten.
 pub fn vocabulary() -> serde_json::Value {
-    serde_json::json!({
-        "action": "A named behavior unit that can be addressed and inspected.",
-        "actions": "A collection of behavior units.",
-        "inbound_action": "An action that links into the selected action.",
-        "outbound_action": "An action reached from the selected action.",
-        "link": "A relationship between locations, data, or actions.",
-        "link_map": "A graph of inbound and outbound action relationships.",
-        "behavior": "A high-level behavioral representation of an action.",
-        "low_level_view": "An ordered view of low-level operations for an action or data region.",
-        "low_level_operation": "One decoded operation in a low-level view.",
-        "ir": "An intermediate representation used for value-flow and behavior inspection.",
-        "program": "A loaded analysis target within a project.",
-        "project": "A persistent analysis workspace containing programs and metadata.",
-        "data_region": "A bounded region of program data addressed within a program.",
-        "data_link": "A relationship between data locations.",
-        "action_route": "A connected path through action links and transitions.",
-        "annotation": "A semantic note attached to an action, operation, or data location.",
-        "data_space": "A named address space used by a program.",
-        "forwarder": "A small action whose primary behavior is forwarding control to another action.",
-        "behavior_annotation": "A semantic annotation attached to a behavior view.",
-        "low_level_annotation": "An annotation attached to a low-level operation view."
-    })
+    serde_json::Value::Object(
+        PUBLIC_TERMS
+            .iter()
+            .map(|(name, meaning)| ((*name).into(), (*meaning).into()))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_vocabulary_preserves_distinct_stable_definitions() {
+        let terms: std::collections::BTreeSet<_> =
+            PUBLIC_TERMS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(terms.len(), PUBLIC_TERMS.len());
+        let published = vocabulary();
+        assert_eq!(published.as_object().unwrap().len(), PUBLIC_TERMS.len());
+        assert_eq!(published["actions"], "A collection of behavior units.");
+        assert_eq!(
+            published["behavior"],
+            "A high-level behavioral representation of an action."
+        );
+    }
+
+    #[test]
+    fn scripts_use_managed_job_names_without_synchronous_aliases() {
+        for name in [
+            "start_script_job",
+            "start_stored_script_job",
+            "start_behavior_job",
+        ] {
+            assert_eq!(tool_name(name), name);
+        }
+        assert!(ANALYSIS_TOOL_NAME_ALIASES.iter().all(|(native, public)| {
+            !matches!(*native, "run_ghidra_script" | "run_script_inline")
+                && !matches!(
+                    *public,
+                    "run_analysis_script" | "run_analysis_script_inline"
+                )
+        }));
+    }
 }
