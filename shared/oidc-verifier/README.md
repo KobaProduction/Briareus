@@ -11,6 +11,16 @@ Keys/metadata and opaque-token principal caches are
 bounded, short-lived; opaque-token cache identifiers are SHA-256 digests.
 It never issues tokens, stores refresh tokens or owns user accounts.
 
+Principal admission now lives in `src/principal.rs`: an explicit sequence checks
+exact issuer, nonmixed audience, `exp`/`iat`/`nbf`, `sub`, client ID/`azp`,
+scoped node-role grants and optional profile labels **after** JWT signature
+verification or active RFC 7662 introspection. Claim values do not become
+provider authority. `KeyRefresh` differentiates ordinary cached JWKS reads from
+a forced read after an unknown key ID; unknown outcomes do not authorize a
+fallback to another issuer. Introspection cache keys are typed SHA-256 token
+fingerprints (never bearers); one token shares a bounded in-flight exchange,
+and cached principals remain subject to absolute expiration on readback.
+
 The configured asymmetric allowlist matches Python: RS256, RS384, RS512,
 ES256, ES384, ES512 and EdDSA (Ed25519). The existing JWT SDK verifies six
 algorithms; ES512 uses AWS-LC P-521/SHA-512 verification with fixed-width

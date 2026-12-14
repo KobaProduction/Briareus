@@ -207,7 +207,38 @@ fn validate_package(name: &str, p: &Package) -> Result<()> {
     }
     Ok(())
 }
-fn validate_skill(name: &str, skill: &Skill, files: &mut usize, total: &mut usize) -> Result<()> {
+/// Validate the complete published snapshot independently of imported file
+/// transport. A saved snapshot must never exceed registry read limits.
+#[derive(Default)]
+struct SnapshotBudget {
+    skill_count: usize,
+    file_count: usize,
+    content_bytes: usize,
+}
+
+impl SnapshotBudget {
+    fn record_skill(&mut self) -> Result<()> {
+        self.skill_count += 1;
+        if self.skill_count > 512 {
+            return Err(SkillError::Metadata);
+        }
+        Ok(())
+    }
+
+    fn record_file(&mut self, size: usize) -> Result<()> {
+        self.file_count += 1;
+        self.content_bytes = self
+            .content_bytes
+            .checked_add(size)
+            .ok_or(SkillError::Limit)?;
+        if self.file_count > MAX_FILES || self.content_bytes > MAX_CONTENT_BYTES {
+            return Err(SkillError::Limit);
+        }
+        Ok(())
+    }
+}
+
+fn validate_skill(name: &str, skill: &Skill, budget: &mut SnapshotBudget) -> Result<()> {
     if !slug(name) || skill.name != name {
         return Err(SkillError::Metadata);
     }
@@ -221,15 +252,11 @@ fn validate_skill(name: &str, skill: &Skill, files: &mut usize, total: &mut usiz
     }
     for (path, blob) in &skill.files {
         relative_path(path)?;
-        let bytes = blob.verified_bytes()?;
-        *files += 1;
-        *total = total.checked_add(bytes.len()).ok_or(SkillError::Limit)?;
-        if *files > MAX_FILES || *total > MAX_CONTENT_BYTES {
-            return Err(SkillError::Limit);
-        }
+        budget.record_file(blob.verified_bytes()?.len())?;
     }
     Ok(())
 }
+
 impl Snapshot {
     pub(crate) fn validate(&self) -> Result<()> {
         self.source.validate()?;
@@ -239,21 +266,19 @@ impl Snapshot {
         if self.packages.is_empty() || self.packages.len() > 128 {
             return Err(SkillError::Metadata);
         }
-        let (mut skills, mut files, mut total) = (0usize, 0usize, 0usize);
-        for (package, p) in &self.packages {
-            validate_package(package, p)?;
-            for (name, skill) in &p.skills {
-                skills += 1;
-                if skills > 512 {
-                    return Err(SkillError::Metadata);
-                }
-                validate_skill(name, skill, &mut files, &mut total)?;
+        let mut budget = SnapshotBudget::default();
+        for (name, package) in &self.packages {
+            validate_package(name, package)?;
+            for (name, skill) in &package.skills {
+                budget.record_skill()?;
+                validate_skill(name, skill, &mut budget)?;
             }
         }
-        if skills == 0 {
-            return Err(SkillError::Metadata);
+        if budget.skill_count == 0 {
+            Err(SkillError::Metadata)
+        } else {
+            Ok(())
         }
-        Ok(())
     }
     pub fn digest(&self) -> Result<String> {
         Ok(sha256(
@@ -266,6 +291,41 @@ impl Snapshot {
             .get(package)
             .and_then(|p| p.skills.get(name))
             .ok_or(SkillError::NotFound)
+    }
+}
+
+struct EncodedChunk {
+    end: usize,
+    encoding: Encoding,
+    data: String,
+}
+
+fn utf8_chunk(text: &str, offset: usize, mut end: usize) -> Result<EncodedChunk> {
+    if !text.is_char_boundary(offset) {
+        return Err(SkillError::Range);
+    }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(EncodedChunk {
+        end,
+        encoding: Encoding::Utf8,
+        data: text[offset..end].to_owned(),
+    })
+}
+
+fn bounded_chunk(bytes: &[u8], offset: usize, limit: usize) -> Result<EncodedChunk> {
+    if offset > bytes.len() {
+        return Err(SkillError::Range);
+    }
+    let end = offset.saturating_add(limit).min(bytes.len());
+    match std::str::from_utf8(bytes) {
+        Ok(text) => utf8_chunk(text, offset, end),
+        Err(_) => Ok(EncodedChunk {
+            end,
+            encoding: Encoding::Base64,
+            data: STANDARD.encode(&bytes[offset..end]),
+        }),
     }
 }
 
@@ -293,31 +353,63 @@ impl Skill {
         }
         let blob = self.files.get(path).ok_or(SkillError::NotFound)?;
         let bytes = blob.verified_bytes()?;
-        if offset > bytes.len() {
-            return Err(SkillError::Range);
-        }
-        let mut end = offset.saturating_add(limit).min(bytes.len());
-        let (encoding, data) = match std::str::from_utf8(&bytes) {
-            Ok(text) => {
-                if !text.is_char_boundary(offset) {
-                    return Err(SkillError::Range);
-                }
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                (Encoding::Utf8, text[offset..end].to_owned())
-            }
-            Err(_) => (Encoding::Base64, STANDARD.encode(&bytes[offset..end])),
-        };
+        let chunk = bounded_chunk(&bytes, offset, limit)?;
         Ok(ReadChunk {
             revision: revision.to_owned(),
             path: path.to_owned(),
             sha256: blob.sha256.clone(),
             total_bytes: bytes.len(),
             offset,
-            next_offset: (end < bytes.len()).then_some(end),
-            encoding,
-            data,
+            next_offset: (chunk.end < bytes.len()).then_some(chunk.end),
+            encoding: chunk.encoding,
+            data: chunk.data,
         })
+    }
+}
+
+#[cfg(test)]
+mod chunk_read_tests {
+    use super::*;
+
+    fn skill_with_file(path: &str, data: &[u8]) -> Skill {
+        Skill {
+            name: "fixture".into(),
+            description: String::new(),
+            files: BTreeMap::from([(path.to_owned(), Blob::new(data).unwrap())]),
+        }
+    }
+
+    #[test]
+    fn utf8_chunks_preserve_scalar_boundaries_and_exact_offsets() {
+        let skill = skill_with_file("SKILL.md", "αβγ".as_bytes());
+        let first = skill.read("revision", "SKILL.md", 0, 4).unwrap();
+        assert_eq!(first.data, "αβ");
+        assert_eq!(first.next_offset, Some(4));
+        let last = skill.read("revision", "SKILL.md", 4, 4).unwrap();
+        assert_eq!(last.data, "γ");
+        assert!(last.next_offset.is_none());
+        assert_eq!(
+            skill.read("revision", "SKILL.md", 1, 4),
+            Err(SkillError::Range)
+        );
+        assert_eq!(
+            skill.read("revision", "SKILL.md", 0, 3),
+            Err(SkillError::Range)
+        );
+    }
+
+    #[test]
+    fn binary_reads_are_base64_and_integrity_checked() {
+        let bytes = [0xffu8, 0x00, 0x11];
+        let mut skill = skill_with_file("asset.bin", &bytes);
+        let chunk = skill.read("revision", "asset.bin", 0, 4).unwrap();
+        assert!(matches!(chunk.encoding, Encoding::Base64));
+        assert_eq!(chunk.data, STANDARD.encode(bytes));
+        assert!(chunk.next_offset.is_none());
+        skill.files.get_mut("asset.bin").unwrap().size += 1;
+        assert!(matches!(
+            skill.read("revision", "asset.bin", 0, 4),
+            Err(SkillError::Integrity)
+        ));
     }
 }

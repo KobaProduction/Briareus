@@ -2,7 +2,16 @@
 
 The immutable native baseline is `0001_initial`. PostgreSQL and explicitly
 selected SQLite use dialect-specific baseline SQL and the same logical
-schema in `schema.json`. The current head is `0009_retire_panel_compat`. Revision
+schema in `schema.json`. The current head is `0009_retire_panel_compat`.
+
+Implementation ownership is split by responsibility: `src/migrations.rs` only
+orchestrates; `plan.rs` classifies database origin and resolves an exact revision;
+`schema.rs` builds shared logical schema states; `postgres.rs` owns PostgreSQL
+locking, catalog validation and owner-cutover checks; `sqlite.rs` owns the
+explicit SQLite transaction and dialect-specific validation. Both backends
+apply the same revision plan and preserve fail-closed validation before DDL.
+
+Revision
 `0002_remove_mcp_timeout` drops only the retired `mcp_runtime_settings` table.
 Revision 0003 changes the retired invocation module ID `analysis` to
 `analysis-r` without modifying IDs, timestamps, payloads or other modules.

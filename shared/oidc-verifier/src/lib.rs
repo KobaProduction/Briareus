@@ -5,6 +5,8 @@ mod machine_credential;
 pub use machine_credential::MachineCredential;
 pub mod introspection;
 pub use introspection::IntrospectionVerifier;
+mod principal;
+pub(crate) use principal::verified_principal;
 
 #[derive(Clone)]
 pub enum ExternalTokenVerifier {
@@ -22,7 +24,7 @@ impl ExternalTokenVerifier {
 }
 use std::{
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -56,6 +58,9 @@ const CONFIG: TokenError = TokenError {
 };
 const UNAVAILABLE: TokenError = TokenError {
     reason: "provider_unavailable",
+};
+pub(crate) const INVALID_SIGNATURE: TokenError = TokenError {
+    reason: "invalid_signature",
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +102,19 @@ struct CachedKeys {
     keys: JwkSet,
 }
 
+/// A missing key requires a new provider read; ordinary calls reuse fresh keys.
+#[derive(Clone, Copy)]
+enum KeyRefresh {
+    PreferCache,
+    ForceProvider,
+}
+
+impl KeyRefresh {
+    fn permits_cached(self) -> bool {
+        matches!(self, Self::PreferCache)
+    }
+}
+
 #[derive(Clone)]
 pub struct JwtTokenVerifier {
     settings: Arc<OidcSettings>,
@@ -126,25 +144,34 @@ const ALGORITHMS: [&str; 7] = [
 ];
 
 impl OidcSettings {
-    fn validate_bootstrap(&self) -> Result<(), TokenError> {
-        permitted_url(&self.issuer)?;
-        if self.audience.is_empty()
-            || self.audience.trim() != self.audience
-            || self.required_role.is_empty()
-            || self.required_role.trim() != self.required_role
-            || self.roles_claim_path.is_empty()
-            || self.roles_claim_path.iter().any(String::is_empty)
-            || (self.roles_format == RolesFormat::OrganizationGrants
-                && self.roles_organization_id.is_empty())
-        {
-            return Err(CONFIG);
-        }
-        if self.algorithms.is_empty()
-            || self.algorithms.len() > ALGORITHMS.len()
-            || !self
+    fn valid_identity_requirements(&self) -> bool {
+        !self.audience.is_empty()
+            && self.audience.trim() == self.audience
+            && !self.required_role.is_empty()
+            && self.required_role.trim() == self.required_role
+    }
+
+    fn valid_role_claim_policy(&self) -> bool {
+        !self.roles_claim_path.is_empty()
+            && self.roles_claim_path.iter().all(|part| !part.is_empty())
+            && (self.roles_format != RolesFormat::OrganizationGrants
+                || !self.roles_organization_id.is_empty())
+    }
+
+    fn valid_algorithms(&self) -> bool {
+        !self.algorithms.is_empty()
+            && self.algorithms.len() <= ALGORITHMS.len()
+            && self
                 .algorithms
                 .iter()
                 .all(|alg| ALGORITHMS.contains(&alg.as_str()))
+    }
+
+    fn validate_bootstrap(&self) -> Result<(), TokenError> {
+        permitted_url(&self.issuer)?;
+        if !self.valid_identity_requirements()
+            || !self.valid_role_claim_policy()
+            || !self.valid_algorithms()
         {
             return Err(CONFIG);
         }
@@ -189,6 +216,36 @@ struct SignedJwt<'a> {
     signature: &'a str,
 }
 
+/// Exact JOSE algorithm to public-JWK key family and curve relationship.
+struct JwkKeyShape {
+    key_type: &'static str,
+    curve: Option<&'static str>,
+}
+
+impl JwkKeyShape {
+    fn for_algorithm(algorithm: &str) -> Result<Self, TokenError> {
+        let (key_type, curve) = match algorithm {
+            "RS256" | "RS384" | "RS512" => ("RSA", None),
+            "ES256" => ("EC", Some("P-256")),
+            "ES384" => ("EC", Some("P-384")),
+            "EdDSA" => ("OKP", Some("Ed25519")),
+            _ => {
+                return Err(TokenError {
+                    reason: "invalid_algorithm",
+                });
+            }
+        };
+        Ok(Self { key_type, curve })
+    }
+
+    fn matches(&self, jwk: &Value) -> bool {
+        jwk.get("kty").and_then(Value::as_str) == Some(self.key_type)
+            && self
+                .curve
+                .is_none_or(|curve| jwk.get("crv").and_then(Value::as_str) == Some(curve))
+    }
+}
+
 impl<'a> SignedJwt<'a> {
     fn parse(token: &'a str) -> Result<Self, TokenError> {
         if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
@@ -214,197 +271,36 @@ impl<'a> SignedJwt<'a> {
     }
 
     fn verify(&self, jwk: &Value) -> Result<Value, TokenError> {
-        let algorithm = self.header.alg.as_str();
-        let bad_signature = TokenError {
-            reason: "invalid_signature",
-        };
-        if algorithm == "ES512" {
+        if self.header.alg == "ES512" {
             let signature = URL_SAFE_NO_PAD
                 .decode(self.signature)
-                .map_err(|_| bad_signature)?;
+                .map_err(|_| INVALID_SIGNATURE)?;
             verify_es512(jwk, self.input.as_bytes(), &signature)?;
         } else {
-            es512::check_key_policy(jwk, algorithm)?;
-            // Keep the existing SDK/backend for the six other approved JWA algorithms.
-            let expected = match algorithm {
-                "RS256" | "RS384" | "RS512" => ("RSA", None),
-                "ES256" => ("EC", Some("P-256")),
-                "ES384" => ("EC", Some("P-384")),
-                "EdDSA" => ("OKP", Some("Ed25519")),
-                _ => {
-                    return Err(TokenError {
-                        reason: "invalid_algorithm",
-                    });
-                }
-            };
-            if jwk.get("kty").and_then(Value::as_str) != Some(expected.0)
-                || expected
-                    .1
-                    .is_some_and(|curve| jwk.get("crv").and_then(Value::as_str) != Some(curve))
-            {
-                return Err(bad_signature);
-            }
-            let algorithm: Algorithm = algorithm.parse().map_err(|_| bad_signature)?;
-            let jwk: Jwk = serde_json::from_value(jwk.clone()).map_err(|_| bad_signature)?;
-            let key = DecodingKey::from_jwk(&jwk).map_err(|_| bad_signature)?;
-            if !crypto::verify(self.signature, self.input.as_bytes(), &key, algorithm)
-                .map_err(|_| bad_signature)?
-            {
-                return Err(bad_signature);
-            }
+            self.verify_sdk_signature(jwk)?;
         }
         // Never interpret authorization claims before cryptographic verification.
         let payload = URL_SAFE_NO_PAD.decode(self.payload).map_err(|_| INVALID)?;
         serde_json::from_slice(&payload).map_err(|_| INVALID)
     }
-}
 
-fn optional_string(value: Option<&Value>) -> Result<&str, TokenError> {
-    match value {
-        Some(value) => value.as_str().ok_or(CONFIG),
-        None => Ok(""),
-    }
-}
-
-pub(crate) fn verified_principal(
-    claims: &Value,
-    settings: &OidcSettings,
-) -> Result<VerifiedPrincipal, TokenError> {
-    let claims = claims.as_object().ok_or(CONFIG)?;
-    if claims.get("iss").and_then(Value::as_str) != Some(settings.issuer.as_str()) {
-        return Err(TokenError {
-            reason: "invalid_issuer",
-        });
-    }
-    let audience = claims.get("aud");
-    let correct_audience = audience.and_then(Value::as_str) == Some(settings.audience.as_str())
-        || audience.and_then(Value::as_array).is_some_and(|values| {
-            values.iter().all(Value::is_string)
-                && values
-                    .iter()
-                    .any(|value| value.as_str() == Some(settings.audience.as_str()))
-        });
-    if !correct_audience {
-        return Err(TokenError {
-            reason: "invalid_audience",
-        });
-    }
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| CONFIG)?
-        .as_secs();
-    let exp = claims.get("exp").and_then(Value::as_u64).ok_or(CONFIG)?;
-    let iat = claims.get("iat").and_then(Value::as_u64).ok_or(CONFIG)?;
-    if exp <= now {
-        return Err(TokenError { reason: "expired" });
-    }
-    if iat > now
-        || claims
-            .get("nbf")
-            .is_some_and(|value| value.as_u64().is_none_or(|n| n > now))
-    {
-        return Err(TokenError {
-            reason: "not_yet_valid",
-        });
-    }
-    let subject = claims
-        .get("sub")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or(CONFIG)?;
-    let client_id = claims
-        .get("client_id")
-        .or_else(|| claims.get("azp"))
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or(CONFIG)?;
-    if claims
-        .get("azp")
-        .is_some_and(|azp| azp.as_str() != Some(client_id))
-    {
-        return Err(CONFIG);
-    }
-    let mut roles = claims
-        .get(&settings.roles_claim_path[0])
-        .ok_or(TokenError {
-            reason: "missing_grant",
-        })?;
-    for segment in &settings.roles_claim_path[1..] {
-        roles = roles.get(segment).ok_or(TokenError {
-            reason: "missing_grant",
-        })?;
-    }
-    let mut granted_roles = std::collections::BTreeSet::new();
-    match settings.roles_format {
-        RolesFormat::List => {
-            let items = roles.as_array().ok_or(TokenError {
-                reason: "missing_grant",
-            })?;
-            for item in items {
-                let role = item.as_str().ok_or(TokenError {
-                    reason: "missing_grant",
-                })?;
-                granted_roles.insert(role.to_owned());
-            }
+    fn verify_sdk_signature(&self, jwk: &Value) -> Result<(), TokenError> {
+        let algorithm = self.header.alg.as_str();
+        es512::check_key_policy(jwk, algorithm)?;
+        if !JwkKeyShape::for_algorithm(algorithm)?.matches(jwk) {
+            return Err(INVALID_SIGNATURE);
         }
-        RolesFormat::OrganizationGrants => {
-            let groups: Vec<&Value> = match roles {
-                Value::Array(items) => items.iter().collect(),
-                Value::Object(_) => vec![roles],
-                _ => vec![],
-            };
-            for group in groups {
-                let entries = group.as_object().ok_or(TokenError {
-                    reason: "missing_grant",
-                })?;
-                for (role, orgs) in entries {
-                    let organizations = orgs.as_object().ok_or(TokenError {
-                        reason: "missing_grant",
-                    })?;
-                    if !organizations.values().all(Value::is_string) {
-                        return Err(TokenError {
-                            reason: "missing_grant",
-                        });
-                    }
-                    if organizations
-                        .get(&settings.roles_organization_id)
-                        .and_then(Value::as_str)
-                        .is_some_and(|value| !value.is_empty())
-                    {
-                        granted_roles.insert(role.to_owned());
-                    }
-                }
-            }
+        let algorithm: Algorithm = algorithm.parse().map_err(|_| INVALID_SIGNATURE)?;
+        let jwk: Jwk = serde_json::from_value(jwk.clone()).map_err(|_| INVALID_SIGNATURE)?;
+        let key = DecodingKey::from_jwk(&jwk).map_err(|_| INVALID_SIGNATURE)?;
+        if crypto::verify(self.signature, self.input.as_bytes(), &key, algorithm)
+            .map_err(|_| INVALID_SIGNATURE)?
+        {
+            Ok(())
+        } else {
+            Err(INVALID_SIGNATURE)
         }
     }
-    if !granted_roles.contains(&settings.required_role) {
-        return Err(TokenError {
-            reason: "missing_grant",
-        });
-    }
-    let username = optional_string(
-        claims
-            .get("preferred_username")
-            .or_else(|| claims.get("username")),
-    )?;
-    let username = if username.is_empty() {
-        subject
-    } else {
-        username
-    };
-    let name = optional_string(claims.get("name"))?;
-    let display_name = if name.is_empty() { username } else { name };
-    let scope = optional_string(claims.get("scope"))?;
-    Ok(VerifiedPrincipal {
-        subject: subject.to_owned(),
-        username: username.to_owned(),
-        display_name: display_name.to_owned(),
-        roles: granted_roles.into_iter().collect(),
-        client_id: client_id.to_owned(),
-        expires_at: exp,
-        scopes: scope.split_whitespace().map(str::to_owned).collect(),
-    })
 }
 
 impl JwtTokenVerifier {
@@ -445,20 +341,19 @@ impl JwtTokenVerifier {
         serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)
     }
 
-    async fn refresh(&self, forced: bool) -> Result<JwkSet, TokenError> {
-        if !forced
-            && let Some(cache) = self.cache.read().await.as_ref()
-            && cache.expires > Instant::now()
-        {
-            return Ok(cache.keys.clone());
+    async fn fresh_cached_keys(&self, policy: KeyRefresh) -> Option<JwkSet> {
+        if !policy.permits_cached() {
+            return None;
         }
-        let _lock = self.refresh_guard.lock().await;
-        if !forced
-            && let Some(cache) = self.cache.read().await.as_ref()
-            && cache.expires > Instant::now()
-        {
-            return Ok(cache.keys.clone());
-        }
+        self.cache
+            .read()
+            .await
+            .as_ref()
+            .filter(|cached| cached.expires > Instant::now())
+            .map(|cached| cached.keys.clone())
+    }
+
+    async fn read_provider_keys(&self) -> Result<JwkSet, TokenError> {
         let metadata_url = format!(
             "{}/.well-known/openid-configuration",
             self.settings.issuer.trim_end_matches('/')
@@ -474,6 +369,19 @@ impl JwtTokenVerifier {
         if keys.keys.is_empty() || keys.keys.len() > 32 {
             return Err(UNAVAILABLE);
         }
+        Ok(keys)
+    }
+
+    async fn refresh(&self, policy: KeyRefresh) -> Result<JwkSet, TokenError> {
+        if let Some(keys) = self.fresh_cached_keys(policy).await {
+            return Ok(keys);
+        }
+        // Double-check under the single refresh lock; forced rotation ignores cache.
+        let _lock = self.refresh_guard.lock().await;
+        if let Some(keys) = self.fresh_cached_keys(policy).await {
+            return Ok(keys);
+        }
+        let keys = self.read_provider_keys().await?;
         *self.cache.write().await = Some(CachedKeys {
             expires: Instant::now() + CACHE_LIFETIME,
             keys: keys.clone(),
@@ -488,9 +396,9 @@ impl JwtTokenVerifier {
                 reason: "invalid_algorithm",
             });
         }
-        let mut keys = self.refresh(false).await?;
+        let mut keys = self.refresh(KeyRefresh::PreferCache).await?;
         if keys.find(&jwt.header.kid)?.is_none() {
-            keys = self.refresh(true).await?;
+            keys = self.refresh(KeyRefresh::ForceProvider).await?;
         }
         let jwk = keys.find(&jwt.header.kid)?.ok_or(TokenError {
             reason: "invalid_signature",
@@ -504,6 +412,7 @@ impl JwtTokenVerifier {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
     fn settings() -> OidcSettings {
         OidcSettings {
             issuer: "http://localhost:9999".into(),
@@ -515,6 +424,40 @@ mod tests {
             algorithms: vec!["RS256".into()],
         }
     }
+    fn claim_fixture(settings: &OidcSettings) -> Value {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        json!({
+            "iss":settings.issuer.as_str(), "aud":[settings.audience.as_str(), "other"],
+            "sub":"user", "client_id":"client", "iat":now-1, "exp":now+300,
+            "roles":["tambov"], "scope":"openid offline_access"
+        })
+    }
+
+    #[test]
+    fn jwt_algorithm_to_public_jwk_shape_is_exact() {
+        let rsa = JwkKeyShape::for_algorithm("RS256").unwrap();
+        assert!(rsa.matches(&json!({"kty":"RSA"})));
+        assert!(!rsa.matches(&json!({"kty":"EC","crv":"P-256"})));
+        let eddsa = JwkKeyShape::for_algorithm("EdDSA").unwrap();
+        assert!(eddsa.matches(&json!({"kty":"OKP","crv":"Ed25519"})));
+        assert!(!eddsa.matches(&json!({"kty":"OKP","crv":"Ed448"})));
+        assert_eq!(
+            JwkKeyShape::for_algorithm("HS256").err(),
+            Some(TokenError {
+                reason: "invalid_algorithm"
+            })
+        );
+    }
+
+    #[test]
+    fn explicit_jwks_refresh_policy_never_reuses_cache_on_missing_kid() {
+        assert!(KeyRefresh::PreferCache.permits_cached());
+        assert!(!KeyRefresh::ForceProvider.permits_cached());
+    }
+
     #[test]
     fn bootstrap_does_not_accept_insecure_or_symmetric_algorithms() {
         let mut s = settings();
@@ -553,12 +496,7 @@ mod tests {
     #[test]
     fn verified_claims_require_exact_issuer_audience_and_timestamps() {
         let s = settings();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let valid = json!({"iss":s.issuer,"aud":[s.audience,"other"],"sub":"user",
-            "client_id":"client","iat":now-1,"exp":now+300,"roles":["tambov"]});
+        let valid = claim_fixture(&s);
         assert!(verified_principal(&valid, &s).is_ok());
         for name in ["iss", "aud", "sub", "client_id", "iat", "exp", "roles"] {
             let mut malformed = valid.clone();
@@ -574,14 +512,10 @@ mod tests {
     }
 
     #[test]
-    fn signed_claims_require_client_and_exact_node_role() {
+    fn verified_claims_require_client_and_exact_node_role() {
         let s = settings();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let allowed = json!({"iss":s.issuer,"aud":s.audience,"sub":"user","client_id":"client", "iat":now-1,"exp":now+300,
-            "roles":["tambov"],"scope":"openid offline_access"});
+        let mut allowed = claim_fixture(&s);
+        allowed["aud"] = json!(s.audience);
         assert_eq!(verified_principal(&allowed, &s).unwrap().subject, "user");
         let forbidden = json!({"roles":["other"]});
         let mut wrong = allowed.clone();

@@ -306,6 +306,37 @@ fn pagination_header(response: &reqwest::Response, key: &str) -> String {
 fn pagination_number(response: &reqwest::Response, key: &str) -> Option<i64> {
     pagination_header(response, key).trim().parse().ok()
 }
+/// Authenticated provider header and its fixed provider-specific request headers.
+/// Credential values are used only to construct a sensitive request-local header;
+/// they are never inserted into the reusable client's default header map.
+pub struct ProviderRequestHeaders<'a> {
+    name: &'a str,
+    secret: &'a str,
+    defaults: HeaderMap,
+}
+
+impl<'a> ProviderRequestHeaders<'a> {
+    pub fn new(name: &'a str, secret: &'a str) -> Self {
+        Self {
+            name,
+            secret,
+            defaults: HeaderMap::new(),
+        }
+    }
+
+    pub fn with_defaults(mut self, defaults: HeaderMap) -> Self {
+        self.defaults = defaults;
+        self
+    }
+}
+
+fn authorization_header(name: &str, secret: &str) -> Result<(HeaderName, HeaderValue), HandError> {
+    let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| HandError::Configuration)?;
+    let mut value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
+    value.set_sensitive(true);
+    Ok((name, value))
+}
+
 impl JsonHttp {
     pub fn new(
         origin: &str,
@@ -316,11 +347,9 @@ impl JsonHttp {
     ) -> Result<Self, HandError> {
         Self::with_headers(
             origin,
-            header,
-            secret,
+            ProviderRequestHeaders::new(header, secret),
             verify_tls,
             ca_cert_pem,
-            HeaderMap::new(),
         )
     }
 
@@ -328,22 +357,17 @@ impl JsonHttp {
     /// TLS, deadlines, response limit and redirect policy as ordinary clients.
     pub fn with_headers(
         origin: &str,
-        header: &str,
-        secret: &str,
+        headers: ProviderRequestHeaders<'_>,
         verify_tls: bool,
         ca_cert_pem: Option<&str>,
-        headers: HeaderMap,
     ) -> Result<Self, HandError> {
-        let name =
-            HeaderName::from_bytes(header.as_bytes()).map_err(|_| HandError::Configuration)?;
-        let mut value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
-        value.set_sensitive(true);
+        let auth = authorization_header(headers.name, headers.secret)?;
         Self::build(
             origin,
-            Some((name, value)),
+            Some(auth),
             verify_tls,
             ca_cert_pem,
-            headers,
+            headers.defaults,
         )
     }
 
@@ -429,11 +453,7 @@ impl JsonHttp {
     /// Rebind request-local authorization while retaining the validated
     /// client's connection pool. Auth never resides in the pool's default headers.
     pub fn with_auth(mut self, header: &str, secret: &str) -> Result<Self, HandError> {
-        let name =
-            HeaderName::from_bytes(header.as_bytes()).map_err(|_| HandError::Configuration)?;
-        let mut value = HeaderValue::from_str(secret).map_err(|_| HandError::Configuration)?;
-        value.set_sensitive(true);
-        self.auth = Some((name, value));
+        self.auth = Some(authorization_header(header, secret)?);
         Ok(self)
     }
 
@@ -846,12 +866,85 @@ fn provisioning_category(body: &Value) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApiSegment, HandError, HttpObservation, JsonHttp, MAX_RESPONSE_BYTES, SseDecoder,
-        observed_request_id, provisioning_observation,
+        ApiSegment, HandError, HttpObservation, JsonHttp, MAX_RESPONSE_BYTES,
+        ProviderRequestHeaders, SseDecoder, observed_request_id, provisioning_observation,
     };
 
     fn http_fixture(origin: &str) -> JsonHttp {
         JsonHttp::new(origin, "PRIVATE-TOKEN", "fixture", true, None).unwrap()
+    }
+
+    async fn read_request_headers<R>(reader: &mut R) -> String
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+    {
+        use tokio::io::AsyncBufReadExt;
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap() == 0 {
+                break;
+            }
+            let complete = line == "\r\n";
+            headers.push_str(&line);
+            if complete {
+                break;
+            }
+        }
+        headers.to_ascii_lowercase()
+    }
+
+    async fn capture_request_headers(listener: tokio::net::TcpListener) -> String {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let headers = read_request_headers(&mut reader).await;
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        headers
+    }
+
+    fn provider_http_with_user_agent(origin: &str) -> JsonHttp {
+        use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
+        let mut defaults = HeaderMap::new();
+        defaults.insert(USER_AGENT, HeaderValue::from_static("briareus-test"));
+        let headers =
+            ProviderRequestHeaders::new("Authorization", "secret").with_defaults(defaults);
+        JsonHttp::with_headers(origin, headers, true, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn provider_headers_keep_authorization_request_local_and_sensitive() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(capture_request_headers(listener));
+        let http = provider_http_with_user_agent(&origin);
+        assert!(
+            http.client
+                .get(&origin)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let request = server.await.unwrap();
+        assert!(request.contains("user-agent: briareus-test"));
+        assert!(!request.contains("authorization:"));
+        assert!(http.auth.as_ref().unwrap().1.is_sensitive());
+    }
+
+    #[test]
+    fn provider_headers_reject_invalid_auth_name_and_value() {
+        for name in ["bad name", "bad\nname"] {
+            let headers = ProviderRequestHeaders::new(name, "secret");
+            assert!(JsonHttp::with_headers("https://example.test", headers, true, None).is_err());
+        }
+        let headers = ProviderRequestHeaders::new("Authorization", "secret\nline");
+        assert!(JsonHttp::with_headers("https://example.test", headers, true, None).is_err());
     }
 
     #[test]

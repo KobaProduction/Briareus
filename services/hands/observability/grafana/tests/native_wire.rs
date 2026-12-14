@@ -10,7 +10,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{OriginalUri, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -109,40 +109,50 @@ fn notebook() -> Value {
             "layout":{"kind":"NotebookLayout","spec":{"cells":[]}}}
     })
 }
-fn datasource(uid: &str) -> Value {
-    let kind = match uid {
-        "prom" => "prometheus",
-        "loki" => "loki",
-        "tempo" => "tempo",
-        "graphite" => "graphite",
-        "cw" => "cloudwatch",
-        "gcl" => "googlecloud-logging-datasource",
-        "pyro" => "grafana-pyroscope-datasource",
-        "azure" => "grafana-azure-monitor-datasource",
-        "xray" => "grafana-x-ray-datasource",
-        "qw" => "quickwit-quickwit-datasource",
-        "es" => "elasticsearch",
-        "influx" => "influxdb",
-        "pg" => "grafana-postgresql-datasource",
-        _ => return Value::Null,
-    };
+fn datasource_kind(uid: &str) -> Option<&'static str> {
+    match uid {
+        "prom" => Some("prometheus"),
+        "loki" => Some("loki"),
+        "tempo" => Some("tempo"),
+        "graphite" => Some("graphite"),
+        "cw" => Some("cloudwatch"),
+        "gcl" => Some("googlecloud-logging-datasource"),
+        "pyro" => Some("grafana-pyroscope-datasource"),
+        "azure" => Some("grafana-azure-monitor-datasource"),
+        "xray" => Some("grafana-x-ray-datasource"),
+        "qw" => Some("quickwit-quickwit-datasource"),
+        "es" => Some("elasticsearch"),
+        "influx" => Some("influxdb"),
+        "pg" => Some("grafana-postgresql-datasource"),
+        _ => None,
+    }
+}
+
+fn datasource_has_provider_settings(uid: &str) -> bool {
+    [
+        "cw", "gcl", "pyro", "azure", "xray", "qw", "es", "influx", "pg",
+    ]
+    .contains(&uid)
+}
+
+fn datasource_value(uid: &str, kind: &str) -> Value {
     if uid == "prom" {
-        json!({
+        return json!({
             "uid":"prom","name":"Prometheus","type":"prometheus",
             "secureJsonData":{"secret":PROVIDER_KEY},
             "secureJsonFields":{"basicAuthPassword":true},
             "version":4,"url":"http://prometheus:9090","access":"proxy",
             "jsonData":{"httpMethod":"GET"}
-        })
-    } else if [
-        "cw", "gcl", "pyro", "azure", "xray", "qw", "es", "influx", "pg",
-    ]
-    .contains(&uid)
-    {
-        json!({"uid":uid,"type":kind,"jsonData":{"index":"logs"}})
-    } else {
-        json!({"uid":uid,"name":match uid {"loki"=>"Loki","tempo"=>"Tempo",_=>"Graphite"},"type":kind})
+        });
     }
+    if datasource_has_provider_settings(uid) {
+        return json!({"uid":uid,"type":kind,"jsonData":{"index":"logs"}});
+    }
+    json!({"uid":uid,"name":match uid {"loki"=>"Loki","tempo"=>"Tempo",_=>"Graphite"},"type":kind})
+}
+
+fn datasource(uid: &str) -> Value {
+    datasource_kind(uid).map_or(Value::Null, |kind| datasource_value(uid, kind))
 }
 fn response(status: StatusCode, body: Value) -> Response {
     (status, axum::Json(body)).into_response()
@@ -160,229 +170,361 @@ fn png_pdf(is_pdf: bool) -> Response {
     )
         .into_response()
 }
-fn get_route(f: &FixtureState, path: &str) -> Option<Value> {
-    let prom = datasource("prom");
-    let db = classic_dashboard();
-    let version = native_metadata();
-    let value = match path {
-        "/api/search" => json!([{"uid":"cpu","title":"CPU"}]),
-        "/api/org" => json!({"id":42,"name":"Fixture"}),
-        "/api/dashboards/uid/cpu" => json!({"dashboard":db,"meta":{"folderUid":"ops"}}),
-        "/api/dashboards/uid/cpu/versions" => json!([{"version":4,"createdBy":"fixture"}]),
+fn get_dashboard_document_route(path: &str, dashboard: &Value) -> Option<Value> {
+    match path {
+        "/api/dashboards/uid/cpu" => {
+            Some(json!({"dashboard":dashboard,"meta":{"folderUid":"ops"}}))
+        }
+        "/api/dashboards/uid/cpu/versions" => Some(json!([{"version":4,"createdBy":"fixture"}])),
         "/api/dashboards/uid/cpu/versions/3" => {
-            let mut older = db;
+            let mut older = dashboard.clone();
             older["version"] = json!(3);
-            json!({"data":older,"version":3})
+            Some(json!({"data":older,"version":3}))
         }
-        "/api/datasources" => json!([prom, datasource("loki"), datasource("tempo")]),
-        "/api/datasources/uid/prom/health" => json!({"status":"OK","message":PROVIDER_KEY}),
-        p if p.starts_with("/api/datasources/uid/") && !p.contains("/resources/") => {
-            let uid = p.trim_start_matches("/api/datasources/uid/");
-            let value = datasource(uid);
-            if value.is_null() {
-                return None;
-            }
-            value
-        }
+        _ => None,
+    }
+}
+
+fn get_annotation_route(path: &str, dashboard: &Value) -> Option<Value> {
+    match path {
+        "/api/annotations" => Some(json!([{"id":12,"text":"deploy"}])),
+        "/api/annotations/tags" => Some(json!({"tags":[{"tag":"deploy"}]})),
+        "/api/dashboard/snapshots" => Some(json!([{"key":"snap","name":"CPU"}])),
+        "/api/snapshots/snap" => Some(json!({"dashboard":dashboard})),
+        _ => None,
+    }
+}
+
+fn get_dashboard_route(path: &str, dashboard: &Value) -> Option<Value> {
+    if path == "/api/search" {
+        return Some(json!([{"uid":"cpu","title":"CPU"}]));
+    }
+    if path == "/api/org" {
+        return Some(json!({"id":42,"name":"Fixture"}));
+    }
+    get_dashboard_document_route(path, dashboard).or_else(|| get_annotation_route(path, dashboard))
+}
+
+fn get_graphite_route(path: &str) -> Option<Value> {
+    match path {
         "/api/datasources/proxy/uid/graphite/metrics/find" => {
-            json!([{"id":"cpu","text":"cpu","leaf":1,"expandable":0}])
+            Some(json!([{"id":"cpu","text":"cpu","leaf":1,"expandable":0}]))
         }
-        "/api/datasources/uid/graphite/resources/tags" => json!([{"tag":"env"}]),
-        "/api/v1/provisioning/alert-rules" => json!([]),
-        "/api/v1/provisioning/alert-rules/rule" => {
-            json!({"uid":"rule","title":"CPU","folderUID":"ops","ruleGroup":"ops"})
-        }
-        RULE_GROUP => f.rule_group.clone(),
-        POLICIES => f.routing_policy.clone(),
-        "/api/v1/provisioning/contact-points" => json!([{
-            "uid":"receiver","name":"ops","type":"webhook","settings":{"url":PROVIDER_KEY}
-        }]),
-        "/api/v1/provisioning/mute-timings" => json!([{"name":"weekend"}]),
-        "/api/v1/provisioning/mute-timings/weekend" => json!({"name":"weekend"}),
-        "/api/alertmanager/grafana/api/v2/silences" => json!([{"id":"silence"}]),
-        "/api/alertmanager/grafana/api/v2/silence/silence" => json!({"id":"silence"}),
-        "/api/prometheus/grafana/api/v1/rules" => json!({
-            "status":"success","data":{"groups":[{"name":"ops","folderUid":"ops",
-                "rules":[{"uid":"rule","name":"CPU","state":"firing","health":"ok"}]}]}
-        }),
-        "/api/ruler/grafana/api/v1/rule/rule/versions" => json!([{"version":1}]),
-        "/api/annotations" => json!([{"id":12,"text":"deploy"}]),
-        "/api/annotations/tags" => json!({"tags":[{"tag":"deploy"}]}),
-        "/api/dashboard/snapshots" => json!([{"key":"snap","name":"CPU"}]),
-        "/api/snapshots/snap" => json!({"dashboard":db}),
+        "/api/datasources/uid/graphite/resources/tags" => Some(json!([{"tag":"env"}])),
+        _ => None,
+    }
+}
+
+fn get_prometheus_route(path: &str) -> Option<Value> {
+    match path {
         "/api/datasources/uid/prom/resources/api/v1/labels" => {
-            json!({"status":"success","data":["job"]})
+            Some(json!({"status":"success","data":["job"]}))
         }
         "/api/datasources/proxy/uid/prom/api/v1/label/job/values" => {
-            json!({"status":"success","data":["api"]})
+            Some(json!({"status":"success","data":["api"]}))
         }
         "/api/datasources/uid/prom/resources/api/v1/label/__name__/values" => {
-            json!({"status":"success","data":["up"]})
+            Some(json!({"status":"success","data":["up"]}))
         }
-        "/api/datasources/uid/prom/resources/api/v1/metadata" => json!({
-            "status":"success","data":{"up":[{"type":"gauge"}]}
-        }),
+        "/api/datasources/uid/prom/resources/api/v1/metadata" => {
+            Some(json!({"status":"success","data":{"up":[{"type":"gauge"}]}}))
+        }
+        _ => None,
+    }
+}
+
+fn get_loki_route(path: &str) -> Option<Value> {
+    match path {
         "/api/datasources/proxy/uid/loki/loki/api/v1/labels" => {
-            json!({"status":"success","data":["app"]})
+            Some(json!({"status":"success","data":["app"]}))
         }
         "/api/datasources/uid/loki/resources/label/app/values" => {
-            json!({"status":"success","data":["api"]})
+            Some(json!({"status":"success","data":["api"]}))
         }
         "/api/datasources/proxy/uid/loki/loki/api/v1/index/stats" => {
-            json!({"streams":1,"bytes":100})
+            Some(json!({"streams":1,"bytes":100}))
         }
         "/api/datasources/proxy/uid/loki/loki/api/v1/patterns" => {
-            json!({"data":[{"pattern":"log <_>"}]})
+            Some(json!({"data":[{"pattern":"log <_>"}]}))
         }
+        _ => None,
+    }
+}
+
+fn get_tempo_route(path: &str) -> Option<Value> {
+    match path {
         "/api/datasources/proxy/uid/tempo/api/search" => {
-            json!({"traces":[{"traceID":"a".repeat(32)}]})
+            Some(json!({"traces":[{"traceID":"a".repeat(32)}]}))
         }
-        "/api/datasources/proxy/uid/tempo/api/v2/search/tags" => json!({"scopes":[{
-            "name":"resource","tags":["service.name"]
-        }]}),
+        "/api/datasources/proxy/uid/tempo/api/v2/search/tags" => {
+            Some(json!({"scopes":[{"name":"resource","tags":["service.name"]}]}))
+        }
         "/api/datasources/proxy/uid/tempo/api/v2/search/tag/resource.service.name/values" => {
-            json!({"tagValues":[]})
+            Some(json!({"tagValues":[]}))
         }
-        "/api/datasources/proxy/uid/tempo/api/metrics/query_range" => json!({"series":[]}),
-        "/api/teams/search" => json!({"teams":[{"id":1,"name":"ops"}],"totalCount":1}),
+        "/api/datasources/proxy/uid/tempo/api/metrics/query_range" => Some(json!({"series":[]})),
+        _ => None,
+    }
+}
+
+fn get_datasource_route(path: &str, prometheus: &Value) -> Option<Value> {
+    if path == "/api/datasources" {
+        return Some(json!([prometheus, datasource("loki"), datasource("tempo")]));
+    }
+    if path == "/api/datasources/uid/prom/health" {
+        return Some(json!({"status":"OK","message":PROVIDER_KEY}));
+    }
+    get_graphite_route(path)
+        .or_else(|| get_prometheus_route(path))
+        .or_else(|| get_loki_route(path))
+        .or_else(|| get_tempo_route(path))
+        .or_else(|| {
+            if path.starts_with("/api/datasources/uid/") && !path.contains("/resources/") {
+                let uid = path.trim_start_matches("/api/datasources/uid/");
+                let value = datasource(uid);
+                return (!value.is_null()).then_some(value);
+            }
+            None
+        })
+}
+
+fn get_provisioning_alert_route(fixture: &FixtureState, path: &str) -> Option<Value> {
+    match path {
+        "/api/v1/provisioning/alert-rules" => Some(json!([])),
+        "/api/v1/provisioning/alert-rules/rule" => {
+            Some(json!({"uid":"rule","title":"CPU","folderUID":"ops","ruleGroup":"ops"}))
+        }
+        RULE_GROUP => Some(fixture.rule_group.clone()),
+        POLICIES => Some(fixture.routing_policy.clone()),
+        "/api/v1/provisioning/contact-points" => Some(
+            json!([{"uid":"receiver","name":"ops","type":"webhook","settings":{"url":PROVIDER_KEY}}]),
+        ),
+        "/api/v1/provisioning/mute-timings" => Some(json!([{"name":"weekend"}])),
+        "/api/v1/provisioning/mute-timings/weekend" => Some(json!({"name":"weekend"})),
+        _ => None,
+    }
+}
+
+fn get_alertmanager_route(path: &str) -> Option<Value> {
+    match path {
+        "/api/alertmanager/grafana/api/v2/silences" => Some(json!([{"id":"silence"}])),
+        "/api/alertmanager/grafana/api/v2/silence/silence" => Some(json!({"id":"silence"})),
+        _ => None,
+    }
+}
+
+fn get_prometheus_rules_route(path: &str) -> Option<Value> {
+    if path == "/api/prometheus/grafana/api/v1/rules" {
+        return Some(
+            json!({"status":"success","data":{"groups":[{"name":"ops","folderUid":"ops","rules":[{"uid":"rule","name":"CPU","state":"firing","health":"ok"}]}]}}),
+        );
+    }
+    if path == "/api/ruler/grafana/api/v1/rule/rule/versions" {
+        return Some(json!([{"version":1}]));
+    }
+    None
+}
+
+fn get_alerting_route(fixture: &FixtureState, path: &str) -> Option<Value> {
+    get_provisioning_alert_route(fixture, path)
+        .or_else(|| get_alertmanager_route(path))
+        .or_else(|| get_prometheus_rules_route(path))
+}
+
+fn get_plugin_settings_route(fixture: &FixtureState, path: &str) -> Option<Value> {
+    match path {
+        "/api/plugins/prometheus/settings" => Some(
+            json!({"id":"prometheus","name":"Prometheus","type":"datasource","enabled":true,"info":{"version":"1"},"jsonData":{"secret":PROVIDER_KEY}}),
+        ),
+        "/api/plugins/grafana-irm-app/settings" => Some(
+            json!({"jsonData":{"onCallApiUrl":if fixture.external_oncall {"http://127.0.0.1:1/oncall".to_owned()} else {format!("{}/oncall",fixture.base)}}}),
+        ),
+        "/api/frontend/settings" => Some(json!({"namespace":NAMESPACE})),
+        _ => None,
+    }
+}
+
+fn get_access_route(fixture: &FixtureState, path: &str) -> Option<Value> {
+    let value = match path {
+        "/api/teams/search" => Some(json!({"teams":[{"id":1,"name":"ops"}],"totalCount":1})),
         "/api/org/users/search" => {
-            json!({"orgUsers":[{"userId":2,"login":"fixture"}],"totalCount":1})
+            Some(json!({"orgUsers":[{"userId":2,"login":"fixture"}],"totalCount":1}))
         }
-        "/api/access-control/roles" => json!([{"uid":"role"}]),
-        "/api/access-control/roles/role" => json!({"uid":"role","permissions":[]}),
-        "/api/access-control/roles/role/assignments" => json!({"users":[2]}),
-        "/api/access-control/dashboards/cpu" => json!([{"permission":"View"}]),
-        "/api/access-control/dashboards/description" => json!({"permissions":["View"]}),
-        "/api/user" => json!({
-            "login":"fixture","orgId":1,"isGrafanaAdmin":false,"authToken":PROVIDER_KEY
-        }),
-        "/api/user/orgs" => json!([{"orgId":1,"name":"ops","role":"Viewer"}]),
-        "/api/plugins/prometheus/settings" => json!({
-            "id":"prometheus","name":"Prometheus","type":"datasource", "enabled":true,
-            "info":{"version":"1"}, "jsonData":{"secret":PROVIDER_KEY}
-        }),
-        "/api/plugins/grafana-irm-app/settings" => json!({
-            "jsonData":{"onCallApiUrl":if f.external_oncall {
-                "http://127.0.0.1:1/oncall".to_owned()
-            } else {format!("{}/oncall",f.base)}}
-        }),
-        "/api/frontend/settings" => json!({"namespace":NAMESPACE}),
-        "/apis/dashboard.grafana.app" if f.native => json!({
-            "versions":[{"version":"v1beta1"},{"version":"v2beta1"}]
-        }),
-        "/apis/dashboard.grafana.app/v1beta1/namespaces/stacks-42/dashboards/cpu" if f.native => {
-            json!({"apiVersion":"dashboard.grafana.app/v1beta1","metadata":version,
-                "spec":db,"status":{"conversion":{"storedVersion":"v1"}}})
-        }
-        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards/cpu" if f.native => {
-            native_v2()
-        }
-        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks" => {
-            json!({"items":[notebook()]})
-        }
-        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks/nb" => notebook(),
-        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories" => json!({
-            "items":[{"metadata":{"name":"repo"},"spec":{
-                "type":"github","github":{"url":"https://example.test/repo","token":PROVIDER_KEY}
-            }}]
-        }),
-        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories/repo/files/folder/dashboard.json" =>
-        {
-            json!({
-                "resource":{"action":"create","type":{"kind":"Dashboard"}}, "errors":[]
-            })
-        }
-        _ => return extra_get(path),
+        "/api/access-control/roles" => Some(json!([{"uid":"role"}])),
+        "/api/access-control/roles/role" => Some(json!({"uid":"role","permissions":[]})),
+        "/api/access-control/roles/role/assignments" => Some(json!({"users":[2]})),
+        "/api/access-control/dashboards/cpu" => Some(json!([{"permission":"View"}])),
+        "/api/access-control/dashboards/description" => Some(json!({"permissions":["View"]})),
+        "/api/user" => Some(
+            json!({"login":"fixture","orgId":1,"isGrafanaAdmin":false,"authToken":PROVIDER_KEY}),
+        ),
+        "/api/user/orgs" => Some(json!([{"orgId":1,"name":"ops","role":"Viewer"}])),
+        _ => None,
     };
-    Some(value)
+    value.or_else(|| get_plugin_settings_route(fixture, path))
+}
+
+fn get_native_dashboard_route(
+    fixture: &FixtureState,
+    path: &str,
+    version: &Value,
+    dashboard: &Value,
+) -> Option<Value> {
+    if !fixture.native {
+        return None;
+    }
+    match path {
+        "/apis/dashboard.grafana.app" => {
+            Some(json!({"versions":[{"version":"v1beta1"},{"version":"v2beta1"}]}))
+        }
+        "/apis/dashboard.grafana.app/v1beta1/namespaces/stacks-42/dashboards/cpu" => Some(
+            json!({"apiVersion":"dashboard.grafana.app/v1beta1","metadata":version,"spec":dashboard,"status":{"conversion":{"storedVersion":"v1"}}}),
+        ),
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards/cpu" => {
+            Some(native_v2())
+        }
+        _ => None,
+    }
+}
+
+fn get_notebook_route(path: &str) -> Option<Value> {
+    match path {
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks" => {
+            Some(json!({"items":[notebook()]}))
+        }
+        "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks/nb" => Some(notebook()),
+        _ => None,
+    }
+}
+
+fn get_repository_route(path: &str) -> Option<Value> {
+    match path {
+        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories" => Some(
+            json!({"items":[{"metadata":{"name":"repo"},"spec":{"type":"github","github":{"url":"https://example.test/repo","token":PROVIDER_KEY}}}]}),
+        ),
+        "/apis/provisioning.grafana.app/v0alpha1/namespaces/stacks-42/repositories/repo/files/folder/dashboard.json" => {
+            Some(json!({"resource":{"action":"create","type":{"kind":"Dashboard"}},"errors":[]}))
+        }
+        _ => None,
+    }
+}
+
+fn get_route(fixture: &FixtureState, path: &str) -> Option<Value> {
+    let prometheus = datasource("prom");
+    let dashboard = classic_dashboard();
+    let version = native_metadata();
+    get_dashboard_route(path, &dashboard)
+        .or_else(|| get_datasource_route(path, &prometheus))
+        .or_else(|| get_alerting_route(fixture, path))
+        .or_else(|| get_access_route(fixture, path))
+        .or_else(|| get_native_dashboard_route(fixture, path, &version, &dashboard))
+        .or_else(|| get_notebook_route(path))
+        .or_else(|| get_repository_route(path))
+        .or_else(|| extra_get(path))
+}
+
+const AGENT_OBSERVABILITY_ROUTES: &[&str] = &[
+    "query/conversations",
+    "query/conversations/c",
+    "query/generations/g",
+    "query/generations/g/scores",
+    "query/agents",
+    "query/agents/lookup",
+    "query/agents/versions",
+    "query/agents/version-scores",
+    "eval/evaluators",
+    "eval/evaluators/e",
+    "eval/templates",
+    "eval/templates/t",
+    "eval/templates/t/versions",
+    "eval/judge/providers",
+    "eval/judge/models",
+    "eval/rules",
+    "eval/rules/r",
+    "eval/hook-rules",
+    "eval/hook-rules/r",
+    "eval/saved-conversations",
+    "eval/saved-conversations/s",
+    "eval/saved-conversations/s/collections",
+    "eval/collections",
+    "eval/collections/c",
+    "eval/collections/c/members",
+    "eval/experiments",
+    "eval/experiment-facets",
+    "eval/experiments/e",
+    "eval/experiments/e/report",
+    "eval/experiments/e/trials",
+    "eval/experiments/e/scores",
+    "eval/test-case-trials/t",
+    "eval/test-case-trials/t/scores",
+    "eval/test-case-trials/t/artifacts",
+    "eval/test-suites",
+    "eval/test-suites/s",
+    "eval/test-suites/s/versions/v/test-cases",
+    "eval/test-suites/s/versions/v/test-cases/c",
+];
+
+fn cloudwatch_extra_get(path: &str) -> Option<Value> {
+    let route = path.strip_prefix("/api/datasources/uid/cw/resources/")?;
+    match route {
+        "namespaces" | "dimension-keys" | "dimension-values" => Some(json!([{"value":"fixture"}])),
+        "metrics" | "log-groups" | "log-group-fields" => {
+            Some(json!([{"value":{"name":"fixture","arn":"arn:fixture"}}]))
+        }
+        _ => None,
+    }
+}
+
+fn google_cloud_logging_extra_get(path: &str) -> Option<Value> {
+    let route = path.strip_prefix("/api/datasources/uid/gcl/resources/")?;
+    ["projects", "logbuckets", "logviews"]
+        .contains(&route)
+        .then(|| json!(["fixture"]))
+}
+
+fn database_observability_instance_route(route: &str) -> Option<Value> {
+    match route {
+        "instances" => Some(json!({"data":[{"server_id":"db"}]})),
+        "instances/db" => Some(json!({"data":{"server_id":"db"}})),
+        "instances/db/sessions" => Some(json!({"data":{"sessions":2}})),
+        "instances/db/wait-events" => Some(json!({"data":{"events":[]}})),
+        "instances/db/queries" => Some(json!({"data":{"queries":[]}})),
+        "recommendations" => Some(json!({"data":{"recommendations":[]}})),
+        _ => None,
+    }
+}
+
+fn database_observability_query_route(route: &str) -> Option<Value> {
+    let query = route.strip_prefix("instances/db/queries/q/")?;
+    [
+        "samples",
+        "explain-plan",
+        "wait-events",
+        "schema",
+        "timeline",
+    ]
+    .contains(&query)
+    .then(|| json!({"data":{"rows":[]}}))
+}
+
+fn database_observability_extra_get(path: &str) -> Option<Value> {
+    let route = path.strip_prefix("/api/plugins/grafana-dbo11y-app/resources/api/v1/")?;
+    database_observability_instance_route(route)
+        .or_else(|| database_observability_query_route(route))
+}
+
+fn agent_observability_extra_get(path: &str) -> Option<Value> {
+    let route = path.strip_prefix("/api/plugins/grafana-agento11y-app/resources/")?;
+    AGENT_OBSERVABILITY_ROUTES
+        .contains(&route)
+        .then(|| json!({"items":[],"rows":[]}))
 }
 
 fn extra_get(path: &str) -> Option<Value> {
-    if let Some(route) = path.strip_prefix("/api/datasources/uid/cw/resources/") {
-        return match route {
-            "namespaces" | "dimension-keys" | "dimension-values" => {
-                Some(json!([{"value":"fixture"}]))
-            }
-            "metrics" | "log-groups" | "log-group-fields" => Some(json!([{"value":{
-                "name":"fixture", "arn":"arn:fixture"
-            }}])),
-            _ => None,
-        };
-    }
-    if let Some(route) = path.strip_prefix("/api/datasources/uid/gcl/resources/") {
-        return ["projects", "logbuckets", "logviews"]
-            .contains(&route)
-            .then(|| json!(["fixture"]));
-    }
-    if let Some(route) = path.strip_prefix("/api/plugins/grafana-dbo11y-app/resources/api/v1/") {
-        return match route {
-            "instances" => Some(json!({"data":[{"server_id":"db"}]})),
-            "instances/db" => Some(json!({"data":{"server_id":"db"}})),
-            "instances/db/sessions" => Some(json!({"data":{"sessions":2}})),
-            "instances/db/wait-events" => Some(json!({"data":{"events":[]}})),
-            "instances/db/queries" => Some(json!({"data":{"queries":[]}})),
-            "recommendations" => Some(json!({"data":{"recommendations":[]}})),
-            r if r.starts_with("instances/db/queries/q/")
-                && [
-                    "samples",
-                    "explain-plan",
-                    "wait-events",
-                    "schema",
-                    "timeline",
-                ]
-                .contains(&r.trim_start_matches("instances/db/queries/q/")) =>
-            {
-                Some(json!({"data":{"rows":[]}}))
-            }
-            _ => None,
-        };
-    }
-    if let Some(route) = path.strip_prefix("/api/plugins/grafana-agento11y-app/resources/") {
-        let allowed = [
-            "query/conversations",
-            "query/conversations/c",
-            "query/generations/g",
-            "query/generations/g/scores",
-            "query/agents",
-            "query/agents/lookup",
-            "query/agents/versions",
-            "query/agents/version-scores",
-            "eval/evaluators",
-            "eval/evaluators/e",
-            "eval/templates",
-            "eval/templates/t",
-            "eval/templates/t/versions",
-            "eval/judge/providers",
-            "eval/judge/models",
-            "eval/rules",
-            "eval/rules/r",
-            "eval/hook-rules",
-            "eval/hook-rules/r",
-            "eval/saved-conversations",
-            "eval/saved-conversations/s",
-            "eval/saved-conversations/s/collections",
-            "eval/collections",
-            "eval/collections/c",
-            "eval/collections/c/members",
-            "eval/experiments",
-            "eval/experiment-facets",
-            "eval/experiments/e",
-            "eval/experiments/e/report",
-            "eval/experiments/e/trials",
-            "eval/experiments/e/scores",
-            "eval/test-case-trials/t",
-            "eval/test-case-trials/t/scores",
-            "eval/test-case-trials/t/artifacts",
-            "eval/test-suites",
-            "eval/test-suites/s",
-            "eval/test-suites/s/versions/v/test-cases",
-            "eval/test-suites/s/versions/v/test-cases/c",
-        ];
-        return allowed
-            .contains(&route)
-            .then(|| json!({"items":[],"rows":[]}));
-    }
-    None
+    cloudwatch_extra_get(path)
+        .or_else(|| google_cloud_logging_extra_get(path))
+        .or_else(|| database_observability_extra_get(path))
+        .or_else(|| agent_observability_extra_get(path))
 }
 fn oncall_get(path: &str) -> Option<Value> {
     let schedule = json!({"id":"s","name":"Schedule","on_call_now":["u"],"shifts":["shift"]});
@@ -400,44 +542,58 @@ fn oncall_get(path: &str) -> Option<Value> {
         _ => None,
     }
 }
-fn incident_rpc(path: &str, body: &Value) -> Option<Value> {
-    let method = path.strip_prefix("/api/plugins/grafana-irm-app/resources/api/v1/")?;
-    let field = json!({
-        "uuid":"f","name":"Status","type":"single-select",
-        "selectoptions":[{"uuid":"option-ok","label":"OK","value":"ok"}]
-    });
-    let incident = json!({"incidentID":"i","title":"test","status":"active"});
+fn incident_field_route(method: &str, field: &Value) -> Option<Value> {
     match method {
         "FieldsService.GetFields" => Some(json!({"fields":[field]})),
         "FieldsService.GetFieldValues" => {
             Some(json!({"fieldValues":[{"field":field,"value":"option-ok"}]}))
         }
         "FieldsService.RecordFieldValue" => Some(json!({})),
-        "IncidentsService.GetIncident" => Some(json!({"incident":incident})),
-        "IncidentsService.CreateIncident" => Some(json!({"incident":incident})),
-        "IncidentsService.UpdateStatus" => Some(json!({"incident":incident})),
-        "IncidentsService.UpdateTitle" => Some(json!({"incident":incident})),
-        "IncidentsService.UpdateSeverity" => Some(json!({"incident":incident})),
-        "IncidentsService.QueryIncidentPreviews" => Some(json!({
-            "incidentPreviews":[{
-                "incidentID":"i","title":"test","status":"active","severityLabel":"minor",
-                "fieldValues":[{"fieldUUID":"f","value":"option-ok"}]
-            }], "cursor":{"hasMore":false}
-        })),
-        "ActivityService.AddActivity" => Some(json!({"activityItem":{"body":body["body"]}})),
         _ => None,
     }
 }
-fn assistant_sse(body: &Value) -> Vec<u8> {
+
+fn incident_state_route(method: &str, incident: &Value) -> Option<Value> {
+    match method {
+        "IncidentsService.GetIncident"
+        | "IncidentsService.CreateIncident"
+        | "IncidentsService.UpdateStatus"
+        | "IncidentsService.UpdateTitle"
+        | "IncidentsService.UpdateSeverity" => Some(json!({"incident":incident})),
+        "IncidentsService.QueryIncidentPreviews" => Some(json!({
+            "incidentPreviews":[{"incidentID":"i","title":"test","status":"active","severityLabel":"minor",
+                "fieldValues":[{"fieldUUID":"f","value":"option-ok"}]}], "cursor":{"hasMore":false}
+        })),
+        _ => None,
+    }
+}
+
+fn incident_activity_route(method: &str, body: &Value) -> Option<Value> {
+    (method == "ActivityService.AddActivity").then(|| json!({"activityItem":{"body":body["body"]}}))
+}
+
+fn incident_rpc(path: &str, body: &Value) -> Option<Value> {
+    let method = path.strip_prefix("/api/plugins/grafana-irm-app/resources/api/v1/")?;
+    let field = json!({"uuid":"f","name":"Status","type":"single-select",
+        "selectoptions":[{"uuid":"option-ok","label":"OK","value":"ok"}]});
+    let incident = json!({"incidentID":"i","title":"test","status":"active"});
+    incident_field_route(method, &field)
+        .or_else(|| incident_state_route(method, &incident))
+        .or_else(|| incident_activity_route(method, body))
+}
+fn assistant_updates(body: &Value) -> Vec<Value> {
     let mut updates = vec![
         json!({"kind":"artifact-update","taskId":"t","contextId":"c",
             "artifact":{"name":"step.message","parts":[{"kind":"text","text":"answer"}]}}),
-        json!({"kind":"status-update","taskId":"t","contextId":"c",
-            "status":{"state":"completed"}}),
+        json!({"kind":"status-update","taskId":"t","contextId":"c","status":{"state":"completed"}}),
     ];
     if body["params"]["message"]["parts"][0]["text"] == "incomplete" {
         updates.pop();
     }
+    updates
+}
+
+fn encode_assistant_updates(body: &Value, updates: Vec<Value>) -> Vec<u8> {
     let mut output = Vec::new();
     for result in updates {
         output.extend(
@@ -452,51 +608,435 @@ fn assistant_sse(body: &Value) -> Vec<u8> {
     }
     output
 }
+
+fn assistant_sse(body: &Value) -> Vec<u8> {
+    encode_assistant_updates(body, assistant_updates(body))
+}
+fn cloudwatch_log_query_result(query: &Value, headers: &HeaderMap) -> Option<Response> {
+    if query["type"] != "logAction" {
+        return None;
+    }
+    if headers
+        .get("X-Cache-Skip")
+        .and_then(|value| value.to_str().ok())
+        != Some("true")
+    {
+        return Some(response(StatusCode::BAD_REQUEST, json!({})));
+    }
+    let frames = cloudwatch_query_frame(query)
+        .into_iter()
+        .collect::<Vec<_>>();
+    Some(response(
+        StatusCode::OK,
+        json!({"results":{"A":{"status":200,"frames":frames}}}),
+    ))
+}
+
+fn cloudwatch_query_frame(query: &Value) -> Option<Value> {
+    match query["subtype"].as_str().unwrap_or("") {
+        "StartQuery" => {
+            Some(json!({"schema":{"fields":[{"name":"queryId"}]},"data":{"values":[["q"]]}}))
+        }
+        "GetQueryResults" => Some(
+            json!({"schema":{"fields":[{"name":"@message"},{"name":"@ptr"}],
+            "meta":{"custom":{"Status":"Complete"}}},"data":{"values":[["hello"],["internal"]]}}),
+        ),
+        _ => None,
+    }
+}
+
+fn provider_query_error(query: &Value) -> Option<Response> {
+    (query["expr"] == "fixture-error").then(|| {
+        response(
+            StatusCode::OK,
+            json!({"results":{"A":{"status":400,"error":PROVIDER_KEY}}}),
+        )
+    })
+}
+
+fn graphite_query_result(query: &Value) -> Option<Response> {
+    if query["datasource"]["type"] != "graphite" {
+        return None;
+    }
+    Some(response(
+        StatusCode::OK,
+        json!({"results":{"A":{
+        "status":200,"frames":[{"schema":{"fields":[{"type":"time"},{"type":"number","name":"cpu"}]},
+            "data":{"values":[[1000,2000,3000,4000],[1,null,null,2]]}}]}}}),
+    ))
+}
+
 fn query_result(body: &Value, headers: &HeaderMap) -> Response {
     let query = &body["queries"][0];
-    if query["type"] == "logAction" {
-        if headers.get("X-Cache-Skip").and_then(|v| v.to_str().ok()) != Some("true") {
-            return response(StatusCode::BAD_REQUEST, json!({}));
-        }
-        let frame = match query["subtype"].as_str().unwrap_or("") {
-            "StartQuery" => Some(json!({
-                "schema":{"fields":[{"name":"queryId"}]},"data":{"values":[["q"]]}
-            })),
-            "GetQueryResults" => Some(json!({
-                "schema":{"fields":[{"name":"@message"},{"name":"@ptr"}],
-                    "meta":{"custom":{"Status":"Complete"}}},
-                "data":{"values":[["hello"],["internal"]]}
-            })),
-            _ => None,
+    cloudwatch_log_query_result(query, headers)
+        .or_else(|| provider_query_error(query))
+        .or_else(|| graphite_query_result(query))
+        .unwrap_or_else(|| {
+            response(
+                StatusCode::OK,
+                json!({"results":{"A":{"status":200,"frames":[]}}}),
+            )
+        })
+}
+
+fn handle_policy_mutation(
+    fixture: &mut FixtureState,
+    method: &Method,
+    path: &str,
+    body: &Value,
+) -> Option<Response> {
+    if path == RULE_GROUP && *method == Method::PUT {
+        fixture.rule_group = body.clone();
+        return Some(response(StatusCode::OK, json!({})));
+    }
+    if path == POLICIES && [Method::PUT, Method::DELETE].contains(method) {
+        fixture.routing_policy = if *method == Method::PUT {
+            body.clone()
+        } else {
+            json!({"receiver":"default"})
         };
-        let frames = frame.into_iter().collect::<Vec<_>>();
-        return response(
-            StatusCode::OK,
-            json!({"results":{"A":{"status":200,"frames":frames}}}),
-        );
+        return Some(response(StatusCode::OK, json!({})));
     }
-    if query["expr"] == "fixture-error" {
-        return response(
-            StatusCode::OK,
-            json!({"results":{"A":{
-                "status":400,"error":PROVIDER_KEY
-            }}}),
-        );
+    None
+}
+
+fn handle_assistant_mutation(
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if !path.ends_with("/a2a/agents/grafana_assistant_api") || *method != Method::POST {
+        return None;
     }
-    if query["datasource"]["type"] == "graphite" {
-        return response(
+    if headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        != Some("text/event-stream")
+    {
+        return Some(response(StatusCode::BAD_REQUEST, json!({})));
+    }
+    Some(
+        (
             StatusCode::OK,
-            json!({"results":{"A":{
-            "status":200,"frames":[{
-                "schema":{"fields":[{"type":"time"},{"type":"number","name":"cpu"}]},
-                "data":{"values":[[1000,2000,3000,4000],[1,null,null,2]]}
-            }]}}}),
-        );
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            assistant_sse(body),
+        )
+            .into_response(),
+    )
+}
+
+fn handle_incident_mutation(path: &str, body: &Value) -> Option<Response> {
+    incident_rpc(path, body).map(|result| response(StatusCode::OK, result))
+}
+
+fn handle_plugin_mutation(method: &Method, path: &str) -> Option<Response> {
+    if path == "/api/plugins/fixture-plugin/install" && *method == Method::POST {
+        return Some(response(StatusCode::OK, json!({})));
+    }
+    let plugin_resources = [
+        "/api/plugins/grafana-agento11y-app/resources/query/conversations/search",
+        "/api/plugins/grafana-asserts-app/resources/asserts/api-server/v1/assertions/llm-summary",
+    ];
+    plugin_resources
+        .contains(&path)
+        .then(|| response(StatusCode::OK, json!({"items":[]})))
+}
+
+fn handle_pyroscope_mutation(path: &str) -> Option<Response> {
+    let prefix = "/api/datasources/proxy/uid/pyro/querier.v1.QuerierService/";
+    if !path.starts_with(prefix) {
+        return None;
+    }
+    let value = if path.ends_with("/ProfileTypes") {
+        json!({"profileTypes":[{"name":"process_cpu","sampleType":"cpu","sampleUnit":"nanoseconds","periodType":"cpu","periodUnit":"nanoseconds"}]})
+    } else {
+        json!({"names":["fixture"]})
+    };
+    Some(response(StatusCode::OK, value))
+}
+
+fn handle_notebook_search(method: &Method, path: &str) -> Option<Response> {
+    let notebooks = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks";
+    if path == format!("{notebooks}/search") && *method == Method::POST {
+        return Some(response(
+            StatusCode::OK,
+            json!({"items":[{"resource":{"name":"nb"},"fields":{"title":"Notebook","tags":[]}}]}),
+        ));
+    }
+    None
+}
+
+fn handle_notebook_create(method: &Method, path: &str, body: &Value) -> Option<Response> {
+    let notebooks = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks";
+    if path != notebooks || *method != Method::POST {
+        return None;
+    }
+    let mut created = body.clone();
+    created["metadata"] = json!({"name":"nb","namespace":NAMESPACE,"resourceVersion":"7"});
+    Some(response(StatusCode::CREATED, created))
+}
+
+fn handle_notebook_update(method: &Method, path: &str, body: &Value) -> Option<Response> {
+    let notebooks = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks";
+    if path != format!("{notebooks}/nb") {
+        return None;
+    }
+    match *method {
+        Method::PUT => {
+            let mut updated = body.clone();
+            updated["metadata"]["resourceVersion"] = json!("8");
+            Some(response(StatusCode::OK, updated))
+        }
+        Method::DELETE => Some(response(StatusCode::OK, json!({"status":"Success"}))),
+        _ => None,
+    }
+}
+
+fn handle_notebook_mutation(method: &Method, path: &str, body: &Value) -> Option<Response> {
+    handle_notebook_search(method, path)
+        .or_else(|| handle_notebook_create(method, path, body))
+        .or_else(|| handle_notebook_update(method, path, body))
+}
+
+fn handle_tempo_mutation(method: &Method, path: &str, body: &Value) -> Option<Response> {
+    if path == "/api/datasources/proxy/uid/tempo/api/v2/traces/diff" && *method == Method::POST {
+        return Some(response(
+            StatusCode::OK,
+            json!({"format":body["format"],"summary":{}}),
+        ));
+    }
+    None
+}
+
+fn handle_query_mutation(
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    (path == "/api/ds/query" && *method == Method::POST).then(|| query_result(body, headers))
+}
+
+fn handle_snapshot_mutation(method: &Method, path: &str) -> Option<Response> {
+    if path == "/api/snapshots" && *method == Method::POST {
+        return Some(response(
+            StatusCode::OK,
+            json!({
+                "key":"snap","id":4,"deleteKey":PROVIDER_KEY,"url":"/dashboard/snapshot/snap"
+            }),
+        ));
+    }
+    None
+}
+
+fn create_native_dashboard(body: &Value) -> Response {
+    if body["metadata"]["name"] == "cpu" {
+        return response(StatusCode::CONFLICT, json!({}));
+    }
+    let mut created = body.clone();
+    let name = created["metadata"]["name"]
+        .as_str()
+        .unwrap_or("generated")
+        .to_owned();
+    created["metadata"]["name"] = json!(name);
+    created["metadata"]["generation"] = json!(1);
+    created["metadata"]["resourceVersion"] = json!("124");
+    response(StatusCode::CREATED, created)
+}
+
+fn update_native_dashboard(body: &Value) -> Response {
+    if body["metadata"]["resourceVersion"] != "123" || body["spec"]["title"] == "conflict" {
+        return response(StatusCode::CONFLICT, json!({}));
+    }
+    let mut updated = body.clone();
+    updated["metadata"]["generation"] = json!(5);
+    updated["metadata"]["resourceVersion"] = json!("125");
+    response(StatusCode::OK, updated)
+}
+
+fn handle_native_dashboard_mutation(
+    fixture: &FixtureState,
+    method: &Method,
+    path: &str,
+    body: &Value,
+) -> Option<Response> {
+    let root = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards";
+    if !fixture.native || !path.starts_with(root) {
+        return None;
+    }
+    if *method == Method::POST && path == root {
+        return Some(create_native_dashboard(body));
+    }
+    if *method != Method::PUT || path != format!("{root}/cpu") {
+        return Some(response(StatusCode::NOT_FOUND, json!({})));
+    }
+    Some(update_native_dashboard(body))
+}
+
+fn create_datasource(body: &Value) -> Response {
+    response(
+        StatusCode::OK,
+        json!({
+            "id":8,"name":body["name"],
+            "datasource":{"uid":"created","secureJsonData":{"secret":PROVIDER_KEY}}
+        }),
+    )
+}
+
+fn update_datasource(body: &Value) -> Response {
+    if body["version"] != 4
+        || body.get("secureJsonData").is_some()
+        || body.get("secureJsonFields").is_some()
+    {
+        return response(StatusCode::BAD_REQUEST, json!({}));
     }
     response(
         StatusCode::OK,
-        json!({"results":{"A":{"status":200,"frames":[]}}}),
+        json!({"datasource":{
+            "uid":"prom","name":body["name"],"secureJsonData":{"secret":PROVIDER_KEY}
+        }}),
     )
+}
+
+fn handle_datasource_mutation(method: &Method, path: &str, body: &Value) -> Option<Response> {
+    if path == "/api/datasources" && *method == Method::POST {
+        return Some(create_datasource(body));
+    }
+    if path == "/api/datasources/uid/prom" && *method == Method::PUT {
+        return Some(update_datasource(body));
+    }
+    None
+}
+
+fn handle_access_control_mutation(path: &str) -> Option<Response> {
+    let role_search = [
+        "/api/access-control/users/roles/search",
+        "/api/access-control/teams/roles/search",
+    ];
+    role_search
+        .contains(&path)
+        .then(|| response(StatusCode::OK, json!({"2":[{"uid":"role"}]})))
+}
+
+fn handle_contact_point_mutation(method: &Method, path: &str) -> Option<Response> {
+    if path == "/api/v1/provisioning/contact-points/receiver"
+        && [Method::PUT, Method::DELETE].contains(method)
+    {
+        return Some(response(StatusCode::OK, json!({"uid":"receiver"})));
+    }
+    None
+}
+
+fn handle_mute_timing_mutation(method: &Method, path: &str) -> Option<Response> {
+    if path.starts_with("/api/v1/provisioning/mute-timings")
+        && [Method::POST, Method::PUT, Method::DELETE].contains(method)
+    {
+        return Some(response(StatusCode::OK, json!({})));
+    }
+    None
+}
+
+fn handle_provisioning_contact_point(
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if path != "/api/v1/provisioning/contact-points" || *method != Method::POST {
+        return None;
+    }
+    let provenance_disabled = headers
+        .get("X-Disable-Provenance")
+        .and_then(|value| value.to_str().ok())
+        == Some("true");
+    if !provenance_disabled {
+        return Some(response(StatusCode::BAD_REQUEST, json!({})));
+    }
+    Some(response(
+        StatusCode::OK,
+        json!({
+            "uid":"receiver","name":body["name"],"type":body["type"],"settings":body["settings"]
+        }),
+    ))
+}
+
+fn handle_provisioning_alert_rule(
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let alert_rule_paths = [
+        "/api/v1/provisioning/alert-rules",
+        "/api/v1/provisioning/alert-rules/rule",
+    ];
+    if !alert_rule_paths.contains(&path) {
+        return None;
+    }
+    let writes = [Method::POST, Method::PUT].contains(method);
+    let provenance_disabled = headers
+        .get("X-Disable-Provenance")
+        .and_then(|value| value.to_str().ok())
+        == Some("true");
+    if writes && !provenance_disabled {
+        return Some(response(StatusCode::BAD_REQUEST, json!({})));
+    }
+    Some(response(StatusCode::OK, json!({"uid":RULE})))
+}
+
+fn handle_provisioning_mutation(
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    handle_contact_point_mutation(method, path)
+        .or_else(|| handle_mute_timing_mutation(method, path))
+        .or_else(|| handle_provisioning_contact_point(method, path, body, headers))
+        .or_else(|| handle_provisioning_alert_rule(method, path, headers))
+}
+
+fn handle_silence_mutation(path: &str) -> Option<Response> {
+    let silence_paths = [
+        "/api/alertmanager/grafana/api/v2/silences",
+        "/api/alertmanager/grafana/api/v2/silence/silence",
+    ];
+    silence_paths
+        .contains(&path)
+        .then(|| response(StatusCode::OK, json!({"silenceID":"silence"})))
+}
+
+fn handle_classic_dashboard_mutation(path: &str, body: &Value) -> Option<Response> {
+    let classic_paths = [
+        "/api/dashboards/db",
+        "/api/folders",
+        "/api/annotations",
+        "/api/annotations/12",
+        "/api/snapshots/snap",
+    ];
+    classic_paths
+        .contains(&path)
+        .then(|| response(StatusCode::OK, json!({"request":body})))
+}
+
+fn handle_dashboard_mutation(
+    fixture: &FixtureState,
+    method: &Method,
+    path: &str,
+    body: &Value,
+) -> Option<Response> {
+    handle_native_dashboard_mutation(fixture, method, path, body)
+        .or_else(|| handle_classic_dashboard_mutation(path, body))
+}
+
+fn handle_alerting_mutation(
+    method: &Method,
+    path: &str,
+    body: &Value,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    handle_provisioning_mutation(method, path, body, headers)
+        .or_else(|| handle_silence_mutation(path))
 }
 
 fn handle_mutation(
@@ -506,219 +1046,179 @@ fn handle_mutation(
     body: &Value,
     headers: &HeaderMap,
 ) -> Response {
-    if path == RULE_GROUP && *method == Method::PUT {
-        fixture.rule_group = body.clone();
-        return response(StatusCode::OK, json!({}));
-    }
-    if path == POLICIES && [Method::PUT, Method::DELETE].contains(method) {
-        fixture.routing_policy = if *method == Method::PUT {
-            body.clone()
-        } else {
-            json!({"receiver":"default"})
-        };
-        return response(StatusCode::OK, json!({}));
-    }
-    if path == "/api/v1/provisioning/contact-points/receiver"
-        && [Method::PUT, Method::DELETE].contains(method)
-    {
-        return response(StatusCode::OK, json!({"uid":"receiver"}));
-    }
-    if path.starts_with("/api/v1/provisioning/mute-timings")
-        && [Method::POST, Method::PUT, Method::DELETE].contains(method)
-    {
-        return response(StatusCode::OK, json!({}));
-    }
-    if path.ends_with("/a2a/agents/grafana_assistant_api") && *method == Method::POST {
-        if headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) != Some("text/event-stream") {
-            return response(StatusCode::BAD_REQUEST, json!({}));
-        }
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/event-stream")],
-            assistant_sse(body),
-        )
-            .into_response();
-    }
-    if let Some(result) = incident_rpc(path, body) {
-        return response(StatusCode::OK, result);
-    }
-    if path == "/api/plugins/fixture-plugin/install" && *method == Method::POST {
-        return response(StatusCode::OK, json!({}));
-    }
-    if path == "/api/plugins/grafana-agento11y-app/resources/query/conversations/search"
-        || path
-            == "/api/plugins/grafana-asserts-app/resources/asserts/api-server/v1/assertions/llm-summary"
-    {
-        return response(StatusCode::OK, json!({"items":[]}));
-    }
-    if path.starts_with("/api/datasources/proxy/uid/pyro/querier.v1.QuerierService/") {
-        return if path.ends_with("/ProfileTypes") {
-            response(
-                StatusCode::OK,
-                json!({"profileTypes":[{
-                    "name":"process_cpu", "sampleType":"cpu", "sampleUnit":"nanoseconds",
-                    "periodType":"cpu", "periodUnit":"nanoseconds"
-                }]}),
-            )
-        } else {
-            response(StatusCode::OK, json!({"names":["fixture"]}))
-        };
-    }
-    let notebooks = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/notebooks";
-    if path == format!("{notebooks}/search") && *method == Method::POST {
-        return response(
-            StatusCode::OK,
-            json!({"items":[{"resource":{"name":"nb"},
-            "fields":{"title":"Notebook","tags":[]}}]}),
-        );
-    }
-    if path == notebooks && *method == Method::POST {
-        let mut created = body.clone();
-        created["metadata"] = json!({"name":"nb","namespace":NAMESPACE,"resourceVersion":"7"});
-        return response(StatusCode::CREATED, created);
-    }
-    if path == format!("{notebooks}/nb") {
-        match *method {
-            Method::PUT => {
-                let mut updated = body.clone();
-                updated["metadata"]["resourceVersion"] = json!("8");
-                return response(StatusCode::OK, updated);
-            }
-            Method::DELETE => return response(StatusCode::OK, json!({"status":"Success"})),
-            _ => {}
-        }
-    }
-    if path == "/api/datasources/proxy/uid/tempo/api/v2/traces/diff" && *method == Method::POST {
-        return response(
-            StatusCode::OK,
-            json!({"format":body["format"],"summary":{}}),
-        );
-    }
-    if path == "/api/ds/query" && *method == Method::POST {
-        return query_result(body, headers);
-    }
-    if path == "/api/snapshots" && *method == Method::POST {
-        return response(
-            StatusCode::OK,
-            json!({
-                "key":"snap","id":4,"deleteKey":PROVIDER_KEY,"url":"/dashboard/snapshot/snap"
-            }),
-        );
-    }
-    let native_root = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards";
-    if fixture.native && path.starts_with(native_root) {
-        if *method == Method::POST && path == native_root {
-            if body["metadata"]["name"] == "cpu" {
-                return response(StatusCode::CONFLICT, json!({}));
-            }
-            let mut created = body.clone();
-            let name = created["metadata"]["name"]
-                .as_str()
-                .unwrap_or("generated")
-                .to_owned();
-            created["metadata"]["name"] = json!(name);
-            created["metadata"]["generation"] = json!(1);
-            created["metadata"]["resourceVersion"] = json!("124");
-            return response(StatusCode::CREATED, created);
-        }
-        if *method != Method::PUT || path != format!("{native_root}/cpu") {
-            return response(StatusCode::NOT_FOUND, json!({}));
-        }
-        if body["metadata"]["resourceVersion"] != "123" || body["spec"]["title"] == "conflict" {
-            return response(StatusCode::CONFLICT, json!({}));
-        }
-        let mut updated = body.clone();
-        updated["metadata"]["generation"] = json!(5);
-        updated["metadata"]["resourceVersion"] = json!("125");
-        return response(StatusCode::OK, updated);
-    }
-    if path == "/api/datasources" && *method == Method::POST {
-        return response(
-            StatusCode::OK,
-            json!({
-                "id":8,"name":body["name"],
-                "datasource":{"uid":"created","secureJsonData":{"secret":PROVIDER_KEY}}
-            }),
-        );
-    }
-    if path == "/api/datasources/uid/prom" && *method == Method::PUT {
-        if body["version"] != 4
-            || body.get("secureJsonData").is_some()
-            || body.get("secureJsonFields").is_some()
-        {
-            return response(StatusCode::BAD_REQUEST, json!({}));
-        }
-        return response(
-            StatusCode::OK,
-            json!({"datasource":{
-                "uid":"prom","name":body["name"],
-                "secureJsonData":{"secret":PROVIDER_KEY}
-            }}),
-        );
-    }
-    if [
-        "/api/access-control/users/roles/search",
-        "/api/access-control/teams/roles/search",
-    ]
-    .contains(&path)
-    {
-        return response(StatusCode::OK, json!({"2":[{"uid":"role"}]}));
-    }
-    if path == "/api/v1/provisioning/contact-points" && *method == Method::POST {
-        if headers
-            .get("X-Disable-Provenance")
-            .and_then(|v| v.to_str().ok())
-            != Some("true")
-        {
-            return response(StatusCode::BAD_REQUEST, json!({}));
-        }
-        return response(
-            StatusCode::OK,
-            json!({
-                "uid":"receiver","name":body["name"],"type":body["type"],"settings":body["settings"]
-            }),
-        );
-    }
-    if [
-        "/api/v1/provisioning/alert-rules",
-        "/api/v1/provisioning/alert-rules/rule",
-    ]
-    .contains(&path)
-    {
-        if [Method::POST, Method::PUT].contains(method)
-            && headers
-                .get("X-Disable-Provenance")
-                .and_then(|v| v.to_str().ok())
-                != Some("true")
-        {
-            return response(StatusCode::BAD_REQUEST, json!({}));
-        }
-        return response(StatusCode::OK, json!({"uid":RULE}));
-    }
-    if [
-        "/api/alertmanager/grafana/api/v2/silences",
-        "/api/alertmanager/grafana/api/v2/silence/silence",
-    ]
-    .contains(&path)
-    {
-        return response(StatusCode::OK, json!({"silenceID":"silence"}));
-    }
-    if [
-        "/api/dashboards/db",
-        "/api/folders",
-        "/api/annotations",
-        "/api/annotations/12",
-        "/api/snapshots/snap",
-    ]
-    .contains(&path)
-    {
-        return response(StatusCode::OK, json!({"request":body}));
-    }
-    response(StatusCode::NOT_FOUND, json!({}))
+    handle_policy_mutation(fixture, method, path, body)
+        .or_else(|| handle_assistant_mutation(method, path, body, headers))
+        .or_else(|| handle_incident_mutation(path, body))
+        .or_else(|| handle_plugin_mutation(method, path))
+        .or_else(|| handle_pyroscope_mutation(path))
+        .or_else(|| handle_notebook_mutation(method, path, body))
+        .or_else(|| handle_tempo_mutation(method, path, body))
+        .or_else(|| handle_query_mutation(method, path, body, headers))
+        .or_else(|| handle_snapshot_mutation(method, path))
+        .or_else(|| handle_dashboard_mutation(fixture, method, path, body))
+        .or_else(|| handle_datasource_mutation(method, path, body))
+        .or_else(|| handle_access_control_mutation(path))
+        .or_else(|| handle_alerting_mutation(method, path, body, headers))
+        .unwrap_or_else(|| response(StatusCode::NOT_FOUND, json!({})))
 }
 
 #[derive(Clone)]
 struct HttpState(Arc<Mutex<FixtureState>>);
+fn is_telemetry_path(path: &str) -> bool {
+    ["/v1/traces", "/v1/logs", "/v1/metrics"].contains(&path)
+}
+
+fn collector_authorized(method: &Method, headers: &HeaderMap) -> bool {
+    *method == Method::POST
+        && headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            == Some(COLLECTOR_KEY)
+}
+
+fn record_telemetry(shared: &Arc<Mutex<FixtureState>>, path: &str, body: &Bytes) -> Response {
+    shared.lock().unwrap().telemetry.push(CollectorEnvelope {
+        path: path.to_owned(),
+        body: body.to_vec(),
+    });
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/x-protobuf")],
+        Bytes::new(),
+    )
+        .into_response()
+}
+
+fn handle_telemetry_ingress(
+    shared: &Arc<Mutex<FixtureState>>,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Option<Response> {
+    if !is_telemetry_path(path) {
+        return None;
+    }
+    if !collector_authorized(method, headers) {
+        return Some(response(StatusCode::UNAUTHORIZED, json!({})));
+    }
+    Some(record_telemetry(shared, path, body))
+}
+
+fn handle_internal_owner_path(path: &str) -> Option<Response> {
+    path.starts_with("/internal/")
+        .then(|| response(StatusCode::SERVICE_UNAVAILABLE, json!({"unavailable":true})))
+}
+
+fn oncall_authorized(fixture: &FixtureState, headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some(PROVIDER_KEY)
+        && headers
+            .get("X-Grafana-URL")
+            .and_then(|value| value.to_str().ok())
+            == Some(fixture.base.as_str())
+}
+
+fn record_oncall_request(fixture: &mut FixtureState, method: &Method, uri: &Uri) {
+    fixture.requests.push(Captured {
+        method: method.to_string(),
+        path: uri.to_string(),
+        body: Value::Null,
+    });
+}
+
+fn handle_oncall_authorized(
+    fixture: &mut FixtureState,
+    method: &Method,
+    path: &str,
+    uri: &Uri,
+) -> Response {
+    if *method == Method::POST && path == "/oncall/api/v1/alert_groups/a/acknowledge" {
+        record_oncall_request(fixture, method, uri);
+        return response(StatusCode::OK, json!({}));
+    }
+    if *method == Method::GET {
+        record_oncall_request(fixture, method, uri);
+        return oncall_get(path).map_or_else(
+            || response(StatusCode::NOT_FOUND, json!({})),
+            |value| response(StatusCode::OK, value),
+        );
+    }
+    response(StatusCode::NOT_FOUND, json!({}))
+}
+
+fn handle_oncall_ingress(
+    shared: &Arc<Mutex<FixtureState>>,
+    method: &Method,
+    path: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if !path.starts_with("/oncall/api/v1/") {
+        return None;
+    }
+    let mut fixture = shared.lock().unwrap();
+    if !oncall_authorized(&fixture, headers) {
+        return Some(response(StatusCode::UNAUTHORIZED, json!({})));
+    }
+    Some(handle_oncall_authorized(&mut fixture, method, path, uri))
+}
+
+fn provider_authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        == Some("Bearer fixture-grafana-token")
+}
+
+fn provider_payload(body: &Bytes) -> Value {
+    if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(body).unwrap_or(Value::Null)
+    }
+}
+
+fn record_provider_request(
+    fixture: &mut FixtureState,
+    method: &Method,
+    uri: &Uri,
+    payload: &Value,
+) {
+    fixture.requests.push(Captured {
+        method: method.to_string(),
+        path: uri.to_string(),
+        body: payload.clone(),
+    });
+}
+
+fn handle_provider_request(
+    fixture: &mut FixtureState,
+    method: &Method,
+    path: &str,
+    payload: &Value,
+    headers: &HeaderMap,
+) -> Response {
+    if path == "/api/datasources/uid/telemetry-error" && *method == Method::GET {
+        return response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"message":"synthetic-private-upstream-error"}),
+        );
+    }
+    if path == "/render/d-solo/cpu" || path == "/render/notebooks/nb/render" {
+        return png_pdf(path == "/render/notebooks/nb/render");
+    }
+    if *method == Method::GET {
+        return get_route(fixture, path).map_or_else(
+            || response(StatusCode::NOT_FOUND, json!({})),
+            |value| response(StatusCode::OK, value),
+        );
+    }
+    handle_mutation(fixture, method, path, payload, headers)
+}
+
 async fn http_handler(
     State(HttpState(shared)): State<HttpState>,
     method: Method,
@@ -727,100 +1227,22 @@ async fn http_handler(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    if ["/v1/traces", "/v1/logs", "/v1/metrics"].contains(&path) {
-        if method != Method::POST
-            || headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                != Some(COLLECTOR_KEY)
-        {
-            return response(StatusCode::UNAUTHORIZED, json!({}));
-        }
-        shared.lock().unwrap().telemetry.push(CollectorEnvelope {
-            path: path.to_owned(),
-            body: body.to_vec(),
-        });
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/x-protobuf")],
-            Bytes::new(),
-        )
-            .into_response();
+    if let Some(result) = handle_telemetry_ingress(&shared, &method, path, &headers, &body) {
+        return result;
     }
-    if path.starts_with("/internal/") {
-        // Grafana credentials and policy now belong to their own stores.
-        // Any Panel account fallback is an executable-contract regression.
-        return response(StatusCode::SERVICE_UNAVAILABLE, json!({"unavailable":true}));
+    if let Some(result) = handle_internal_owner_path(path) {
+        return result;
     }
-    if path.starts_with("/oncall/api/v1/") {
-        let f = shared.lock().unwrap();
-        if headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            != Some(PROVIDER_KEY)
-            || headers.get("X-Grafana-URL").and_then(|v| v.to_str().ok()) != Some(f.base.as_str())
-        {
-            return response(StatusCode::UNAUTHORIZED, json!({}));
-        }
-        drop(f);
-        let mut f = shared.lock().unwrap();
-        if method == Method::POST && path == "/oncall/api/v1/alert_groups/a/acknowledge" {
-            f.requests.push(Captured {
-                method: method.to_string(),
-                path: uri.to_string(),
-                body: Value::Null,
-            });
-            return response(StatusCode::OK, json!({}));
-        }
-        if method == Method::GET {
-            f.requests.push(Captured {
-                method: method.to_string(),
-                path: path.into(),
-                body: Value::Null,
-            });
-            return oncall_get(path).map_or_else(
-                || response(StatusCode::NOT_FOUND, json!({})),
-                |value| response(StatusCode::OK, value),
-            );
-        }
-        return response(StatusCode::NOT_FOUND, json!({}));
+    if let Some(result) = handle_oncall_ingress(&shared, &method, path, &uri, &headers) {
+        return result;
     }
-    if headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        != Some("Bearer fixture-grafana-token")
-    {
+    if !provider_authorized(&headers) {
         return response(StatusCode::UNAUTHORIZED, json!({}));
     }
-    let payload: Value = if body.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body).unwrap_or(Value::Null)
-    };
-    let mut f = shared.lock().unwrap();
-    f.requests.push(Captured {
-        method: method.to_string(),
-        path: uri.to_string(),
-        body: payload.clone(),
-    });
-    if path == "/api/datasources/uid/telemetry-error" && method == Method::GET {
-        return response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({
-                "message":"synthetic-private-upstream-error"
-            }),
-        );
-    }
-    if path == "/render/d-solo/cpu" || path == "/render/notebooks/nb/render" {
-        return png_pdf(path == "/render/notebooks/nb/render");
-    }
-    if method == Method::GET {
-        return match get_route(&f, path) {
-            Some(value) => response(StatusCode::OK, value),
-            None => response(StatusCode::NOT_FOUND, json!({})),
-        };
-    }
-    handle_mutation(&mut f, &method, path, &payload, &headers)
+    let payload = provider_payload(&body);
+    let mut fixture = shared.lock().unwrap();
+    record_provider_request(&mut fixture, &method, &uri, &payload);
+    handle_provider_request(&mut fixture, &method, path, &payload, &headers)
 }
 struct FixtureHttp {
     url: String,
@@ -3169,4 +3591,215 @@ async fn grafana_incident_custom_fields_and_notebook_lifecycle_use_real_writes()
             .count(),
         before
     );
+}
+
+#[cfg(test)]
+mod mutation_dispatch_tests {
+    use super::*;
+
+    fn assert_policy_dispatch(fixture: &mut FixtureState) {
+        let headers = HeaderMap::new();
+        let body = json!({"title":"updated"});
+        let result = handle_mutation(fixture, &Method::PUT, RULE_GROUP, &body, &headers);
+        assert_eq!(result.status(), StatusCode::OK);
+        assert_eq!(fixture.rule_group, body);
+        let deleted = handle_mutation(fixture, &Method::DELETE, POLICIES, &Value::Null, &headers);
+        assert_eq!(deleted.status(), StatusCode::OK);
+        assert_eq!(fixture.routing_policy, json!({"receiver":"default"}));
+    }
+
+    fn assert_assistant_dispatch(fixture: &mut FixtureState) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, "text/event-stream".parse().unwrap());
+        let path = "/api/a2a/agents/grafana_assistant_api";
+        let accepted = handle_mutation(fixture, &Method::POST, path, &json!({}), &headers);
+        assert_eq!(accepted.status(), StatusCode::OK);
+        headers.clear();
+        let rejected = handle_mutation(fixture, &Method::POST, path, &json!({}), &headers);
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
+
+    fn assert_native_dashboard_dispatch(fixture: &mut FixtureState) {
+        let root = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42/dashboards";
+        let create = handle_mutation(
+            fixture,
+            &Method::POST,
+            root,
+            &json!({"metadata":{"name":"cpu"}}),
+            &HeaderMap::new(),
+        );
+        assert_eq!(create.status(), StatusCode::CONFLICT);
+        let update = json!({"metadata":{"resourceVersion":"123"},"spec":{"title":"Dashboard"}});
+        let saved = handle_mutation(
+            fixture,
+            &Method::PUT,
+            &format!("{root}/cpu"),
+            &update,
+            &HeaderMap::new(),
+        );
+        assert_eq!(saved.status(), StatusCode::OK);
+    }
+
+    fn assert_datasource_dispatch(fixture: &mut FixtureState) {
+        let created = handle_mutation(
+            fixture,
+            &Method::POST,
+            "/api/datasources",
+            &json!({"name":"Prometheus"}),
+            &HeaderMap::new(),
+        );
+        assert_eq!(created.status(), StatusCode::OK);
+        let update = json!({"version":4,"name":"Prometheus"});
+        let saved = handle_mutation(
+            fixture,
+            &Method::PUT,
+            "/api/datasources/uid/prom",
+            &update,
+            &HeaderMap::new(),
+        );
+        assert_eq!(saved.status(), StatusCode::OK);
+        let rejected = json!({"version":4,"secureJsonData":{"secret":"caller"}});
+        let denied = handle_mutation(
+            fixture,
+            &Method::PUT,
+            "/api/datasources/uid/prom",
+            &rejected,
+            &HeaderMap::new(),
+        );
+        assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+    }
+
+    fn assert_provisioning_dispatch(fixture: &mut FixtureState) {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Disable-Provenance", "true".parse().unwrap());
+        let path = "/api/v1/provisioning/contact-points";
+        let accepted = handle_mutation(
+            fixture,
+            &Method::POST,
+            path,
+            &json!({"name":"receiver"}),
+            &headers,
+        );
+        assert_eq!(accepted.status(), StatusCode::OK);
+        headers.clear();
+        let rejected = handle_mutation(
+            fixture,
+            &Method::POST,
+            path,
+            &json!({"name":"receiver"}),
+            &headers,
+        );
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn mutation_dispatch_routes_preserve_fixture_contracts() {
+        let mut fixture = FixtureState::new(true, false);
+        assert_policy_dispatch(&mut fixture);
+        assert_assistant_dispatch(&mut fixture);
+        assert_native_dashboard_dispatch(&mut fixture);
+        assert_datasource_dispatch(&mut fixture);
+        assert_provisioning_dispatch(&mut fixture);
+        let unknown = handle_mutation(
+            &mut fixture,
+            &Method::POST,
+            "/unknown",
+            &Value::Null,
+            &HeaderMap::new(),
+        );
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn read_route_dispatch_preserves_fixture_payloads() {
+        let fixture = FixtureState::new(true, false);
+        assert_eq!(
+            get_route(&fixture, "/api/org"),
+            Some(json!({"id":42,"name":"Fixture"}))
+        );
+        assert_eq!(
+            get_route(&fixture, RULE_GROUP),
+            Some(fixture.rule_group.clone())
+        );
+        assert_eq!(
+            get_route(&fixture, "/api/datasources/uid/prom/health"),
+            Some(json!({"status":"OK","message":PROVIDER_KEY}))
+        );
+        assert_eq!(
+            get_route(&fixture, "/api/datasources/uid/cw/resources/namespaces"),
+            Some(json!([{"value":"fixture"}]))
+        );
+        assert_eq!(
+            get_route(
+                &fixture,
+                "/api/plugins/grafana-agento11y-app/resources/eval/rules"
+            ),
+            Some(json!({"items":[],"rows":[]}))
+        );
+        assert_eq!(get_route(&fixture, "/unknown"), None);
+    }
+
+    #[test]
+    fn native_namespace_bootstrap_keeps_dashboard_and_notebook_routes_reachable() {
+        let fixture = FixtureState::new(true, false);
+        assert_eq!(
+            get_route(&fixture, "/api/frontend/settings"),
+            Some(json!({"namespace":NAMESPACE}))
+        );
+        let root = "/apis/dashboard.grafana.app/v2beta1/namespaces/stacks-42";
+        assert!(get_route(&fixture, &format!("{root}/dashboards/cpu")).is_some());
+        assert!(get_route(&fixture, &format!("{root}/notebooks")).is_some());
+        assert!(get_route(&fixture, &format!("{root}/notebooks/nb")).is_some());
+    }
+
+    #[test]
+    fn datasource_projection_keeps_provider_types_and_rejects_unknown() {
+        assert_eq!(datasource("prom")["type"], "prometheus");
+        assert_eq!(datasource("cw")["type"], "cloudwatch");
+        assert_eq!(datasource("loki")["name"], "Loki");
+        assert!(datasource("unknown").is_null());
+    }
+
+    #[test]
+    fn incident_rpc_routes_preserve_field_and_activity_shapes() {
+        let path = "/api/plugins/grafana-irm-app/resources/api/v1/FieldsService.GetFields";
+        assert!(incident_rpc(path, &Value::Null).unwrap()["fields"].is_array());
+        let activity = "/api/plugins/grafana-irm-app/resources/api/v1/ActivityService.AddActivity";
+        assert_eq!(
+            incident_rpc(activity, &json!({"body":"note"})).unwrap()["activityItem"]["body"],
+            "note"
+        );
+    }
+
+    #[test]
+    fn assistant_stream_keeps_crlf_framing_and_terminal_state() {
+        let body = json!({"id":"request","params":{"message":{"parts":[{"text":"complete"}]}}});
+        let complete = String::from_utf8(assistant_sse(&body)).unwrap();
+        assert!(complete.contains("\r\n\r\n"));
+        assert!(complete.contains("\"state\":\"completed\""));
+        let incomplete =
+            json!({"id":"request","params":{"message":{"parts":[{"text":"incomplete"}]}}});
+        assert!(
+            !String::from_utf8(assistant_sse(&incomplete))
+                .unwrap()
+                .contains("completed")
+        );
+    }
+
+    #[test]
+    fn query_fixture_preserves_cache_and_provider_failure_contracts() {
+        let query = json!({"queries":[{"type":"logAction","subtype":"StartQuery"}]});
+        assert_eq!(
+            query_result(&query, &HeaderMap::new()).status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Cache-Skip", "true".parse().unwrap());
+        assert_eq!(query_result(&query, &headers).status(), StatusCode::OK);
+        let failure = json!({"queries":[{"expr":"fixture-error"}]});
+        assert_eq!(
+            query_result(&failure, &HeaderMap::new()).status(),
+            StatusCode::OK
+        );
+    }
 }

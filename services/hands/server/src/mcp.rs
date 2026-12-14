@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use briareus_hand_core::{HandError, Telemetry};
+use briareus_hand_core::{DiagnosticPolicy, HandError, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -374,12 +374,9 @@ impl Hand {
     fn record_tool_result(&self, name: &str, started: Instant, result: &Result<Value>) {
         let safe_name = schema(name).map_or("unknown_tool", |_| name);
         let outcome = result.as_ref().map(|_| ()).map_err(classify_error);
-        self.telemetry.record_outcome_with_rejection_warning(
-            "server",
-            safe_name,
-            started,
-            outcome.as_ref().map(|_| ()),
-            true,
+        self.telemetry.record_outcome_with_policy(
+            ToolOutcome::new("server", safe_name, started, outcome.as_ref().map(|_| ())),
+            DiagnosticPolicy::All,
         );
     }
 

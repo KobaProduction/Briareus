@@ -1,7 +1,7 @@
 //! MCP facade preserving the existing Analyzer-R tool catalog and payloads.
 use std::time::Instant;
 
-use briareus_hand_core::{HandError, Telemetry};
+use briareus_hand_core::{DiagnosticPolicy, HandError, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -94,13 +94,9 @@ impl Analyzer {
         outcome: &Result<(), HandError>,
         backend_reported: bool,
     ) {
-        self.telemetry.record_outcome_with_diagnostics(
-            "analysis-r",
-            tool,
-            started,
-            outcome.as_ref().map(|_| ()),
-            !backend_reported,
-            !backend_reported,
+        self.telemetry.record_outcome_with_policy(
+            ToolOutcome::new("analysis-r", tool, started, outcome.as_ref().map(|_| ())),
+            DiagnosticPolicy::from_backend_reported(backend_reported),
         );
     }
 

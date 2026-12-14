@@ -4,11 +4,53 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
+const MAX_PROFILES_BYTES: usize = 256 * 1024;
+const MAX_PROFILES: usize = 256;
+const MAX_PROFILE_ID_BYTES: usize = 64;
+const MAX_SERVER_URL_BYTES: usize = 512;
+const MAX_DEVICE_FIELD_BYTES: usize = 256;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     Android,
     Ios,
+}
+
+impl Platform {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Android => "Android",
+            Self::Ios => "iOS",
+        }
+    }
+
+    fn automation_name(self) -> &'static str {
+        match self {
+            Self::Android => "UiAutomator2",
+            Self::Ios => "XCUITest",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum FindStrategy {
+    #[serde(rename = "accessibility id")]
+    AccessibilityId,
+    #[serde(rename = "id")]
+    Id,
+    #[serde(rename = "xpath")]
+    XPath,
+}
+
+impl FindStrategy {
+    pub(crate) fn webdriver_value(self) -> &'static str {
+        match self {
+            Self::AccessibilityId => "accessibility id",
+            Self::Id => "id",
+            Self::XPath => "xpath",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -23,11 +65,11 @@ pub struct Profile {
     pub activity: Option<String>,
 }
 
-fn bounded(value: &str, max: usize) -> bool {
+fn is_bounded_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
-fn identifier(value: &str) -> bool {
-    bounded(value, 256)
+fn is_valid_app_identifier(value: &str) -> bool {
+    is_bounded_text(value, 256)
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'$'))
@@ -46,64 +88,85 @@ impl Profile {
     }
 
     fn validate(&mut self) -> Result<(), Error> {
-        if self.id.is_empty()
-            || self.id.len() > 64
-            || !self
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-            || !bounded(&self.device_id, 256)
-            || !bounded(&self.device_name, 256)
-            || !identifier(&self.app_id)
-            || self.server_url.len() > 512
+        self.validate_profile_fields()?;
+        let server_url = self.normalized_server_url()?;
+        self.validate_platform()?;
+        self.server_url = server_url;
+        Ok(())
+    }
+
+    fn validate_profile_fields(&self) -> Result<(), Error> {
+        let valid_id = !self.id.is_empty()
+            && self.id.len() <= MAX_PROFILE_ID_BYTES
+            && self.id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+            });
+        if !valid_id
+            || !is_bounded_text(&self.device_id, MAX_DEVICE_FIELD_BYTES)
+            || !is_bounded_text(&self.device_name, MAX_DEVICE_FIELD_BYTES)
+            || !is_valid_app_identifier(&self.app_id)
+            || self.server_url.len() > MAX_SERVER_URL_BYTES
         {
             return Err(Error::Configuration);
         }
+        Ok(())
+    }
+
+    fn normalized_server_url(&self) -> Result<String, Error> {
         let url = Url::parse(&self.server_url).map_err(|_| Error::Configuration)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.path(), "/" | "/wd/hub" | "/wd/hub/")
-        {
+        let trusted_path = matches!(url.path(), "/" | "/wd/hub" | "/wd/hub/");
+        let trusted_origin = matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none();
+        if !trusted_origin || !trusted_path {
             return Err(Error::Configuration);
         }
-        self.server_url = url.to_string().trim_end_matches('/').to_owned();
+        Ok(url.to_string().trim_end_matches('/').to_owned())
+    }
+
+    fn validate_platform(&self) -> Result<(), Error> {
         match self.platform {
-            Platform::Android if self.activity.as_deref().is_some_and(identifier) => Ok(()),
+            Platform::Android
+                if self
+                    .activity
+                    .as_deref()
+                    .is_some_and(is_valid_app_identifier) =>
+            {
+                Ok(())
+            }
             Platform::Ios if self.activity.is_none() => Ok(()),
             _ => Err(Error::Configuration),
+        }
+    }
+
+    fn add_platform_capabilities(&self, capabilities: &mut Value) {
+        match self.platform {
+            Platform::Android => {
+                capabilities["appium:appPackage"] = json!(self.app_id);
+                capabilities["appium:appActivity"] = json!(self.activity);
+                capabilities["appium:uiautomator2ServerLaunchTimeout"] = json!(120_000);
+            }
+            Platform::Ios => capabilities["appium:bundleId"] = json!(self.app_id),
         }
     }
 
     /// Fixed W3C/Appium capabilities for an operator-selected device.
     /// No arbitrary caller-provided capability keys or app paths.
     pub fn capabilities(&self) -> Value {
-        let mut caps = json!({
-            "platformName": match self.platform { Platform::Android=>"Android", Platform::Ios=>"iOS" },
-            "appium:automationName": match self.platform { Platform::Android=>"UiAutomator2", Platform::Ios=>"XCUITest" },
-            "appium:udid":self.device_id, "appium:deviceName":self.device_name,
-            "appium:noReset":true, "appium:fullReset":false, "appium:newCommandTimeout":1800
+        let mut capabilities = json!({
+            "platformName": self.platform.name(),
+            "appium:automationName": self.platform.automation_name(),
+            "appium:udid": self.device_id,
+            "appium:deviceName": self.device_name,
+            "appium:noReset": true,
+            "appium:fullReset": false,
+            "appium:newCommandTimeout": 1800
         });
-        match self.platform {
-            Platform::Android => {
-                caps["appium:appPackage"] = json!(self.app_id);
-                caps["appium:appActivity"] = json!(self.activity);
-                // Android AVDs can take significantly longer than the driver's
-                // 30s default to bring UiAutomator2 instrumentation online.
-                // Fixed, operator-owned value: not a caller-supplied capability.
-                caps["appium:uiautomator2ServerLaunchTimeout"] = json!(120_000);
-            }
-            Platform::Ios => caps["appium:bundleId"] = json!(self.app_id),
-        }
-        caps
-    }
-    /// Internal controller parameters; converted to W3C directly in Rust.
-    pub fn create_arguments(&self) -> Value {
-        json!({"action":"create","platform":"general",
-            "remoteServerUrl":self.server_url,"capabilities":self.capabilities()})
+        self.add_platform_capabilities(&mut capabilities);
+        capabilities
     }
 }
 
@@ -113,31 +176,44 @@ impl Profiles {
         self.0.values().cloned().collect()
     }
 }
+fn decode_profile_list(source: &str) -> Result<Vec<Profile>, Error> {
+    if source.len() > MAX_PROFILES_BYTES {
+        return Err(Error::Configuration);
+    }
+    let profiles: Vec<Profile> = serde_json::from_str(source).map_err(|_| Error::Configuration)?;
+    if profiles.len() > MAX_PROFILES {
+        return Err(Error::Configuration);
+    }
+    Ok(profiles)
+}
+
+fn insert_profile(
+    profiles: &mut BTreeMap<String, Profile>,
+    devices: &mut BTreeSet<(String, u16, String)>,
+    mut profile: Profile,
+) -> Result<(), Error> {
+    profile.validate()?;
+    let url = Url::parse(&profile.server_url).map_err(|_| Error::Configuration)?;
+    let device = (
+        url.host_str().ok_or(Error::Configuration)?.to_owned(),
+        url.port_or_known_default().ok_or(Error::Configuration)?,
+        profile.device_id.clone(),
+    );
+    if !devices.insert(device) || profiles.insert(profile.id.clone(), profile).is_some() {
+        return Err(Error::Configuration);
+    }
+    Ok(())
+}
+
 impl Profiles {
-    pub fn parse(json: &str) -> Result<Self, Error> {
-        if json.len() > 256 * 1024 {
-            return Err(Error::Configuration);
-        }
-        let profiles: Vec<Profile> =
-            serde_json::from_str(json).map_err(|_| Error::Configuration)?;
-        if profiles.len() > 256 {
-            return Err(Error::Configuration);
-        }
-        let mut result = BTreeMap::new();
+    pub fn parse(source: &str) -> Result<Self, Error> {
+        let entries = decode_profile_list(source)?;
+        let mut profiles = BTreeMap::new();
         let mut devices = BTreeSet::new();
-        for mut p in profiles {
-            p.validate()?;
-            let url = Url::parse(&p.server_url).map_err(|_| Error::Configuration)?;
-            let device = (
-                url.host_str().ok_or(Error::Configuration)?.to_owned(),
-                url.port_or_known_default().ok_or(Error::Configuration)?,
-                p.device_id.clone(),
-            );
-            if !devices.insert(device) || result.insert(p.id.clone(), p).is_some() {
-                return Err(Error::Configuration);
-            }
+        for profile in entries {
+            insert_profile(&mut profiles, &mut devices, profile)?;
         }
-        Ok(Self(result))
+        Ok(Self(profiles))
     }
     pub fn get(&self, id: &str) -> Result<&Profile, Error> {
         self.0.get(id).ok_or(Error::UnknownProfile)
@@ -149,41 +225,38 @@ impl Profiles {
 
 /// Deliberately small, typed surface. No raw upstream tool names, URLs,
 /// arbitrary session-management actions, app install paths or driver scripts.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Hierarchy {},
     Screenshot {},
-    Find { strategy: String, selector: String },
-    Tap { element_id: String },
+    Find {
+        strategy: FindStrategy,
+        selector: String,
+    },
+    Tap {
+        element_id: String,
+    },
     Back {},
 }
 impl Operation {
-    pub fn upstream(&self) -> Result<(&'static str, Value), Error> {
+    /// Validate agent input before acquiring or moving a device lease.
+    pub fn validate(&self) -> Result<(), Error> {
         match self {
-            Self::Hierarchy {} => Ok(("appium_get_page_source", json!({"saveToFile":false}))),
-            Self::Screenshot {} => Ok(("appium_screenshot", json!({"returnRawBase64":true}))),
-            Self::Find { strategy, selector }
-                if matches!(strategy.as_str(), "accessibility id" | "id" | "xpath")
-                    && bounded(selector, 2048) =>
-            {
-                Ok((
-                    "appium_find_element",
-                    json!({"strategy":strategy,"selector":selector}),
-                ))
-            }
-            Self::Tap { element_id }
-                if bounded(element_id, 256) && !element_id.starts_with("ai-element:") =>
-            {
-                Ok((
-                    "appium_gesture",
-                    json!({"action":"tap","elementUUID":element_id}),
-                ))
-            }
-            Self::Back {} => Ok(("appium_gesture", json!({"action":"back"}))),
+            Self::Find { selector, .. } if is_bounded_text(selector, 2048) => Ok(()),
+            Self::Tap { element_id } if is_valid_webdriver_identifier(element_id) => Ok(()),
+            Self::Hierarchy {} | Self::Screenshot {} | Self::Back {} => Ok(()),
             _ => Err(Error::InvalidOperation),
         }
     }
+}
+
+pub(crate) fn is_valid_webdriver_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 #[cfg(test)]
@@ -197,20 +270,13 @@ mod tests {
     fn only_operator_remote_configuration_reaches_upstream() {
         let profiles = Profiles::parse(&json!([profile()]).to_string()).unwrap();
         let p = profiles.get("android-test").unwrap();
-        let args = p.create_arguments();
-        assert_eq!(args["platform"], "general");
-        assert_eq!(
-            args["capabilities"]["appium:automationName"],
-            "UiAutomator2"
-        );
-        assert_eq!(args["capabilities"]["appium:noReset"], true);
-        assert!(args["capabilities"].get("appium:app").is_none());
+        let caps = p.capabilities();
+        assert_eq!(caps["appium:automationName"], "UiAutomator2");
+        assert_eq!(caps["appium:noReset"], true);
+        assert!(caps.get("appium:app").is_none());
         assert_eq!(p.server_url, "https://device.example.invalid:4723/wd/hub");
-        assert_eq!(args["capabilities"]["appium:newCommandTimeout"], 1800);
-        assert_eq!(
-            args["capabilities"]["appium:uiautomator2ServerLaunchTimeout"],
-            120_000
-        );
+        assert_eq!(caps["appium:newCommandTimeout"], 1800);
+        assert_eq!(caps["appium:uiautomator2ServerLaunchTimeout"], 120_000);
     }
     #[test]
     fn ios_uses_remote_xcuitest_and_bundle() {
@@ -218,15 +284,11 @@ mod tests {
         p["platform"] = json!("ios");
         p["activity"] = Value::Null;
         let profiles = Profiles::parse(&json!([p]).to_string()).unwrap();
-        let a = profiles.get("android-test").unwrap().create_arguments();
-        assert_eq!(a["capabilities"]["appium:automationName"], "XCUITest");
-        assert_eq!(a["capabilities"]["appium:bundleId"], "org.example.fixture");
-        assert!(a["capabilities"].get("appium:appPackage").is_none());
-        assert!(
-            a["capabilities"]
-                .get("appium:uiautomator2ServerLaunchTimeout")
-                .is_none()
-        );
+        let a = profiles.get("android-test").unwrap().capabilities();
+        assert_eq!(a["appium:automationName"], "XCUITest");
+        assert_eq!(a["appium:bundleId"], "org.example.fixture");
+        assert!(a.get("appium:appPackage").is_none());
+        assert!(a.get("appium:uiautomator2ServerLaunchTimeout").is_none());
     }
     #[test]
     fn rejects_credentials_untrusted_fields_duplicate_devices_and_paths() {
@@ -248,8 +310,7 @@ mod tests {
         p["id"] = json!("alias");
         assert!(Profiles::parse(&json!([profile(), p]).to_string()).is_err());
     }
-    #[test]
-    fn mobile_operations_do_not_accept_raw_upstream_arguments() {
+    fn raw_operation_payloads_are_rejected() {
         for value in [
             json!({"operation":"hierarchy","remoteServerUrl":"http://other"}),
             json!({"operation":"tap","element_id":"a","sessionId":"foreign"}),
@@ -257,17 +318,67 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Operation>(value).is_err());
         }
+    }
+
+    fn find_strategy_accepts_only_supported_webdriver_values() {
+        for (wire_value, expected) in [
+            ("accessibility id", "accessibility id"),
+            ("id", "id"),
+            ("xpath", "xpath"),
+        ] {
+            let strategy = serde_json::from_value::<FindStrategy>(json!(wire_value)).unwrap();
+            assert_eq!(strategy.webdriver_value(), expected);
+        }
+        assert!(serde_json::from_value::<FindStrategy>(json!("ai_instruction")).is_err());
         assert!(
             Operation::Find {
-                strategy: "ai_instruction".into(),
-                selector: "x".into()
+                strategy: FindStrategy::XPath,
+                selector: "x".into(),
             }
-            .upstream()
-            .is_err()
+            .validate()
+            .is_ok()
         );
-        assert_eq!(
-            Operation::Hierarchy {}.upstream().unwrap().1,
-            json!({"saveToFile":false})
+    }
+
+    fn invalid_element_identifiers_are_rejected() {
+        for element_id in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "id/other",
+            "ai-element:foreign",
+            "bad id",
+        ] {
+            assert!(
+                Operation::Tap {
+                    element_id: element_id.into()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+
+    fn valid_element_identifier_is_accepted() {
+        assert!(
+            Operation::Tap {
+                element_id: "fixture-button-1".into()
+            }
+            .validate()
+            .is_ok()
         );
+    }
+
+    fn element_identifiers_are_validated_before_dispatch() {
+        invalid_element_identifiers_are_rejected();
+        valid_element_identifier_is_accepted();
+    }
+
+    #[test]
+    fn mobile_operations_do_not_accept_raw_upstream_arguments() {
+        raw_operation_payloads_are_rejected();
+        find_strategy_accepts_only_supported_webdriver_values();
+        element_identifiers_are_validated_before_dispatch();
     }
 }

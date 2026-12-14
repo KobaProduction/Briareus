@@ -26,79 +26,112 @@ struct Postgres {
 }
 impl Postgres {
     fn start() -> Self {
-        let bin = PathBuf::from(
-            std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
-                .expect("explicit test PostgreSQL binaries required"),
-        );
-        let root = tempfile::Builder::new()
-            .prefix("briareus-native-api-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        std::fs::create_dir(root.path().join("socket")).unwrap();
-        let data = root.path().join("data");
-        let result = Command::new(bin.join("initdb"))
-            .args([
-                "--no-instructions",
-                "--auth-local=trust",
-                "--auth-host=reject",
-                "-U",
-                "postgres",
-                "-D",
-            ])
-            .arg(&data)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "initdb failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let options = format!(
-            "-c listen_addresses='' -c unix_socket_directories={} -p 5432",
-            root.path().join("socket").display()
-        );
-        let result = Command::new(bin.join("pg_ctl"))
-            .arg("-D")
-            .arg(&data)
-            .args(["-o", &options, "-l"])
-            .arg(root.path().join("postgres.log"))
-            .args(["-w", "start"])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "pg_ctl failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let bin = postgres_bin();
+        let root = postgres_root();
+        initialize_cluster(&bin, &root);
+        start_cluster(&bin, &root);
         Self { root, bin }
     }
     async fn database(&self, name: &str) -> PgPool {
-        assert!(name.starts_with("briareus_native_test_"));
-        let opts = PgConnectOptions::new_without_pgpass()
-            .socket(self.root.path().join("socket"))
-            .port(5432)
-            .username("postgres")
-            .database("postgres");
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(opts.clone())
-            .await
-            .unwrap();
-        let create = match name {
-            "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
-            "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
-            "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
-            "briareus_native_test_skills" => "CREATE DATABASE briareus_native_test_skills",
-            _ => panic!("unexpected fixture database"),
-        };
-        sqlx::query(create).execute(&admin).await.unwrap();
-        admin.close().await;
-        PgPoolOptions::new()
-            .max_connections(4)
-            .connect_with(opts.database(name))
-            .await
-            .unwrap()
+        let options = postgres_options(self.root.path());
+        create_fixture_database(options.clone(), name).await;
+        connect_fixture_database(options, name).await
     }
+}
+
+fn postgres_bin() -> PathBuf {
+    PathBuf::from(
+        std::env::var("BRIAREUS_TEST_PG_BIN_DIR")
+            .expect("explicit test PostgreSQL binaries required"),
+    )
+}
+
+fn postgres_root() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("briareus-native-api-")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+fn initialize_cluster(bin: &std::path::Path, root: &tempfile::TempDir) {
+    std::fs::create_dir(root.path().join("socket")).unwrap();
+    let result = Command::new(bin.join("initdb"))
+        .args([
+            "--no-instructions",
+            "--auth-local=trust",
+            "--auth-host=reject",
+            "-U",
+            "postgres",
+            "-D",
+        ])
+        .arg(root.path().join("data"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "initdb failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn start_cluster(bin: &std::path::Path, root: &tempfile::TempDir) {
+    let options = format!(
+        "-c listen_addresses='' -c unix_socket_directories={} -p 5432",
+        root.path().join("socket").display()
+    );
+    let result = Command::new(bin.join("pg_ctl"))
+        .arg("-D")
+        .arg(root.path().join("data"))
+        .args(["-o", &options, "-l"])
+        .arg(root.path().join("postgres.log"))
+        .args(["-w", "start"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "pg_ctl failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn postgres_options(root: &std::path::Path) -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .socket(root.join("socket"))
+        .port(5432)
+        .username("postgres")
+        .database("postgres")
+}
+
+fn database_statement(name: &str) -> &'static str {
+    match name {
+        "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
+        "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
+        "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
+        "briareus_native_test_skills" => "CREATE DATABASE briareus_native_test_skills",
+        _ => panic!("unexpected fixture database"),
+    }
+}
+
+async fn create_fixture_database(options: PgConnectOptions, name: &str) {
+    assert!(name.starts_with("briareus_native_test_"));
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query(database_statement(name))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}
+
+async fn connect_fixture_database(options: PgConnectOptions, name: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options.database(name))
+        .await
+        .unwrap()
 }
 impl Drop for Postgres {
     fn drop(&mut self) {
@@ -121,9 +154,19 @@ impl Drop for Postgres {
 }
 
 async fn assert_retired_tables_dropped_transactionally(db: &Database, pool: &PgPool) {
+    prepare_0007_retirement_fixture(db, pool).await;
+    reject_incompatible_0007_schema(db, pool).await;
+    restore_retired_invocation_index(pool).await;
+    assert_0009_retirement_complete(db, pool).await;
+}
+
+async fn prepare_0007_retirement_fixture(db: &Database, pool: &PgPool) {
     schema_fixture::restore_retired_tables(db).await;
     sqlx::raw_sql("UPDATE control_panel_schema SET version='0007_signoz_alert_policy'; INSERT INTO management_config (id,logging_enabled,logging_capture_payloads,logging_retention_days,logging_max_records,maintenance_interval_minutes) VALUES (1,TRUE,FALSE,90,10000,30); INSERT INTO invocations(id,request_id,module,tool,account_id,provider,status,duration_ms,error_type,arguments_json,result_json,error_message,occurred_at) SELECT gs::text,'fixture','github','get_commit','','github','success',10.0,'','','','',TIMESTAMP '2026-01-01 00:00:00' FROM generate_series(1,10000) AS gs;")
         .execute(pool).await.unwrap();
+}
+
+async fn reject_incompatible_0007_schema(db: &Database, pool: &PgPool) {
     sqlx::query("DROP INDEX ix_invocations_tool")
         .execute(pool)
         .await
@@ -132,20 +175,34 @@ async fn assert_retired_tables_dropped_transactionally(db: &Database, pool: &PgP
         db.migrate().await.is_err(),
         "strict prior schema validation must prevent deletion"
     );
-    let still_exists: i64 = sqlx::query_scalar("SELECT count(*) FROM invocations")
+    assert_historic_invocations_preserved(pool).await;
+    assert_0007_marker_preserved(pool).await;
+}
+
+async fn assert_historic_invocations_preserved(pool: &PgPool) {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM invocations")
         .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(still_exists, 10000);
-    let unchanged: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+    assert_eq!(count, 10000);
+}
+
+async fn assert_0007_marker_preserved(pool: &PgPool) {
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
         .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(unchanged, "0007_signoz_alert_policy");
+    assert_eq!(version, "0007_signoz_alert_policy");
+}
+
+async fn restore_retired_invocation_index(pool: &PgPool) {
     sqlx::query("CREATE INDEX ix_invocations_tool ON invocations(tool)")
         .execute(pool)
         .await
         .unwrap();
+}
+
+async fn assert_0009_retirement_complete(db: &Database, pool: &PgPool) {
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     let absent: bool = sqlx::query_scalar(
@@ -155,11 +212,11 @@ async fn assert_retired_tables_dropped_transactionally(db: &Database, pool: &PgP
     .await
     .unwrap();
     assert!(absent, "retired tables must be physically removed");
-    let revision: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
         .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(revision, HEAD);
+    assert_eq!(version, HEAD);
 }
 
 async fn require_owner_fixture_for_account_upgrade(db: &Database, pool: &PgPool) {
@@ -177,212 +234,271 @@ async fn require_owner_fixture_for_account_upgrade(db: &Database, pool: &PgPool)
 #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
 async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     let postgres = Postgres::start();
+    verify_fresh_installation(&postgres).await;
+    verify_predecessor_adoption(&postgres).await;
+    verify_native_upgrade(&postgres).await;
+}
+
+async fn verify_fresh_installation(postgres: &Postgres) {
     let pool = postgres.database("briareus_native_test_fresh").await;
     let db = Database::Postgres(pool.clone());
-    let (a, b) = tokio::join!(db.migrate(), db.migrate());
-    a.unwrap();
-    b.unwrap();
-    let rev: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
-        .fetch_one(&pool)
+    migrate_concurrently(&db).await;
+    assert_current_revision(&pool).await;
+    assert_fresh_table_count(&pool).await;
+    reject_schema_mismatches(&db, &pool).await;
+    schema_fixture::restore_compat_tables(&db).await;
+    exercise_panel_contracts(db.clone()).await;
+    exercise_skills_contract(&pool).await;
+    assert_retired_tables_dropped_transactionally(&db, &pool).await;
+    db.close().await;
+}
+
+async fn migrate_concurrently(db: &Database) {
+    let (first, second) = tokio::join!(db.migrate(), db.migrate());
+    first.unwrap();
+    second.unwrap();
+}
+
+async fn assert_current_revision(pool: &PgPool) {
+    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
+        .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(rev, HEAD);
+    assert_eq!(version, HEAD);
+}
+
+async fn assert_fresh_table_count(pool: &PgPool) {
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()",
     )
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap();
     assert_eq!(
         count, 2,
         "0009 must retain only Panel snapshots and schema metadata"
     );
-    // Extra CHECK constraints remain incompatible on both the legacy
-    // and PostgreSQL 18 NOT NULL catalog representations.
-    sqlx::query(
-        "ALTER TABLE cached_snapshots ADD CONSTRAINT fixture_extra_check CHECK (length(category)>0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+}
+
+async fn reject_schema_mismatches(db: &Database, pool: &PgPool) {
+    sqlx::query("ALTER TABLE cached_snapshots ADD CONSTRAINT fixture_extra_check CHECK (length(category)>0)")
+        .execute(pool).await.unwrap();
     assert!(db.migrate().await.is_err());
     sqlx::query("ALTER TABLE cached_snapshots DROP CONSTRAINT fixture_extra_check")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     sqlx::query("ALTER TABLE cached_snapshots ALTER COLUMN category DROP NOT NULL")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     assert!(db.migrate().await.is_err());
     sqlx::query("ALTER TABLE cached_snapshots ALTER COLUMN category SET NOT NULL")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     db.migrate().await.unwrap();
-    // Old account/policy readers exist only in disposable compatibility tests.
-    schema_fixture::restore_compat_tables(&db).await;
+}
 
+async fn exercise_panel_contracts(db: Database) {
     accounts_contract::exercise(db.clone()).await;
     policy_contract::exercise(db.clone()).await;
     internal_contract::exercise(db.clone()).await;
-    snapshot_contract::exercise(db.clone()).await;
-    let target = briareus_skills_registry::database::Database::Postgres(
-        PgPoolOptions::new()
-            .max_connections(4)
-            .connect_with(
-                (*pool.connect_options())
-                    .clone()
-                    .options([("search_path", "skills_manager")]),
-            )
-            .await
-            .unwrap(),
-    );
+    snapshot_contract::exercise(db).await;
+}
+
+async fn exercise_skills_contract(pool: &PgPool) {
+    let target = skills_database(pool).await;
     briareus_skills_registry::SkillStore::prepare_postgres(&target)
         .await
         .unwrap();
     target.prepare_webhooks().await.unwrap();
     skills_contract::exercise(target.clone()).await;
-    // Temporary legacy test tables intentionally make the 0009 final shape
-    // invalid until reconstructed as an exact older revision for upgrade.
-    assert_retired_tables_dropped_transactionally(&db, &pool).await;
     target.close().await;
-    db.close().await;
+}
 
+async fn skills_database(pool: &PgPool) -> briareus_skills_registry::database::Database {
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("search_path", "skills_manager")]);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await
+        .unwrap();
+    briareus_skills_registry::database::Database::Postgres(pool)
+}
+
+async fn verify_predecessor_adoption(postgres: &Postgres) {
     let pool = postgres.database("briareus_native_test_adopt").await;
-    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0004_grafana_policy');").execute(&pool).await.unwrap();
-    let vector: serde_json::Value =
-        serde_json::from_str(include_str!("native/fernet_fixture.json")).unwrap();
-    let token = vector["token"].as_str().unwrap();
-    sqlx::query("INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ('00000000-0000-0000-0000-000000000001','fixture','github_token','',TRUE,$1,NOW(),NOW())").bind(token).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let oid: i64 = sqlx::query_scalar("SELECT 'cached_snapshots'::regclass::oid::bigint")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    prepare_predecessor_database(&pool).await;
+    let oid = cached_snapshot_oid(&pool).await;
     let db = Database::Postgres(pool.clone());
-    // An incompatible schema must not update migration metadata or rewrite data.
+    reject_incompatible_predecessor(&db, &pool).await;
+    repair_predecessor_schema(&pool).await;
+    require_owner_fixture_for_account_upgrade(&db, &pool).await;
+    migrate_concurrently(&db).await;
+    assert_predecessor_adopted(&pool, oid).await;
+    db.close().await;
+}
+
+async fn prepare_predecessor_database(pool: &PgPool) {
+    install_predecessor_schema(pool).await;
+    insert_predecessor_account(pool).await;
+    sqlx::query("UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn install_predecessor_schema(pool: &PgPool) {
+    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO alembic_version VALUES ('0004_grafana_policy');")
+        .execute(pool).await.unwrap();
+}
+
+async fn insert_predecessor_account(pool: &PgPool) {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("native/fernet_fixture.json")).unwrap();
+    let token = fixture["token"].as_str().unwrap();
+    sqlx::query("INSERT INTO github_accounts (id,alias,auth_type,app_id,enabled,encrypted_credential,created_at,updated_at) VALUES ('00000000-0000-0000-0000-000000000001','fixture','github_token','',TRUE,$1,NOW(),NOW())")
+        .bind(token).execute(pool).await.unwrap();
+}
+
+async fn cached_snapshot_oid(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT 'cached_snapshots'::regclass::oid::bigint")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn reject_incompatible_predecessor(db: &Database, pool: &PgPool) {
     sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias TYPE VARCHAR(127)")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     assert!(db.migrate().await.is_err());
-    let old: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
-        .fetch_one(&pool)
+    let version: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+        .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(old, "0004_grafana_policy");
-    let new: bool = sqlx::query_scalar("SELECT to_regclass('control_panel_schema') IS NOT NULL")
-        .fetch_one(&pool)
+    assert_eq!(version, "0004_grafana_policy");
+    let marker: bool = sqlx::query_scalar("SELECT to_regclass('control_panel_schema') IS NOT NULL")
+        .fetch_one(pool)
         .await
         .unwrap();
-    assert!(!new);
+    assert!(!marker);
+}
+
+async fn repair_predecessor_schema(pool: &PgPool) {
     sqlx::query("ALTER TABLE github_accounts ALTER COLUMN alias TYPE VARCHAR(128)")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     sqlx::query("INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES (1,200)")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-    require_owner_fixture_for_account_upgrade(&db, &pool).await;
-    let (a, b) = tokio::join!(db.migrate(), db.migrate());
-    a.unwrap();
-    b.unwrap();
-    let retired: bool =
+}
+
+async fn assert_predecessor_adopted(pool: &PgPool, previous_oid: i64) {
+    let retired_timeout: bool =
         sqlx::query_scalar("SELECT to_regclass('mcp_runtime_settings') IS NOT NULL")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
-    assert!(!retired);
-    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
-        .fetch_one(&pool)
+    assert!(!retired_timeout);
+    assert_current_revision(pool).await;
+    assert_eq!(cached_snapshot_oid(pool).await, previous_oid);
+    assert_legacy_account_copies_retired(pool).await;
+    let old_marker: bool = sqlx::query_scalar("SELECT to_regclass('alembic_version') IS NOT NULL")
+        .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(version, HEAD);
-    let new_oid: i64 = sqlx::query_scalar("SELECT 'cached_snapshots'::regclass::oid::bigint")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        oid, new_oid,
-        "active Panel cache survives historical adoption"
-    );
+    assert!(!old_marker);
+}
+
+async fn assert_legacy_account_copies_retired(pool: &PgPool) {
     let retired: bool = sqlx::query_scalar(
         "SELECT to_regclass('github_accounts') IS NULL AND to_regclass('grafana_runtime_settings') IS NULL",
-    ).fetch_one(&pool).await.unwrap();
+    ).fetch_one(pool).await.unwrap();
     assert!(
         retired,
         "obsolete credential and runtime-policy copies are removed"
     );
-    let old: bool = sqlx::query_scalar("SELECT to_regclass('alembic_version') IS NOT NULL")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!old);
-    db.close().await;
+}
 
+async fn verify_native_upgrade(postgres: &Postgres) {
     let pool = postgres.database("briareus_native_test_upgrade").await;
-    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
+    prepare_native_upgrade_schema(&pool).await;
+    let db = Database::Postgres(pool.clone());
+    reject_native_upgrade_on_invalid_index(&db, &pool).await;
+    sqlx::query("CREATE UNIQUE INDEX ix_github_accounts_alias ON github_accounts(alias)")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql("CREATE TABLE control_panel_schema(version VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO control_panel_schema VALUES ('0001_initial'); INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES(1,200); UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17;").execute(&pool).await.unwrap();
-    let db = Database::Postgres(pool.clone());
+    migrate_concurrently(&db).await;
+    assert_native_upgrade_complete(&pool).await;
+    db.close().await;
+}
+
+async fn prepare_native_upgrade_schema(pool: &PgPool) {
+    sqlx::raw_sql(include_str!("../migrations/postgresql/0001_initial.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE TABLE control_panel_schema(version VARCHAR(32) NOT NULL PRIMARY KEY); INSERT INTO control_panel_schema VALUES ('0001_initial'); INSERT INTO mcp_runtime_settings(id,call_timeout_seconds) VALUES(1,200); UPDATE grafana_runtime_settings SET writes_enabled=TRUE, revision=17;")
+        .execute(pool).await.unwrap();
+}
+
+async fn reject_native_upgrade_on_invalid_index(db: &Database, pool: &PgPool) {
     sqlx::query("DROP INDEX ix_github_accounts_alias")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     assert!(db.migrate().await.is_err());
     let timeout: i32 =
         sqlx::query_scalar("SELECT call_timeout_seconds FROM mcp_runtime_settings WHERE id=1")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
     assert_eq!(timeout, 200);
-    sqlx::query("CREATE UNIQUE INDEX ix_github_accounts_alias ON github_accounts(alias)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (a, b) = tokio::join!(db.migrate(), db.migrate());
-    a.unwrap();
-    b.unwrap();
-    let retired: bool =
+}
+
+async fn assert_native_upgrade_complete(pool: &PgPool) {
+    let retired_timeout: bool =
         sqlx::query_scalar("SELECT to_regclass('mcp_runtime_settings') IS NOT NULL")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
-    assert!(!retired);
-    let version: String = sqlx::query_scalar("SELECT version FROM control_panel_schema")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(version, HEAD);
+    assert!(!retired_timeout);
+    assert_current_revision(pool).await;
     let retired_policy: bool =
         sqlx::query_scalar("SELECT to_regclass('grafana_runtime_settings') IS NULL")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
     assert!(retired_policy);
-    db.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
 async fn postgres_skills_drops_history_and_preserves_only_current_github() {
-    use briareus_skills_registry::{
-        SkillKey, SkillStore, SourceKind, SourceSpec, database::Database as SkillsDb, import_files,
-    };
-    use std::collections::BTreeMap;
-    let pg = Postgres::start();
-    let pool = pg.database("briareus_native_test_skills").await;
+    let postgres = Postgres::start();
+    let pool = postgres.database("briareus_native_test_skills").await;
+    create_skills_owner_schema(&pool).await;
+    seed_skills_owner_history(&pool).await;
+    let db = skills_owner_database(&pool).await;
+    prepare_skills_owner(&db).await;
+    assert_current_skills_owner(&db, &pool).await;
+    db.close().await;
+    pool.close().await;
+}
+
+async fn create_skills_owner_schema(pool: &PgPool) {
     sqlx::raw_sql("CREATE SCHEMA skills_manager;
         CREATE TABLE skills_manager.skills_manager_schema(version VARCHAR(32) PRIMARY KEY NOT NULL);
         INSERT INTO skills_manager.skills_manager_schema VALUES ('0001_registry');
@@ -391,91 +507,142 @@ async fn postgres_skills_drops_history_and_preserves_only_current_github() {
         CREATE TABLE skills_manager.skill_revisions(id VARCHAR(129) PRIMARY KEY,source_id VARCHAR(64) NOT NULL,
             digest VARCHAR(64) NOT NULL,snapshot_json TEXT NOT NULL);
         CREATE TABLE skills_manager.skill_delegation(id BIGINT PRIMARY KEY,state_json TEXT NOT NULL,version BIGINT NOT NULL);
-    ").execute(&pool).await.unwrap();
-    let spec = SourceSpec {
-        id: "fixture".into(),
-        kind: SourceKind::Github,
-        repository: "Example/Workflow".into(),
-        marketplace_root: String::new(),
-    };
-    let files:BTreeMap<_,_>=[
-        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
-        ("plugins/example/plugin.json",r#"{"name":"example","version":"1","skills":"skills"}"#),
-        ("plugins/example/skills/demo/SKILL.md","---\nname: demo\ndescription: Valid workflow\n---\nCurrent instructions.\n")
-    ].into_iter().map(|(p,s)|(p.to_owned(),s.as_bytes().to_vec())).collect();
-    let snapshot = import_files(spec.clone(), "a".repeat(40), files).unwrap();
+    ").execute(pool).await.unwrap();
+}
+
+async fn seed_skills_owner_history(pool: &PgPool) {
+    let spec = skills_source_spec();
+    let snapshot =
+        briareus_skills_registry::import_files(spec.clone(), "a".repeat(40), skills_source_files())
+            .unwrap();
     let digest = snapshot.digest().unwrap();
     let mut previous = serde_json::to_value(snapshot).unwrap();
     previous["parent_revision"] = serde_json::Value::Null;
-    let meta = serde_json::json!({"source":spec,"generation":3,"active":digest,
-        "settings":{"enabled":true,"disabled_packages":[],"disabled_skills":[],"mandatory":[],"public_skills":[]},
-        "revisions":[{"digest":digest,"commit":"a".repeat(40),"approved":true,"parent_revision":null,"packages":1,"skills":1}]});
+    seed_active_skill_source(pool, &spec, &digest).await;
+    seed_active_skill_revision(pool, &digest, &previous).await;
+    seed_draft_skill_revision(pool).await;
+}
+
+fn skills_source_spec() -> briareus_skills_registry::SourceSpec {
+    briareus_skills_registry::SourceSpec {
+        id: "fixture".into(),
+        kind: briareus_skills_registry::SourceKind::Github,
+        repository: "Example/Workflow".into(),
+        marketplace_root: String::new(),
+    }
+}
+
+fn skills_source_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+    [
+        (".agents/plugins/marketplace.json", r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
+        ("plugins/example/plugin.json", r#"{"name":"example","version":"1","skills":"skills"}"#),
+        ("plugins/example/skills/demo/SKILL.md", "---\nname: demo\ndescription: Valid workflow\n---\nCurrent instructions.\n"),
+    ].into_iter().map(|(path, content)| (path.to_owned(), content.as_bytes().to_vec())).collect()
+}
+
+async fn seed_active_skill_source(
+    pool: &PgPool,
+    spec: &briareus_skills_registry::SourceSpec,
+    digest: &str,
+) {
+    let metadata = serde_json::json!({
+        "source": spec, "generation": 3, "active": digest,
+        "settings": {"enabled": true, "disabled_packages": [], "disabled_skills": [], "mandatory": [], "public_skills": []},
+        "revisions": [{"digest": digest, "commit": "a".repeat(40), "approved": true, "parent_revision": null, "packages": 1, "skills": 1}]
+    });
     sqlx::query("INSERT INTO skills_manager.skill_sources VALUES($1,$2,$3,$4)")
         .bind("fixture")
         .bind(3i64)
-        .bind(&digest)
-        .bind(meta.to_string())
-        .execute(&pool)
+        .bind(digest)
+        .bind(metadata.to_string())
+        .execute(pool)
         .await
         .unwrap();
+}
+
+async fn seed_active_skill_revision(pool: &PgPool, digest: &str, previous: &serde_json::Value) {
     sqlx::query("INSERT INTO skills_manager.skill_revisions VALUES($1,$2,$3,$4)")
         .bind(format!("fixture:{digest}"))
         .bind("fixture")
-        .bind(&digest)
+        .bind(digest)
         .bind(previous.to_string())
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
+}
+
+async fn seed_draft_skill_revision(pool: &PgPool) {
     sqlx::query("INSERT INTO skills_manager.skill_revisions VALUES($1,$2,$3,$4)")
         .bind("fixture:draft-placeholder")
         .bind("fixture")
         .bind("draft-placeholder")
         .bind("{}")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-    let db = SkillsDb::Postgres(
-        PgPoolOptions::new()
-            .max_connections(4)
-            .connect_with(
-                (*pool.connect_options())
-                    .clone()
-                    .options([("search_path", "skills_manager")]),
-            )
-            .await
-            .unwrap(),
-    );
-    SkillStore::prepare_postgres(&db).await.unwrap();
-    SkillStore::prepare_postgres(&db).await.unwrap();
-    let store = SkillStore::new(db.clone());
+}
+
+async fn skills_owner_database(pool: &PgPool) -> briareus_skills_registry::database::Database {
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("search_path", "skills_manager")]);
+    let owner_pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options)
+        .await
+        .unwrap();
+    briareus_skills_registry::database::Database::Postgres(owner_pool)
+}
+
+async fn prepare_skills_owner(db: &briareus_skills_registry::database::Database) {
+    briareus_skills_registry::SkillStore::prepare_postgres(db)
+        .await
+        .unwrap();
+    briareus_skills_registry::SkillStore::prepare_postgres(db)
+        .await
+        .unwrap();
+}
+
+async fn assert_current_skills_owner(
+    db: &briareus_skills_registry::database::Database,
+    pool: &PgPool,
+) {
+    let store = briareus_skills_registry::SkillStore::new(db.clone());
     let info = store.info("fixture").await.unwrap();
     assert_eq!(info.generation, 3);
     assert_eq!(
         info.commit.as_deref(),
         Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     );
-    let current = info.active.unwrap();
-    let key = SkillKey {
+    let key = briareus_skills_registry::SkillKey {
         package: "example".into(),
         name: "demo".into(),
     };
-    assert!(
-        store
-            .read("fixture", &current, &key, "SKILL.md", 0, 200)
-            .await
-            .unwrap()
-            .data
-            .contains("Current instructions.")
-    );
-    let old_tables:(bool,bool)=sqlx::query_as("SELECT to_regclass('skills_manager.skill_revisions') IS NULL, to_regclass('skills_manager.skill_delegation') IS NULL")
-        .fetch_one(&pool).await.unwrap();
+    assert_current_skill_text(&store, info.active.unwrap(), &key).await;
+    assert_skills_history_retired(pool).await;
+}
+
+async fn assert_current_skill_text(
+    store: &briareus_skills_registry::SkillStore,
+    revision: String,
+    key: &briareus_skills_registry::SkillKey,
+) {
+    let read = store
+        .read("fixture", &revision, key, "SKILL.md", 0, 200)
+        .await
+        .unwrap();
+    assert!(read.data.contains("Current instructions."));
+}
+
+async fn assert_skills_history_retired(pool: &PgPool) {
+    let old_tables: (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('skills_manager.skill_revisions') IS NULL, to_regclass('skills_manager.skill_delegation') IS NULL",
+    ).fetch_one(pool).await.unwrap();
     assert_eq!(old_tables, (true, true));
     let version: String =
         sqlx::query_scalar("SELECT version FROM skills_manager.skills_manager_schema")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
     assert_eq!(version, "0002_current");
-    db.close().await;
-    pool.close().await;
 }

@@ -6,7 +6,7 @@ The crate `briareus-hand-core` provides Rust contracts for:
 
 - `AccountDirectory`: asynchronous provider-scoped account listing and single-account resolution; clients depend on this interface rather than a Control Panel database.
 - `ResolvedAccount`: typed provider account with a **safe public projection**. Credential fields never enter ordinary MCP responses.
-- `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations).
+- `JsonHttp`: bounded HTTP/JSON requests with configurable TLS validation, CA trust, request deadlines, an 8 MiB response ceiling and **redirects disabled** (preventing API keys from following untrusted 3xx locations). `ProviderRequestHeaders` groups the selected authentication header with fixed provider defaults without placing credentials in the reusable connection pool's headers.
 - `HandError`: stable caller-facing error categories that do not interpolate upstream bodies or API credentials.
 - `Gateway-owned invocation audit`: public MCP ingress/egress is recorded by Gateway
   in its own bounded durable journal; no Hand reporter, Control Panel callback
@@ -81,6 +81,16 @@ slash without changing ordinary JSON route semantics. Grafana is the first
 consumer.
 
 ## Error semantics
+
+`ToolOutcome` groups the caller's catalog-validated scope/tool label, start time and
+safe `HandError` result. Updated native facades use `record_outcome_with_policy`
+and a typed `DiagnosticPolicy`: `All` emits warnings/errors, `FailuresOnly`
+omits expected caller-rejection warnings, `RejectionsOnly` emits just those
+warnings, and `AlreadyReported` suppresses a duplicate native-backend log.
+The original positional-flag `record_outcome_with_diagnostics` and safe-details
+methods remain as compatibility adapters for published V1 Hand revisions until
+their owners migrate independently. All policies preserve metrics, tool spans
+and error status; none changes MCP results, Gateway audit, retry or authorization.
 
 Caller rejections and runtime failures are independent of MCP success/error
 and HTTP status. Explicit invalid arguments or known provider rejections

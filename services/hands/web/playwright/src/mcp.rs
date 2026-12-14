@@ -10,7 +10,7 @@ use crate::{
     sessions::{SessionError, Sessions},
     tabs::TabError,
 };
-use briareus_hand_core::{HandError, PlaywrightFlowRecord, Telemetry};
+use briareus_hand_core::{HandError, PlaywrightFlowRecord, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
     model::*,
@@ -1055,11 +1055,8 @@ impl Hand {
         let (stage, detail) = tool_result_kind(result);
         crate::flow::step("request.completed", stage, detail);
         let outcome = tool_outcome(result);
-        self.telemetry.record_outcome_with_safe_details(
-            "playwright",
-            name,
-            started,
-            outcome.as_ref().map(|_| ()),
+        self.telemetry.record_outcome_with_safe_details_typed(
+            ToolOutcome::new("playwright", name, started, outcome.as_ref().map(|_| ())),
             result.as_ref().err().map(Failure::safe_diagnostics),
         );
     }

@@ -5,7 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use briareus_hand_core::{
-    DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
+    DiagnosticPolicy, DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry,
+    TelemetryConfig, ToolOutcome,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
@@ -273,12 +274,9 @@ impl Hand {
         let outcome = tool_outcome(name, &result);
         // Expected caller rejections remain MCP errors and increment the
         // rejection counter, without emitting an infrastructure-error span.
-        self.telemetry.record_outcome_with_rejection_warning(
-            "serena",
-            safe,
-            started,
-            outcome.as_ref().map(|_| ()),
-            false,
+        self.telemetry.record_outcome_with_policy(
+            ToolOutcome::new("serena", safe, started, outcome.as_ref().map(|_| ())),
+            DiagnosticPolicy::FailuresOnly,
         );
         let mut reply = result.unwrap_or_else(|error| tool_error(error.to_string()));
         // Upstream may negotiate a pre-SEP-2322 protocol. The shared server

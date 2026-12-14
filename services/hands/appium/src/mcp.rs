@@ -3,7 +3,7 @@
 //! lease identifier; it is not an OAuth identity or an upstream session ID.
 use crate::{
     Error,
-    profiles::Operation,
+    profiles::{FindStrategy, Operation},
     sessions::{Factory, Sessions},
 };
 use rmcp::{
@@ -41,73 +41,80 @@ impl<F: Factory> Mobile<F> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+struct EmptyArguments {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selected {
+struct SelectedProfileArguments {
     profile_id: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Owned {
+struct LeasedSessionArguments {
     profile_id: String,
     lease_id: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Find {
+struct FindElementArguments {
     profile_id: String,
     lease_id: String,
-    strategy: String,
+    strategy: FindStrategy,
     selector: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Tap {
+struct TapElementArguments {
     profile_id: String,
     lease_id: String,
     element_id: String,
 }
 
-fn decode<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
+fn decode_arguments<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
     serde_json::from_value(value).map_err(|_| Error::InvalidOperation)
 }
-fn lease(value: &str) -> Result<&str, Error> {
+fn validate_lease_id(value: &str) -> Result<&str, Error> {
     let id = uuid::Uuid::parse_str(value).map_err(|_| Error::NotOwned)?;
     if id.get_version_num() != 4 || id.to_string() != value {
         return Err(Error::NotOwned);
     }
     Ok(value)
 }
-fn tool(name: &'static str, description: &'static str, fields: &[&str]) -> Tool {
+
+fn fixed_operation_for_tool(name: &str) -> Option<Operation> {
+    match name {
+        "get_mobile_ui" => Some(Operation::Hierarchy {}),
+        "get_mobile_screenshot" => Some(Operation::Screenshot {}),
+        "mobile_back" => Some(Operation::Back {}),
+        _ => None,
+    }
+}
+fn tool_definition(name: &'static str, description: &'static str, fields: &[&str]) -> Tool {
     let properties = fields
         .iter()
         .map(|name| ((*name).to_owned(), json!({"type":"string"})))
         .collect::<serde_json::Map<String, Value>>();
-    Tool::new(
-        name,
-        description,
-        json!({"type":"object","properties":properties,
-        "required":fields,"additionalProperties":false})
-        .as_object()
-        .unwrap()
-        .clone(),
-    )
+    let schema = serde_json::Map::from_iter([
+        ("type".to_owned(), json!("object")),
+        ("properties".to_owned(), Value::Object(properties)),
+        ("required".to_owned(), json!(fields)),
+        ("additionalProperties".to_owned(), json!(false)),
+    ]);
+    Tool::new(name, description, schema)
 }
 
-fn ownership_tools() -> Vec<Tool> {
+fn ownership_tool_definitions() -> Vec<Tool> {
     vec![
-        tool(
+        tool_definition(
             "list_mobile_profiles",
             "List operator-approved mobile device profiles.",
             &[],
         ),
-        tool(
+        tool_definition(
             "create_mobile_session",
             "Create an owned remote session and launch the configured test application.",
             &["profile_id"],
         ),
-        tool(
+        tool_definition(
             "close_mobile_session",
             "Delete the owned remote session and release its process.",
             &["profile_id", "lease_id"],
@@ -115,19 +122,19 @@ fn ownership_tools() -> Vec<Tool> {
     ]
 }
 
-fn inspection_tools() -> Vec<Tool> {
+fn inspection_tool_definitions() -> Vec<Tool> {
     vec![
-        tool(
+        tool_definition(
             "get_mobile_ui",
             "Read the selected owned session's UI hierarchy.",
             &["profile_id", "lease_id"],
         ),
-        tool(
+        tool_definition(
             "get_mobile_screenshot",
             "Capture the selected session's screen as inline PNG data.",
             &["profile_id", "lease_id"],
         ),
-        tool(
+        tool_definition(
             "find_mobile_element",
             "Find a native UI element using id, accessibility id or XPath.",
             &["profile_id", "lease_id", "strategy", "selector"],
@@ -135,14 +142,14 @@ fn inspection_tools() -> Vec<Tool> {
     ]
 }
 
-fn interaction_tools() -> Vec<Tool> {
+fn interaction_tool_definitions() -> Vec<Tool> {
     vec![
-        tool(
+        tool_definition(
             "tap_mobile_element",
             "Tap a native element in the selected owned session.",
             &["profile_id", "lease_id", "element_id"],
         ),
-        tool(
+        tool_definition(
             "mobile_back",
             "Navigate back in the selected owned session.",
             &["profile_id", "lease_id"],
@@ -150,15 +157,15 @@ fn interaction_tools() -> Vec<Tool> {
     ]
 }
 
-fn mobile_tools() -> Vec<Tool> {
-    let mut tools = ownership_tools();
-    tools.extend(inspection_tools());
-    tools.extend(interaction_tools());
+fn mobile_tool_catalog() -> Vec<Tool> {
+    let mut tools = ownership_tool_definitions();
+    tools.extend(inspection_tool_definitions());
+    tools.extend(interaction_tool_definitions());
     tools
 }
 impl<F: Factory + 'static> Mobile<F> {
     async fn create_session_tool(&self, args: Value) -> Result<CallToolResult, Error> {
-        let selected: Selected = decode(args)?;
+        let selected: SelectedProfileArguments = decode_arguments(args)?;
         let issued = uuid::Uuid::new_v4().to_string();
         self.sessions.create(&issued, &selected.profile_id).await?;
         Ok(CallToolResult::structured(
@@ -167,62 +174,81 @@ impl<F: Factory + 'static> Mobile<F> {
     }
 
     async fn close_session_tool(&self, args: Value) -> Result<CallToolResult, Error> {
-        let selected: Owned = decode(args)?;
+        let selected: LeasedSessionArguments = decode_arguments(args)?;
         self.sessions
-            .close(lease(&selected.lease_id)?, &selected.profile_id)
+            .close(validate_lease_id(&selected.lease_id)?, &selected.profile_id)
             .await?;
         Ok(CallToolResult::structured(
             json!({"profile_id":selected.profile_id,"closed":true}),
         ))
     }
 
-    async fn simple_operation(&self, name: &str, args: Value) -> Result<CallToolResult, Error> {
-        let selected: Owned = decode(args)?;
-        let operation = match name {
-            "get_mobile_ui" => Operation::Hierarchy {},
-            "get_mobile_screenshot" => Operation::Screenshot {},
-            _ => Operation::Back {},
-        };
+    async fn execute_leased_operation(
+        &self,
+        selected: LeasedSessionArguments,
+        operation: Operation,
+    ) -> Result<CallToolResult, Error> {
         self.sessions
-            .operate(lease(&selected.lease_id)?, &selected.profile_id, &operation)
+            .operate(
+                validate_lease_id(&selected.lease_id)?,
+                &selected.profile_id,
+                &operation,
+            )
             .await
     }
 
     async fn find_element_tool(&self, args: Value) -> Result<CallToolResult, Error> {
-        let selected: Find = decode(args)?;
+        let selected: FindElementArguments = decode_arguments(args)?;
         let operation = Operation::Find {
             strategy: selected.strategy,
             selector: selected.selector,
         };
-        self.sessions
-            .operate(lease(&selected.lease_id)?, &selected.profile_id, &operation)
-            .await
+        self.execute_leased_operation(
+            LeasedSessionArguments {
+                profile_id: selected.profile_id,
+                lease_id: selected.lease_id,
+            },
+            operation,
+        )
+        .await
     }
 
     async fn tap_element_tool(&self, args: Value) -> Result<CallToolResult, Error> {
-        let selected: Tap = decode(args)?;
+        let selected: TapElementArguments = decode_arguments(args)?;
         let operation = Operation::Tap {
             element_id: selected.element_id,
         };
-        self.sessions
-            .operate(lease(&selected.lease_id)?, &selected.profile_id, &operation)
+        self.execute_leased_operation(
+            LeasedSessionArguments {
+                profile_id: selected.profile_id,
+                lease_id: selected.lease_id,
+            },
+            operation,
+        )
+        .await
+    }
+
+    async fn dispatch_fixed_operation(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<CallToolResult, Error> {
+        let operation = fixed_operation_for_tool(name).ok_or(Error::InvalidOperation)?;
+        self.execute_leased_operation(decode_arguments(args)?, operation)
             .await
     }
 
     async fn dispatch_tool(&self, name: &str, args: Value) -> Result<CallToolResult, Error> {
         match name {
             "list_mobile_profiles" => {
-                let _: Empty = decode(args)?;
+                let _: EmptyArguments = decode_arguments(args)?;
                 Ok(CallToolResult::structured(self.sessions.list_profiles()))
             }
             "create_mobile_session" => self.create_session_tool(args).await,
             "close_mobile_session" => self.close_session_tool(args).await,
-            "get_mobile_ui" | "get_mobile_screenshot" | "mobile_back" => {
-                self.simple_operation(name, args).await
-            }
             "find_mobile_element" => self.find_element_tool(args).await,
             "tap_mobile_element" => self.tap_element_tool(args).await,
-            _ => Err(Error::InvalidOperation),
+            _ => self.dispatch_fixed_operation(name, args).await,
         }
     }
 }
@@ -236,7 +262,7 @@ impl<F: Factory + 'static> ServerHandler for Mobile<F> {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(mobile_tools()))
+        Ok(ListToolsResult::with_all_items(mobile_tool_catalog()))
     }
     async fn call_tool(
         &self,
@@ -249,5 +275,26 @@ impl<F: Factory + 'static> ServerHandler for Mobile<F> {
             Ok(result) => result,
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         }))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_tool_names_map_to_explicit_operations_only() {
+        assert_eq!(
+            fixed_operation_for_tool("get_mobile_ui"),
+            Some(Operation::Hierarchy {})
+        );
+        assert_eq!(
+            fixed_operation_for_tool("get_mobile_screenshot"),
+            Some(Operation::Screenshot {})
+        );
+        assert_eq!(
+            fixed_operation_for_tool("mobile_back"),
+            Some(Operation::Back {})
+        );
+        assert_eq!(fixed_operation_for_tool("unknown_mobile_tool"), None);
     }
 }

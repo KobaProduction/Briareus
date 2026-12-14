@@ -1,4 +1,6 @@
-use briareus_hand_core::{AccountDirectory, HandError, JsonHttp, ProviderHttpCache};
+use briareus_hand_core::{
+    AccountDirectory, HandError, JsonHttp, ProviderHttpCache, http::ProviderRequestHeaders,
+};
 use reqwest::Method;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -190,11 +192,13 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             }
             JsonHttp::with_headers(
                 &account.base_url,
-                "Authorization",
-                &format!("Bearer {}", account.credential),
+                ProviderRequestHeaders::new(
+                    "Authorization",
+                    &format!("Bearer {}", account.credential),
+                )
+                .with_defaults(headers),
                 account.verify_tls,
                 account.ca_cert_pem.as_deref(),
-                headers,
             )
             .map(|client| client.with_provider_scope("grafana"))
         })
@@ -239,11 +243,9 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         );
         JsonHttp::with_headers(
             endpoint.as_str(),
-            "Authorization",
-            &a.credential,
+            ProviderRequestHeaders::new("Authorization", &a.credential).with_defaults(headers),
             a.verify_tls,
             a.ca_cert_pem.as_deref(),
-            headers,
         )
         .map(|client| client.with_provider_scope("grafana"))
     }

@@ -32,6 +32,36 @@ impl Settings {
             && !self.disabled_packages.contains(package)
             && !self.disabled_skills.contains(&format!("{package}/{name}"))
     }
+
+    pub(crate) fn set_package_enabled(
+        &mut self,
+        package: String,
+        enabled: bool,
+        skills: &[SkillSummary],
+    ) -> Result<()> {
+        if !skills.iter().any(|skill| skill.package == package) {
+            return Err(SkillError::NotFound);
+        }
+        update_disabled(&mut self.disabled_packages, package, enabled);
+        Ok(())
+    }
+
+    pub(crate) fn set_skill_enabled(
+        &mut self,
+        key: SkillKey,
+        enabled: bool,
+        skills: &[SkillSummary],
+    ) -> Result<()> {
+        if !skills
+            .iter()
+            .any(|skill| skill.package == key.package && skill.name == key.name)
+        {
+            return Err(SkillError::NotFound);
+        }
+        update_disabled(&mut self.disabled_skills, key.path()?, enabled);
+        Ok(())
+    }
+
     pub(crate) fn reconcile(&mut self, snapshot: &Snapshot) {
         self.disabled_packages
             .retain(|p| snapshot.packages.contains_key(p));
@@ -39,6 +69,14 @@ impl Settings {
             path.split_once('/')
                 .is_some_and(|(package, name)| snapshot.skill(package, name).is_ok())
         });
+    }
+}
+
+fn update_disabled<T: Ord>(disabled: &mut BTreeSet<T>, key: T, enabled: bool) {
+    if enabled {
+        disabled.remove(&key);
+    } else {
+        disabled.insert(key);
     }
 }
 
@@ -145,20 +183,28 @@ impl SourceState {
         if service.is_some_and(|s| !slug(s)) {
             return Err(SkillError::InvalidSource);
         }
-        let mut result = Bootstrap {
+        Ok(Bootstrap {
             generation: self.info.generation,
-            skills: vec![],
-        };
+            skills: self.bootstrap_skills()?,
+        })
+    }
+
+    fn bootstrap_skills(&self) -> Result<Vec<SkillSummary>> {
         if !self.info.settings.enabled {
-            return Ok(result);
+            return Ok(Vec::new());
         }
         let Some(snapshot) = &self.snapshot else {
-            return Ok(result);
+            return Ok(Vec::new());
         };
-        for (package, p) in &snapshot.packages {
-            for (name, skill) in &p.skills {
+        self.visible_summaries(snapshot)
+    }
+
+    fn visible_summaries(&self, snapshot: &Snapshot) -> Result<Vec<SkillSummary>> {
+        let mut result = Vec::new();
+        for (package, details) in &snapshot.packages {
+            for (name, skill) in &details.skills {
                 if self.info.settings.skill_enabled(package, name) {
-                    result.skills.push(self.summary(package, name, p, skill)?);
+                    result.push(self.summary(package, name, details, skill)?);
                 }
             }
         }
@@ -237,5 +283,67 @@ impl SourceState {
         self.current(digest)?
             .skill(&key.package, &key.name)?
             .read(digest, path, offset, limit)
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    fn available_skills() -> [SkillSummary; 1] {
+        [SkillSummary {
+            source: "fixture".into(),
+            package: "fixture".into(),
+            package_version: "1.0".into(),
+            name: "demo".into(),
+            description: "Fixture skill".into(),
+            revision: "a".repeat(64),
+            commit: None,
+        }]
+    }
+
+    #[test]
+    fn package_and_skill_visibility_are_independent() {
+        let skills = available_skills();
+        let mut settings = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        let key = SkillKey {
+            package: "fixture".into(),
+            name: "demo".into(),
+        };
+        settings
+            .set_package_enabled("fixture".into(), false, &skills)
+            .unwrap();
+        settings
+            .set_skill_enabled(key.clone(), false, &skills)
+            .unwrap();
+        settings
+            .set_package_enabled("fixture".into(), true, &skills)
+            .unwrap();
+        assert!(!settings.skill_enabled("fixture", "demo"));
+        settings.set_skill_enabled(key, true, &skills).unwrap();
+        assert!(settings.skill_enabled("fixture", "demo"));
+    }
+
+    #[test]
+    fn unknown_visibility_targets_are_rejected_without_mutation() {
+        let skills = available_skills();
+        let mut settings = Settings::default();
+        let original = settings.clone();
+        let missing = SkillKey {
+            package: "fixture".into(),
+            name: "missing".into(),
+        };
+        assert_eq!(
+            settings.set_package_enabled("missing".into(), false, &skills),
+            Err(SkillError::NotFound)
+        );
+        assert_eq!(
+            settings.set_skill_enabled(missing, false, &skills),
+            Err(SkillError::NotFound)
+        );
+        assert_eq!(settings, original);
     }
 }

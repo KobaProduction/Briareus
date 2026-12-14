@@ -5,17 +5,16 @@ use opentelemetry::{
     metrics::{Meter, MeterProvider as _},
     trace::TracerProvider as _,
 };
-use opentelemetry_otlp::{Protocol, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::{
-    Resource,
-    logs::{BatchConfigBuilder as LogBatchConfig, BatchLogProcessor, SdkLogger, SdkLoggerProvider},
-    metrics::{PeriodicReader, SdkMeterProvider},
-    trace::{
-        BatchConfigBuilder as SpanBatchConfig, BatchSpanProcessor, SdkTracer, SdkTracerProvider,
-    },
+    logs::{SdkLogger, SdkLoggerProvider},
+    metrics::SdkMeterProvider,
+    trace::{SdkTracer, SdkTracerProvider},
 };
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 use url::Url;
+
+mod exporters;
+use exporters::{OtlpConnection, service_resource};
 
 #[derive(Debug, thiserror::Error)]
 #[error("Invalid telemetry configuration or exporter initialization")]
@@ -37,39 +36,45 @@ pub struct TelemetryConfig {
     pub metric_interval: Duration,
 }
 
+fn valid_collector_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 impl TelemetryConfig {
+    fn valid_labels(&self) -> bool {
+        (1..=128).contains(&self.service_name.len())
+            && (1..=64).contains(&self.scope.len())
+            && (1..=63).contains(&self.environment.len())
+            && self
+                .scope
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            && self.environment.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+    }
+
     pub fn validate(&self) -> Result<(), TelemetryError> {
         if self.endpoint.is_empty() {
             return Ok(());
         }
         let url = Url::parse(&self.endpoint).map_err(|_| TelemetryError)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || self.environment.is_empty()
-            || self.environment.len() > 63
-            || self.service_name.is_empty()
-            || self.service_name.len() > 128
-            || self.scope.is_empty()
-            || self.scope.len() > 64
-            || self.metric_interval < Duration::from_secs(1)
-            || self.metric_interval > Duration::from_secs(300)
-            || !self
-                .scope
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || !self.environment.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'.' | b'_' | b'-')
-            })
+        let interval = Duration::from_secs(1)..=Duration::from_secs(300);
+        if valid_collector_url(&url)
+            && self.valid_labels()
+            && interval.contains(&self.metric_interval)
         {
-            return Err(TelemetryError);
+            Ok(())
+        } else {
+            Err(TelemetryError)
         }
-        Ok(())
     }
 
     pub fn signal_url(&self, signal: &str) -> Result<String, TelemetryError> {
@@ -97,6 +102,16 @@ pub enum DiagnosticSeverity {
     Error,
 }
 
+impl DiagnosticSeverity {
+    fn wire(self) -> (Severity, &'static str) {
+        match self {
+            Self::Info => (Severity::Info, "INFO"),
+            Self::Warning => (Severity::Warn, "WARNING"),
+            Self::Error => (Severity::Error, "ERROR"),
+        }
+    }
+}
+
 /// Emit a bounded, static diagnostic. Consumers own outcome classification;
 /// the common exporter owns the wire-level severity representation.
 pub fn emit_diagnostic<const N: usize>(
@@ -105,16 +120,27 @@ pub fn emit_diagnostic<const N: usize>(
     message: &'static str,
     attributes: [(&'static str, impl Into<opentelemetry::logs::AnyValue>); N],
 ) {
-    let (number, text) = match severity {
-        DiagnosticSeverity::Info => (Severity::Info, "INFO"),
-        DiagnosticSeverity::Warning => (Severity::Warn, "WARNING"),
-        DiagnosticSeverity::Error => (Severity::Error, "ERROR"),
-    };
+    emit_diagnostic_iter(logger, severity, message, attributes);
+}
+
+/// Emit the same bounded diagnostic with a variable number of safe owner fields.
+/// Dynamic data must still be validated by the caller before it reaches OTLP.
+pub fn emit_diagnostic_iter<V: Into<opentelemetry::logs::AnyValue>>(
+    logger: &SdkLogger,
+    severity: DiagnosticSeverity,
+    message: &'static str,
+    attributes: impl IntoIterator<Item = (&'static str, V)>,
+) {
+    let (number, text) = severity.wire();
     let mut record = logger.create_log_record();
     record.set_body(message.into());
     record.set_severity_number(number);
     record.set_severity_text(text);
-    record.add_attributes(attributes.map(|(key, value)| (key, value.into())));
+    record.add_attributes(
+        attributes
+            .into_iter()
+            .map(|(key, value)| (key, value.into())),
+    );
     logger.emit(record);
 }
 
@@ -135,108 +161,12 @@ impl TelemetryProviders {
         if config.endpoint.is_empty() {
             return Ok(None);
         }
-        let headers = if config.bearer_token.is_empty() {
-            HashMap::new()
-        } else {
-            HashMap::from([(
-                "Authorization".to_owned(),
-                format!("Bearer {}", config.bearer_token),
-            )])
-        };
-        // The OTLP bearer token must never follow a collector 3xx redirect.
-        // Reuse one very small connection pool across all three exporters.
-        let collector = reqwest_otlp::blocking::Client::builder()
-            .timeout(EXPORT_TIMEOUT)
-            .pool_max_idle_per_host(2)
-            .no_proxy()
-            .redirect(reqwest_otlp::redirect::Policy::none())
-            .build()
-            .map_err(|_| TelemetryError)?;
-        let traces_url = config.signal_url("traces")?;
-        let metrics_url = config.signal_url("metrics")?;
-        let logs_url = config.signal_url("logs")?;
-
-        let resource = Resource::builder_empty()
-            .with_attributes(
-                vec![
-                    KeyValue::new("service.name", config.service_name),
-                    KeyValue::new("deployment.environment.name", config.environment),
-                    KeyValue::new("service.namespace", config.namespace),
-                    KeyValue::new("service.version", version),
-                ]
-                .into_iter()
-                .chain(attributes),
-            )
-            .build();
-
-        let spans = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .with_http_client(collector.clone())
-            .with_endpoint(traces_url)
-            .with_protocol(Protocol::HttpBinary)
-            .with_headers(headers.clone())
-            .with_timeout(EXPORT_TIMEOUT)
-            .with_max_request_body_size(1024 * 1024)
-            .build()
-            .map_err(|_| TelemetryError)?;
-        let span_batch = SpanBatchConfig::default()
-            .with_max_queue_size(TRACE_QUEUE_MAX)
-            .with_max_export_batch_size(EXPORT_BATCH_MAX)
-            .with_scheduled_delay(Duration::from_millis(500))
-            .build();
-        let tracer_provider = SdkTracerProvider::builder()
-            .with_resource(resource.clone())
-            .with_span_processor(
-                BatchSpanProcessor::builder(spans)
-                    .with_batch_config(span_batch)
-                    .build(),
-            )
-            .build();
-        let metrics = opentelemetry_otlp::MetricExporter::builder()
-            .with_http()
-            .with_http_client(collector.clone())
-            .with_endpoint(metrics_url)
-            .with_protocol(Protocol::HttpBinary)
-            .with_headers(headers.clone())
-            .with_timeout(EXPORT_TIMEOUT)
-            .with_max_request_body_size(1024 * 1024)
-            .build()
-            .map_err(|_| TelemetryError)?;
-        let meter_provider = SdkMeterProvider::builder()
-            .with_resource(resource.clone())
-            .with_reader(
-                PeriodicReader::builder(metrics)
-                    .with_interval(config.metric_interval)
-                    .build(),
-            )
-            .build();
-        let logs = opentelemetry_otlp::LogExporter::builder()
-            .with_http()
-            .with_http_client(collector)
-            .with_endpoint(logs_url)
-            .with_protocol(Protocol::HttpBinary)
-            .with_headers(headers)
-            .with_timeout(EXPORT_TIMEOUT)
-            .with_max_request_body_size(1024 * 1024)
-            .build()
-            .map_err(|_| TelemetryError)?;
-        let log_batch = LogBatchConfig::default()
-            .with_max_queue_size(LOG_QUEUE_MAX)
-            .with_max_export_batch_size(EXPORT_BATCH_MAX)
-            .with_scheduled_delay(Duration::from_millis(500))
-            .build();
-        let logger_provider = SdkLoggerProvider::builder()
-            .with_resource(resource)
-            .with_log_processor(
-                BatchLogProcessor::builder(logs)
-                    .with_batch_config(log_batch)
-                    .build(),
-            )
-            .build();
+        let transport = OtlpConnection::new(&config)?;
+        let resource = service_resource(&config, version, attributes);
         Ok(Some(Self {
-            tracer_provider,
-            meter_provider,
-            logger_provider,
+            tracer_provider: transport.trace_provider(resource.clone())?,
+            meter_provider: transport.metric_provider(resource.clone(), config.metric_interval)?,
+            logger_provider: transport.log_provider(resource)?,
         }))
     }
 
@@ -298,6 +228,33 @@ mod tests {
             "file:///tmp/file",
         ] {
             assert!(config(bad).validate().is_err());
+        }
+    }
+
+    #[test]
+    fn interval_boundaries_and_scope_labels_remain_checked() {
+        let mut settings = config("http://127.0.0.1:4318");
+        settings.metric_interval = Duration::from_secs(300);
+        assert!(settings.validate().is_ok());
+        settings.metric_interval = Duration::from_secs(301);
+        assert!(settings.validate().is_err());
+        settings.metric_interval = Duration::from_secs(1);
+        settings.scope = "invalid/scope".into();
+        assert!(settings.validate().is_err());
+        settings.scope = "valid_scope".into();
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_environment_and_embedded_collector_secrets_fail_closed() {
+        let mut settings = config("http://localhost:4318");
+        settings.environment = "INVALID".into();
+        assert!(settings.validate().is_err());
+        settings.environment = "prod.eu_2".into();
+        assert!(settings.validate().is_ok());
+        for endpoint in ["https://example.test/#secret", "http://user@localhost"] {
+            settings.endpoint = endpoint.into();
+            assert!(settings.validate().is_err());
         }
     }
 }

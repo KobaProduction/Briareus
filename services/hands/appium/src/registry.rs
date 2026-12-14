@@ -61,28 +61,31 @@ pub enum Failure {
     Storage,
     NotVerified,
 }
+impl Failure {
+    fn response_status(&self) -> StatusCode {
+        match self {
+            Self::Invalid | Self::NotVerified => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Conflict | Self::Busy => StatusCode::CONFLICT,
+            Self::Storage => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    fn response_message(&self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid Appium profiles",
+            Self::Conflict => "Appium registry revision changed; reload",
+            Self::Busy => "device has an active or uncertain reservation",
+            Self::NotVerified => "verify each changed Appium device before saving",
+            Self::Storage => "Appium registry unavailable",
+        }
+    }
+}
+
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let (code, message) = match self {
-            Self::Invalid => (StatusCode::UNPROCESSABLE_ENTITY, "invalid Appium profiles"),
-            Self::Conflict => (
-                StatusCode::CONFLICT,
-                "Appium registry revision changed; reload",
-            ),
-            Self::Busy => (
-                StatusCode::CONFLICT,
-                "device has an active or uncertain reservation",
-            ),
-            Self::NotVerified => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "verify each changed Appium device before saving",
-            ),
-            Self::Storage => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Appium registry unavailable",
-            ),
-        };
-        (code, Json(serde_json::json!({"error": message}))).into_response()
+        let status = self.response_status();
+        let message = self.response_message();
+        (status, Json(serde_json::json!({"error": message}))).into_response()
     }
 }
 
@@ -99,6 +102,15 @@ fn read_setting(key: &str, fallback: &str) -> String {
     env::var(key).unwrap_or_else(|_| fallback.into())
 }
 
+fn postgres_options(secret: &str, port: u16) -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .host(&read_setting("POSTGRES_HOST", "postgres"))
+        .port(port)
+        .username(&read_setting("POSTGRES_USERNAME", "postgres"))
+        .password(secret)
+        .database(&read_setting("POSTGRES_DATABASE", "briareus"))
+}
+
 async fn postgres_pool() -> Result<PgPool, Failure> {
     let secret = Zeroizing::new(read_setting("POSTGRES_PASSWORD", ""));
     if secret.is_empty() {
@@ -107,12 +119,7 @@ async fn postgres_pool() -> Result<PgPool, Failure> {
     let port = read_setting("POSTGRES_PORT", "5432")
         .parse::<u16>()
         .map_err(|_| Failure::Storage)?;
-    let options = PgConnectOptions::new_without_pgpass()
-        .host(&read_setting("POSTGRES_HOST", "postgres"))
-        .port(port)
-        .username(&read_setting("POSTGRES_USERNAME", "postgres"))
-        .password(&secret)
-        .database(&read_setting("POSTGRES_DATABASE", "briareus"));
+    let options = postgres_options(&secret, port);
     PgPoolOptions::new()
         .max_connections(3)
         .acquire_timeout(Duration::from_secs(5))
@@ -591,29 +598,33 @@ fn insert_candidate_proof(
     Ok(proof)
 }
 
+async fn verify_candidate_and_issue_proof(
+    manager: &Management,
+    revision: i64,
+    candidate: Profile,
+) -> Result<Option<String>, Failure> {
+    if !manager
+        .sessions
+        .verify_candidate(revision, &candidate, &manager.store)
+        .await?
+    {
+        return Ok(None);
+    }
+    if manager.store.current().await?.revision != revision {
+        return Err(Failure::Conflict);
+    }
+    Ok(Some(insert_candidate_proof(manager, revision, candidate)?))
+}
+
 async fn verify(
     State(manager): State<Management>,
     Json(input): Json<VerifyCandidate>,
 ) -> Result<Json<VerifyResult>, Failure> {
     let candidate = parse_candidate(input.profile)?;
-    let ready = manager
-        .sessions
-        .verify_candidate(input.revision, &candidate, &manager.store)
-        .await?;
-    if !ready {
-        return Ok(Json(VerifyResult {
-            ready: false,
-            proof: None,
-        }));
-    }
-    // Concurrent registry edits invalidate the original W3C verification.
-    if manager.store.current().await?.revision != input.revision {
-        return Err(Failure::Conflict);
-    }
-    let proof = insert_candidate_proof(&manager, input.revision, candidate)?;
+    let proof = verify_candidate_and_issue_proof(&manager, input.revision, candidate).await?;
     Ok(Json(VerifyResult {
-        ready: true,
-        proof: Some(proof),
+        ready: proof.is_some(),
+        proof,
     }))
 }
 

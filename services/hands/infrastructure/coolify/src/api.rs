@@ -1,7 +1,8 @@
 //! Coolify's domain API. All routes, permissions and projections are owned here;
 //! the private MCP layer never forwards arbitrary paths or provider payloads.
 use briareus_hand_core::{
-    AccountDirectory, HandError, JsonHttp, ProviderHttpCache, ResolvedAccount, http::ApiSegment,
+    AccountDirectory, HandError, JsonHttp, ProviderHttpCache, ResolvedAccount,
+    http::{ApiSegment, ProviderRequestHeaders},
     note_response_shape_mismatch,
 };
 use reqwest::{
@@ -145,11 +146,10 @@ fn coolify_http(account: &ResolvedAccount) -> Result<JsonHttp, HandError> {
     headers.insert(USER_AGENT, HeaderValue::from_static("briareus-coolify"));
     JsonHttp::with_headers(
         &account.base_url,
-        "Authorization",
-        &format!("Bearer {}", account.credential),
+        ProviderRequestHeaders::new("Authorization", &format!("Bearer {}", account.credential))
+            .with_defaults(headers),
         account.verify_tls,
         account.ca_cert_pem.as_deref(),
-        headers,
     )
     .map(|client| client.with_provider_scope("coolify"))
 }

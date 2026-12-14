@@ -16,7 +16,8 @@ pub use http::JsonHttp;
 pub use provider_http_cache::ProviderHttpCache;
 
 pub use telemetry::{
-    PlaywrightFlowRecord, Telemetry, TelemetryConfig, note_response_shape_mismatch,
+    DiagnosticPolicy, PlaywrightFlowRecord, Telemetry, TelemetryConfig, ToolOutcome,
+    note_response_shape_mismatch,
 };
 
 pub use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryRegistry, ServiceIdentity};

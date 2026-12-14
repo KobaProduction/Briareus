@@ -27,7 +27,8 @@ use briareus_git::{
     review::ReviewOperation,
 };
 use briareus_hand_core::{
-    AccountDirectory, HandError, JsonHttp, ResolvedAccount, http::ApiSegment::Literal,
+    AccountDirectory, HandError, JsonHttp, ResolvedAccount,
+    http::{ApiSegment::Literal, ProviderRequestHeaders},
 };
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use reqwest::{
@@ -521,11 +522,10 @@ impl GitHub {
     fn client(&self, token: &str) -> Result<JsonHttp, HandError> {
         JsonHttp::with_headers(
             &self.origin,
-            "Authorization",
-            &format!("Bearer {token}"),
+            ProviderRequestHeaders::new("Authorization", &format!("Bearer {token}"))
+                .with_defaults(Self::headers()),
             true,
             None,
-            Self::headers(),
         )
         .map(|http| http.with_provider_scope("github"))
     }

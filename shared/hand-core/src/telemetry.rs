@@ -4,14 +4,17 @@ pub use briareus_telemetry::TelemetryConfig;
 use briareus_telemetry::{DiagnosticSeverity, TelemetryProviders, emit_diagnostic};
 use opentelemetry::{
     Context, KeyValue,
-    metrics::{Counter, Gauge, Histogram},
-    trace::{Span, SpanKind, Status, TraceContextExt, Tracer as _},
+    metrics::{Counter, Gauge, Histogram, Meter},
+    trace::{Span, SpanKind, TraceContextExt, Tracer as _},
 };
 use opentelemetry_sdk::{logs::SdkLogger, trace::SdkTracer};
 use std::{
     sync::{Arc, Mutex},
     time::{Instant, SystemTime},
 };
+
+mod outcome;
+pub use outcome::{DiagnosticPolicy, ToolOutcome};
 
 // A task-local parent is retained across async awaits without attaching an
 // OpenTelemetry thread-local guard to a movable Tokio task.
@@ -56,22 +59,7 @@ pub(crate) fn provider_span(
     method: &str,
 ) -> Option<opentelemetry_sdk::trace::Span> {
     ACTIVE_TOOL
-        .try_with(|active| {
-            if active.scope != scope {
-                return None;
-            }
-            Some(
-                active
-                    .tracer
-                    .span_builder(format!("provider.{scope}.http"))
-                    .with_kind(SpanKind::Client)
-                    .with_attributes(vec![
-                        KeyValue::new("provider", scope),
-                        KeyValue::new("http.request.method", method.to_owned()),
-                    ])
-                    .start_with_context(&active.tracer, &active.context),
-            )
-        })
+        .try_with(|active| (active.scope == scope).then(|| active.provider_span(method)))
         .ok()
         .flatten()
 }
@@ -99,6 +87,10 @@ struct TelemetryInner {
     providers: TelemetryProviders,
     tracer: SdkTracer,
     logger: SdkLogger,
+    meters: ToolMeters,
+}
+
+struct ToolMeters {
     calls: Counter<u64>,
     failures: Counter<u64>,
     rejections: Counter<u64>,
@@ -106,47 +98,156 @@ struct TelemetryInner {
     runtime_up: Gauge<u64>,
 }
 
+impl ToolMeters {
+    fn start(meter: &Meter, scope: &str) -> Self {
+        let instruments = Self::instruments(meter);
+        meter
+            .u64_counter("mcp.runtime.started")
+            .build()
+            .add(1, &[KeyValue::new("mcp.scope", scope.to_owned())]);
+        instruments
+            .runtime_up
+            .record(1, &[KeyValue::new("mcp.scope", scope.to_owned())]);
+        instruments
+    }
+
+    fn instruments(meter: &Meter) -> Self {
+        Self {
+            calls: meter.u64_counter("mcp.tool.calls").build(),
+            failures: meter.u64_counter("mcp.tool.errors").build(),
+            rejections: meter.u64_counter("mcp.tool.rejections").build(),
+            duration: meter
+                .f64_histogram("mcp.tool.duration")
+                .with_unit("ms")
+                .build(),
+            runtime_up: meter.u64_gauge("mcp.runtime.up").build(),
+        }
+    }
+}
+
+impl TelemetryInner {
+    fn start(providers: TelemetryProviders, scope: &str) -> Self {
+        let tracer = providers.tracer("briareus.hand");
+        let meters = ToolMeters::start(&providers.meter("briareus.hand"), scope);
+        let logger = providers.logger("briareus.hand");
+        Self {
+            providers,
+            tracer,
+            logger,
+            meters,
+        }
+    }
+
+    fn record_playwright_flow_span(&self, attrs: &[(&'static str, String); 9]) {
+        let mut span = self
+            .tracer
+            .span_builder("mcp.playwright.flow")
+            .with_kind(SpanKind::Internal)
+            .with_attributes(
+                attrs
+                    .iter()
+                    .map(|(key, value)| KeyValue::new(*key, value.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .start(&self.tracer);
+        span.end();
+    }
+
+    fn observe_playwright_flow(&self, flow: &PlaywrightFlowRecord<'_>) {
+        let attrs = flow.attributes();
+        self.record_playwright_flow_span(&attrs);
+        emit_diagnostic(
+            &self.logger,
+            DiagnosticSeverity::Info,
+            "Playwright MCP flow",
+            attrs,
+        );
+    }
+}
+
+impl ActiveToolTrace {
+    fn start(inner: &TelemetryInner, scope: &'static str, tool: &str, started: Instant) -> Self {
+        let now = SystemTime::now();
+        let start = now.checked_sub(started.elapsed()).unwrap_or(now);
+        let span = inner
+            .tracer
+            .span_builder(format!("mcp.tool.{tool}"))
+            .with_start_time(start)
+            .start(&inner.tracer);
+        Self {
+            scope,
+            context: Context::current_with_span(span),
+            tracer: inner.tracer.clone(),
+            response_shape: Mutex::new(None),
+        }
+    }
+
+    fn provider_span(&self, method: &str) -> opentelemetry_sdk::trace::Span {
+        self.tracer
+            .span_builder(format!("provider.{}.http", self.scope))
+            .with_kind(SpanKind::Client)
+            .with_attributes(vec![
+                KeyValue::new("provider", self.scope),
+                KeyValue::new("http.request.method", method.to_owned()),
+            ])
+            .start_with_context(&self.tracer, &self.context)
+    }
+}
+
+fn safe_flow_text(text: &str, max: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+impl PlaywrightFlowRecord<'_> {
+    fn valid_identity(&self) -> bool {
+        self.call_id.len() == 32
+            && self.call_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(
+                self.route,
+                "internal" | "legacy_external" | "managed" | "managed_catalog" | "catalog"
+            )
+            && (self.session_id.is_empty()
+                || (self.session_id.starts_with("bs_") && safe_flow_text(self.session_id, 64)))
+    }
+
+    fn valid(&self) -> bool {
+        self.valid_identity()
+            && (self.tool == "tools/list" || safe_flow_text(self.tool, 100))
+            && safe_flow_text(self.stage, 64)
+            && safe_flow_text(self.outcome, 40)
+            && safe_flow_text(self.detail, 100)
+    }
+
+    fn attributes(&self) -> [(&'static str, String); 9] {
+        [
+            ("mcp.flow.id", self.call_id.to_owned()),
+            ("mcp.flow.route", self.route.to_owned()),
+            ("mcp.flow.session_id", self.session_id.to_owned()),
+            ("mcp.flow.page_target", self.page_target.to_owned()),
+            ("mcp.flow.new_tab", self.new_tab.to_owned()),
+            ("mcp.tool", self.tool.to_owned()),
+            ("mcp.flow.stage", self.stage.to_owned()),
+            ("mcp.flow.outcome", self.outcome.to_owned()),
+            ("mcp.flow.detail", self.detail.to_owned()),
+        ]
+    }
+}
+
 impl Telemetry {
     pub fn start(config: TelemetryConfig) -> Result<Self, HandError> {
         let scope = config.scope.clone();
-        let Some(providers) = TelemetryProviders::start(
+        let providers = TelemetryProviders::start(
             config,
             env!("CARGO_PKG_VERSION"),
             vec![KeyValue::new("mcp.scope", scope.clone())],
         )
-        .map_err(|_| HandError::Configuration)?
-        else {
-            return Ok(Self { inner: None });
-        };
-        let tracer = providers.tracer("briareus.hand");
-        let meter = providers.meter("briareus.hand");
-        let calls = meter.u64_counter("mcp.tool.calls").build();
-        let failures = meter.u64_counter("mcp.tool.errors").build();
-        let rejections = meter.u64_counter("mcp.tool.rejections").build();
-        let duration = meter
-            .f64_histogram("mcp.tool.duration")
-            .with_unit("ms")
-            .build();
-        meter
-            .u64_counter("mcp.runtime.started")
-            .build()
-            .add(1, &[KeyValue::new("mcp.scope", scope.clone())]);
-        let runtime_up = meter.u64_gauge("mcp.runtime.up").build();
-        runtime_up.record(1, &[KeyValue::new("mcp.scope", scope)]);
-
-        let logger = providers.logger("briareus.hand");
-
+        .map_err(|_| HandError::Configuration)?;
         Ok(Self {
-            inner: Some(Arc::new(TelemetryInner {
-                providers,
-                tracer,
-                logger,
-                calls,
-                failures,
-                rejections,
-                duration,
-                runtime_up,
-            })),
+            inner: providers.map(|provider| Arc::new(TelemetryInner::start(provider, &scope))),
         })
     }
 
@@ -182,19 +283,7 @@ impl Telemetry {
         let Some(inner) = &self.inner else {
             return future.await;
         };
-        let now = SystemTime::now();
-        let start = now.checked_sub(started.elapsed()).unwrap_or(now);
-        let span = inner
-            .tracer
-            .span_builder(format!("mcp.tool.{tool}"))
-            .with_start_time(start)
-            .start(&inner.tracer);
-        let active = ActiveToolTrace {
-            scope,
-            context: Context::current_with_span(span),
-            tracer: inner.tracer.clone(),
-            response_shape: Mutex::new(None),
-        };
+        let active = ActiveToolTrace::start(inner, scope, tool, started);
         ACTIVE_TOOL
             .scope(active, async {
                 let result = future.await;
@@ -209,71 +298,13 @@ impl Telemetry {
     /// an upstream approval continues in a spawned task. The values contain
     /// no URL, page content, selector, request body, provider token or secret.
     pub fn record_playwright_flow(&self, flow: PlaywrightFlowRecord<'_>) {
-        let PlaywrightFlowRecord {
-            call_id,
-            route,
-            session_id,
-            page_target,
-            new_tab,
-            tool,
-            stage,
-            outcome,
-            detail,
-        } = flow;
-        let safe_text = |text: &str, max: usize| {
-            !text.is_empty()
-                && text.len() <= max
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        };
-        // Apply the boundary at the exporter too, not only at the Playwright
-        // caller. No future dynamic URL, selector or provider payload can
-        // accidentally become a high-cardinality or sensitive OTLP attribute.
-        if call_id.len() != 32
-            || !call_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || !matches!(
-                route,
-                "internal" | "legacy_external" | "managed" | "managed_catalog" | "catalog"
-            )
-            || (!session_id.is_empty()
-                && (!session_id.starts_with("bs_") || !safe_text(session_id, 64)))
-            || (tool != "tools/list" && !safe_text(tool, 100))
-            || !safe_text(stage, 64)
-            || !safe_text(outcome, 40)
-            || !safe_text(detail, 100)
-        {
+        // Defense in depth: no future dynamic selector or payload may enter OTLP.
+        if !flow.valid() {
             return;
         }
-        let Some(inner) = &self.inner else { return };
-        let attrs = [
-            ("mcp.flow.id", call_id.to_owned()),
-            ("mcp.flow.route", route.to_owned()),
-            ("mcp.flow.session_id", session_id.to_owned()),
-            ("mcp.flow.page_target", page_target.to_owned()),
-            ("mcp.flow.new_tab", new_tab.to_owned()),
-            ("mcp.tool", tool.to_owned()),
-            ("mcp.flow.stage", stage.to_owned()),
-            ("mcp.flow.outcome", outcome.to_owned()),
-            ("mcp.flow.detail", detail.to_owned()),
-        ];
-        let span_attrs = attrs
-            .iter()
-            .map(|(key, value)| KeyValue::new(*key, value.clone()))
-            .collect::<Vec<_>>();
-        let mut span = inner
-            .tracer
-            .span_builder("mcp.playwright.flow")
-            .with_kind(SpanKind::Internal)
-            .with_attributes(span_attrs)
-            .start(&inner.tracer);
-        span.end();
-        emit_diagnostic(
-            &inner.logger,
-            DiagnosticSeverity::Info,
-            "Playwright MCP flow",
-            attrs,
-        );
+        if let Some(inner) = &self.inner {
+            inner.observe_playwright_flow(&flow);
+        }
     }
 
     pub fn record_outcome(
@@ -283,11 +314,29 @@ impl Telemetry {
         started: Instant,
         outcome: Result<(), &HandError>,
     ) {
-        self.record_outcome_with_rejection_warning(scope, tool, started, outcome, true);
+        self.record_outcome_core(
+            ToolOutcome::new(scope, tool, started, outcome),
+            DiagnosticPolicy::All,
+            None,
+        );
     }
 
-    /// The caller must pass a bounded, validated catalog tool name.
-    /// A native backend may already have reported an expected caller rejection.
+    /// Retains the V1 Hand telemetry contract while native callers upgrade.
+    /// The two flags independently control expected denials and other failures.
+    pub fn record_outcome_with_diagnostics(
+        &self,
+        scope: &'static str,
+        tool: &str,
+        started: Instant,
+        outcome: Result<(), &HandError>,
+        report_rejection: bool,
+        report_failure: bool,
+    ) {
+        let policy = DiagnosticPolicy::from_legacy_flags((report_rejection, report_failure));
+        self.record_outcome_with_policy(ToolOutcome::new(scope, tool, started, outcome), policy);
+    }
+
+    /// Retained for older native callers that override rejection diagnostics.
     pub fn record_outcome_with_rejection_warning(
         &self,
         scope: &'static str,
@@ -299,31 +348,16 @@ impl Telemetry {
         self.record_outcome_with_diagnostics(scope, tool, started, outcome, report_rejection, true);
     }
 
-    /// A private backend with an explicit classified result owns its diagnostic.
-    /// The public proxy still owns its metrics, spans and invocation audit.
-    /// Unclassified or local failures must not suppress their own diagnostic.
-    pub fn record_outcome_with_diagnostics(
+    /// Typed replacement for the positional diagnostic flags.
+    pub fn record_outcome_with_policy(
         &self,
-        scope: &'static str,
-        tool: &str,
-        started: Instant,
-        outcome: Result<(), &HandError>,
-        report_rejection: bool,
-        report_failure: bool,
+        call: ToolOutcome<'_>,
+        diagnostic_policy: DiagnosticPolicy,
     ) {
-        self.record_outcome_core(
-            scope,
-            tool,
-            started,
-            outcome,
-            (report_rejection, report_failure),
-            None,
-        );
+        self.record_outcome_core(call, diagnostic_policy, None);
     }
 
-    /// Enrich the existing OTLP span and single ERROR with fixed source-defined
-    /// failure stage/category labels, without a second event or untrusted data.
-    /// Expected caller rejections are not emitted as warnings by this API.
+    /// Retains the V1 safe diagnostic detail interface.
     pub fn record_outcome_with_safe_details(
         &self,
         scope: &'static str,
@@ -332,220 +366,29 @@ impl Telemetry {
         outcome: Result<(), &HandError>,
         failure_detail: Option<(&'static str, &'static str)>,
     ) {
-        self.record_outcome_core(scope, tool, started, outcome, (false, true), failure_detail);
+        self.record_outcome_with_safe_details_typed(
+            ToolOutcome::new(scope, tool, started, outcome),
+            failure_detail,
+        );
+    }
+
+    /// Typed replacement for source-defined diagnostic details.
+    pub fn record_outcome_with_safe_details_typed(
+        &self,
+        call: ToolOutcome<'_>,
+        failure_detail: Option<(&'static str, &'static str)>,
+    ) {
+        self.record_outcome_core(call, DiagnosticPolicy::FailuresOnly, failure_detail);
     }
 
     fn record_outcome_core(
         &self,
-        scope: &'static str,
-        tool: &str,
-        started: Instant,
-        outcome: Result<(), &HandError>,
-        diagnostic_policy: (bool, bool),
+        call: ToolOutcome<'_>,
+        policy: DiagnosticPolicy,
         failure_detail: Option<(&'static str, &'static str)>,
     ) {
-        let (report_rejection, report_failure) = diagnostic_policy;
-        let Some(inner) = &self.inner else { return };
-        let elapsed = started.elapsed();
-        let rejected = matches!(outcome, Err(error) if error.is_caller_rejection());
-        let status = if outcome.is_ok() { "success" } else { "error" };
-        let outcome_name = if rejected { "caller_rejected" } else { status };
-        let attrs = [
-            KeyValue::new("mcp.scope", scope),
-            KeyValue::new("mcp.tool", tool.to_owned()),
-            KeyValue::new("mcp.status", status),
-            KeyValue::new("mcp.outcome", outcome_name),
-        ];
-        inner.calls.add(1, &attrs);
-        inner.runtime_up.record(1, &attrs[..1]);
-        inner.duration.record(elapsed.as_secs_f64() * 1000., &attrs);
-        if outcome.is_err() {
-            if rejected {
-                inner.rejections.add(1, &attrs);
-            } else {
-                inner.failures.add(1, &attrs);
-            }
-        }
-
-        // Only fixed classifications and a bounded numeric HTTP status are
-        // exported, never the provider response or caller-controlled text.
-        let error_type = outcome.err().map(|error| match error.root_cause() {
-            HandError::Invalid(_) => "caller_rejected".to_owned(),
-            HandError::AccountUnavailable => "AccountUnavailable".to_owned(),
-            HandError::Unauthorized => "Unauthorized".to_owned(),
-            HandError::Forbidden => "Forbidden".to_owned(),
-            HandError::UpstreamStatus(code) => code.to_string(),
-            HandError::Transport => "Transport".to_owned(),
-            HandError::InvalidResponse => "InvalidResponse".to_owned(),
-            HandError::Configuration => "Configuration".to_owned(),
-            HandError::MissingToken => "MissingToken".to_owned(),
-            HandError::Runtime(_) | HandError::GitRuntime { .. } => "Runtime".to_owned(),
-            HandError::Provisioning { .. } | HandError::ProviderRejected { .. } => {
-                unreachable!("root cause is unwrapped")
-            }
-        });
-        // A provider's HTTP 200 can still violate its JSON contract. Preserve
-        // the existing single tool-error event, enriched with safe shape labels.
-        let response_shape = if matches!(
-            outcome,
-            Err(error) if matches!(error.root_cause(), HandError::InvalidResponse)
-        ) {
-            ACTIVE_TOOL
-                .try_with(|active| {
-                    (active.scope == scope)
-                        .then(|| active.response_shape.lock().ok().and_then(|entry| *entry))
-                        .flatten()
-                })
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let mut span_attrs = attrs.to_vec();
-        if let Some(detail) = response_shape {
-            span_attrs.extend([
-                KeyValue::new("provider.response.stage", detail.stage),
-                KeyValue::new("provider.response.expected_shape", detail.expected),
-                KeyValue::new("provider.response.observed_shape", detail.observed),
-            ]);
-        }
-        if let Some(kind) = &error_type {
-            span_attrs.push(KeyValue::new("error.type", kind.clone()));
-        }
-        let failure_detail = failure_detail.filter(|_| outcome.is_err());
-        if let Some((stage, category)) = failure_detail {
-            span_attrs.extend([
-                KeyValue::new("mcp.failure.stage", stage),
-                KeyValue::new("mcp.failure.category", category),
-            ]);
-        }
-        let now = SystemTime::now();
-        let started_at = now.checked_sub(elapsed).unwrap_or(now);
-        let trace_context = ACTIVE_TOOL
-            .try_with(|active| {
-                if active.scope != scope {
-                    return None;
-                }
-                let span = active.context.span();
-                for attr in &span_attrs {
-                    span.set_attribute(attr.clone());
-                }
-                if outcome.is_err() && !rejected {
-                    span.set_status(Status::error("Hand tool failed"));
-                }
-                let context = span.span_context().clone();
-                span.end_with_timestamp(now);
-                Some(context)
-            })
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| {
-                let mut span = inner
-                    .tracer
-                    .span_builder(format!("mcp.tool.{tool}"))
-                    .with_start_time(started_at)
-                    .start(&inner.tracer);
-                span.set_attributes(span_attrs);
-                if outcome.is_err() && !rejected {
-                    span.set_status(Status::error("Hand tool failed"));
-                }
-                let context = span.span_context().clone();
-                span.end_with_timestamp(now);
-                context
-            });
-
-        if let Some(error_type) = error_type.filter(|_| {
-            if rejected {
-                report_rejection
-            } else {
-                report_failure
-            }
-        }) {
-            let (severity, message) = if rejected {
-                (DiagnosticSeverity::Warning, "Rust Hand tool call rejected")
-            } else {
-                (DiagnosticSeverity::Error, "Rust Hand tool call failed")
-            };
-            // The SDK copies the active span context into its log record.
-            // Attach only during synchronous emission; never across an await.
-            let _guard = Context::new()
-                .with_remote_span_context(trace_context)
-                .attach();
-            let diagnostic_attrs = [
-                ("mcp.scope", scope.to_owned()),
-                ("mcp.tool", tool.to_owned()),
-                ("mcp.outcome", outcome_name.to_owned()),
-                ("error.type", error_type),
-            ];
-            match (response_shape, failure_detail) {
-                (Some(detail), Some((stage, category))) => {
-                    let [scope, tool, outcome, error] = diagnostic_attrs;
-                    emit_diagnostic(
-                        &inner.logger,
-                        severity,
-                        message,
-                        [
-                            scope,
-                            tool,
-                            outcome,
-                            error,
-                            ("provider.response.stage", detail.stage.to_owned()),
-                            (
-                                "provider.response.expected_shape",
-                                detail.expected.to_owned(),
-                            ),
-                            (
-                                "provider.response.observed_shape",
-                                detail.observed.to_owned(),
-                            ),
-                            ("mcp.failure.stage", stage.to_owned()),
-                            ("mcp.failure.category", category.to_owned()),
-                        ],
-                    );
-                }
-                (Some(detail), None) => {
-                    let [scope, tool, outcome, error] = diagnostic_attrs;
-                    emit_diagnostic(
-                        &inner.logger,
-                        severity,
-                        message,
-                        [
-                            scope,
-                            tool,
-                            outcome,
-                            error,
-                            ("provider.response.stage", detail.stage.to_owned()),
-                            (
-                                "provider.response.expected_shape",
-                                detail.expected.to_owned(),
-                            ),
-                            (
-                                "provider.response.observed_shape",
-                                detail.observed.to_owned(),
-                            ),
-                        ],
-                    );
-                }
-                (None, Some((stage, category))) => {
-                    let [scope, tool, outcome, error] = diagnostic_attrs;
-                    emit_diagnostic(
-                        &inner.logger,
-                        severity,
-                        message,
-                        [
-                            scope,
-                            tool,
-                            outcome,
-                            error,
-                            ("mcp.failure.stage", stage.to_owned()),
-                            ("mcp.failure.category", category.to_owned()),
-                        ],
-                    );
-                }
-                (None, None) => {
-                    emit_diagnostic(&inner.logger, severity, message, diagnostic_attrs);
-                }
-            }
+        if let Some(inner) = &self.inner {
+            inner.record_outcome(call, policy, failure_detail);
         }
     }
 
@@ -595,13 +438,55 @@ mod tests {
         ] {
             assert!(base(forbidden).validate().is_err());
         }
+    }
+
+    #[test]
+    fn configuration_rejects_invalid_scope_and_metric_interval() {
         let mut bad_scope = base("http://localhost:4318");
-        bad_scope.scope = "other
-secret"
-            .into();
+        bad_scope.scope = "other\nsecret".into();
         assert!(bad_scope.validate().is_err());
         let mut invalid = base("http://localhost:4318");
         invalid.metric_interval = Duration::from_millis(10);
         assert!(invalid.validate().is_err());
+    }
+
+    fn valid_flow(detail: &str) -> PlaywrightFlowRecord<'_> {
+        PlaywrightFlowRecord {
+            call_id: "0123456789abcdef0123456789abcdef",
+            route: "internal",
+            session_id: "bs_valid",
+            page_target: "omitted",
+            new_tab: "unspecified",
+            tool: "browser_pages",
+            stage: "request.completed",
+            outcome: "success",
+            detail,
+        }
+    }
+
+    #[test]
+    fn playwright_flow_rejects_untrusted_details_and_routes() {
+        let mut flow = valid_flow("completed");
+        assert!(flow.valid());
+        flow.detail = "https://private.example/token=secret";
+        assert!(!flow.valid());
+        flow.detail = "completed";
+        flow.route = "unexpected";
+        assert!(!flow.valid());
+        flow.route = "catalog";
+        flow.call_id = "not-a-call-id";
+        assert!(!flow.valid());
+    }
+
+    #[test]
+    fn playwright_flow_rejects_untrusted_session_and_tool_names() {
+        let mut flow = valid_flow("completed");
+        flow.session_id = "bs_unsafe/name";
+        assert!(!flow.valid());
+        flow.session_id = "";
+        flow.tool = "tools/list";
+        assert!(flow.valid());
+        flow.tool = "browser/../secret";
+        assert!(!flow.valid());
     }
 }

@@ -15,13 +15,15 @@ use std::{
 use tokio::sync::Mutex;
 
 pub trait Client: Send {
-    /// A returned MCP result confirms the protocol response, not necessarily
-    /// the device action. A transport error has an uncertain outcome.
-    fn call(
+    /// Create the configured remote session; the profile is owned by the factory.
+    fn create(&mut self) -> impl Future<Output = Result<CallToolResult, Error>> + Send;
+    /// Execute a validated domain operation without serializing an internal tool payload.
+    fn operate(
         &mut self,
-        tool: &'static str,
-        args: Value,
+        operation: Operation,
     ) -> impl Future<Output = Result<CallToolResult, Error>> + Send;
+    /// Delete only the session owned by this client.
+    fn delete(&mut self) -> impl Future<Output = Result<CallToolResult, Error>> + Send;
     fn stop(&mut self) -> impl Future<Output = Result<(), Error>> + Send;
 }
 pub trait Factory: Send + Sync {
@@ -31,7 +33,7 @@ pub trait Factory: Send + Sync {
 
 enum Slot<C> {
     Vacant,
-    Active { owner: String, client: C },
+    Active { lease_id: String, client: C },
     // Never automatically replay a create/mutation or reuse a possibly
     // occupied device after a dropped call or uncertain cleanup.
     Uncertain,
@@ -54,6 +56,27 @@ pub struct Sessions<F: Factory> {
     /// Serializes new sessions against catalog swaps, including the DB commit.
     registry_change: Mutex<()>,
 }
+fn restored_slots<C>(profiles: &Profiles, reserved: &BTreeSet<String>) -> SlotMap<C> {
+    profiles
+        .iter()
+        .map(|profile| {
+            let initial = if reserved.contains(&profile.id) {
+                Slot::Uncertain
+            } else {
+                Slot::Vacant
+            };
+            (profile.id.clone(), Arc::new(Mutex::new(initial)))
+        })
+        .collect()
+}
+
+fn validate_session_lease_id(lease_id: &str) -> Result<(), Error> {
+    if lease_id.is_empty() || lease_id.len() > 256 {
+        return Err(Error::NotOwned);
+    }
+    Ok(())
+}
+
 impl<F: Factory> Sessions<F> {
     pub fn new(profiles: Profiles, factory: F) -> Self {
         let slots = profiles
@@ -73,18 +96,7 @@ impl<F: Factory> Sessions<F> {
     /// verified on the device host. Never treat a Hand restart as cleanup.
     pub fn with_state_file(profiles: Profiles, factory: F, path: PathBuf) -> Result<Self, Error> {
         let store = StateStore::open(path, &profiles)?;
-        let reserved = store.reserved()?;
-        let slots = profiles
-            .iter()
-            .map(|p| {
-                let initial = if reserved.contains(&p.id) {
-                    Slot::Uncertain
-                } else {
-                    Slot::Vacant
-                };
-                (p.id.clone(), Arc::new(Mutex::new(initial)))
-            })
-            .collect();
+        let slots = restored_slots(&profiles, &store.reserved()?);
         Ok(Self {
             catalog: RwLock::new(Catalog { profiles, slots }),
             factory,
@@ -110,12 +122,15 @@ impl<F: Factory> Sessions<F> {
 
     fn assert_local_candidate_free(&self, candidate: &Profile) -> Result<(), Failure> {
         let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
-        if let Some(slot) = catalog.slots.get(&candidate.id)
-            && !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant)
+        if let Some(device_slot) = catalog.slots.get(&candidate.id)
+            && !matches!(
+                &*device_slot.try_lock().map_err(|_| Failure::Busy)?,
+                Slot::Vacant
+            )
         {
             return Err(Failure::Busy);
         }
-        let reserved = self.reserved_ids()?;
+        let reserved = self.reserved_profile_ids()?;
         if reserved.contains(&candidate.id) {
             return Err(Failure::Busy);
         }
@@ -157,10 +172,7 @@ impl<F: Factory> Sessions<F> {
         candidate: &Profile,
         store: &RegistryStore,
     ) -> Result<bool, Failure> {
-        match client
-            .call("appium_session_management", candidate.create_arguments())
-            .await
-        {
+        match client.create().await {
             Ok(reply) if reply.is_error != Some(true) => Ok(true),
             Err(Error::Unavailable) => {
                 store.release_probe(candidate).await?;
@@ -175,19 +187,9 @@ impl<F: Factory> Sessions<F> {
         candidate: &Profile,
         store: &RegistryStore,
     ) -> Result<bool, Failure> {
-        let ui = client
-            .call(
-                "appium_get_page_source",
-                serde_json::json!({"saveToFile":false}),
-            )
-            .await;
+        let ui = client.operate(Operation::Hierarchy {}).await;
         let usable = matches!(&ui, Ok(reply) if reply.is_error != Some(true));
-        let deleted = client
-            .call(
-                "appium_session_management",
-                serde_json::json!({"action":"delete"}),
-            )
-            .await;
+        let deleted = client.delete().await;
         if !matches!(&deleted, Ok(reply) if reply.is_error != Some(true)) {
             return Ok(false);
         }
@@ -224,17 +226,17 @@ impl<F: Factory> Sessions<F> {
             "profile_id":p.id,"platform":p.platform
         })).collect::<Vec<_>>()})
     }
-    fn slot(&self, id: &str) -> Result<Arc<Mutex<Slot<F::Client>>>, Error> {
+    fn device_slot(&self, profile_id: &str) -> Result<Arc<Mutex<Slot<F::Client>>>, Error> {
         self.catalog
             .read()
             .map_err(|_| Error::Configuration)?
             .slots
-            .get(id)
+            .get(profile_id)
             .cloned()
             .ok_or(Error::UnknownProfile)
     }
 
-    fn reserved_ids(&self) -> Result<BTreeSet<String>, Failure> {
+    fn reserved_profile_ids(&self) -> Result<BTreeSet<String>, Failure> {
         self.store
             .as_ref()
             .map(|state| state.reserved())
@@ -251,8 +253,11 @@ impl<F: Factory> Sessions<F> {
         if reserved.contains(&current.id) {
             return Err(Failure::Busy);
         }
-        let slot = catalog.slots.get(&current.id).ok_or(Failure::Storage)?;
-        if !matches!(&*slot.try_lock().map_err(|_| Failure::Busy)?, Slot::Vacant) {
+        let device_slot = catalog.slots.get(&current.id).ok_or(Failure::Storage)?;
+        if !matches!(
+            &*device_slot.try_lock().map_err(|_| Failure::Busy)?,
+            Slot::Vacant
+        ) {
             return Err(Failure::Busy);
         }
         Ok(())
@@ -266,7 +271,7 @@ impl<F: Factory> Sessions<F> {
             .profiles
             .get(&profile.id)
             .is_ok_and(|old| old.same_target(profile));
-        let slot = if same {
+        let device_slot = if same {
             catalog
                 .slots
                 .get(&profile.id)
@@ -275,7 +280,7 @@ impl<F: Factory> Sessions<F> {
         } else {
             Arc::new(Mutex::new(Slot::Vacant))
         };
-        Ok((same, slot))
+        Ok((same, device_slot))
     }
 
     fn affected_existing(
@@ -304,11 +309,11 @@ impl<F: Factory> Sessions<F> {
     ) -> Result<SlotMap<F::Client>, Failure> {
         let mut next = BTreeMap::new();
         for profile in updated.iter() {
-            let (same, slot) = Self::desired_slot(catalog, profile)?;
+            let (same, device_slot) = Self::desired_slot(catalog, profile)?;
             if !same {
                 affected.push(profile.clone());
             }
-            next.insert(profile.id.clone(), slot);
+            next.insert(profile.id.clone(), device_slot);
         }
         Ok(next)
     }
@@ -318,7 +323,7 @@ impl<F: Factory> Sessions<F> {
         updated: &Profiles,
     ) -> Result<(SlotMap<F::Client>, Vec<Profile>), Failure> {
         let catalog = self.catalog.read().map_err(|_| Failure::Storage)?;
-        let reserved = self.reserved_ids()?;
+        let reserved = self.reserved_profile_ids()?;
         let mut affected = Self::affected_existing(&catalog, updated, &reserved)?;
         let next = Self::planned_slots(&catalog, updated, &mut affected)?;
         Ok((next, affected))
@@ -365,13 +370,13 @@ impl<F: Factory> Sessions<F> {
         Ok(next_revision)
     }
 
-    async fn approved_for_create(&self, id: &str) -> Result<Profile, Error> {
+    async fn approved_profile_for_create(&self, profile_id: &str) -> Result<Profile, Error> {
         let profile = self
             .catalog
             .read()
             .map_err(|_| Error::Configuration)?
             .profiles
-            .get(id)?
+            .get(profile_id)?
             .clone();
         if let Some(store) = &self.probe_registry
             && store
@@ -384,56 +389,60 @@ impl<F: Factory> Sessions<F> {
         Ok(profile)
     }
 
-    fn reserve_local_slot(&self, id: &str, slot: &mut Slot<F::Client>) -> Result<(), Error> {
-        match slot {
+    fn reserve_profile_slot(
+        &self,
+        profile_id: &str,
+        slot_state: &mut Slot<F::Client>,
+    ) -> Result<(), Error> {
+        match slot_state {
             Slot::Vacant => (),
             Slot::Active { .. } => return Err(Error::Busy),
             Slot::Uncertain => return Err(Error::Uncertain),
         }
-        *slot = Slot::Uncertain;
+        *slot_state = Slot::Uncertain;
         if let Some(store) = &self.store {
-            store.reserve(id)?;
+            store.reserve(profile_id)?;
         }
         Ok(())
     }
 
-    fn release_pending_slot(&self, id: &str, slot: &mut Slot<F::Client>) -> Result<(), Error> {
+    fn release_profile_reservation(
+        &self,
+        profile_id: &str,
+        slot_state: &mut Slot<F::Client>,
+    ) -> Result<(), Error> {
         if let Some(store) = &self.store {
-            store.release(id)?;
+            store.release(profile_id)?;
         }
-        *slot = Slot::Vacant;
+        *slot_state = Slot::Vacant;
         Ok(())
     }
 
-    async fn start_create_client(
+    async fn start_profile_client(
         &self,
         profile: &Profile,
-        id: &str,
-        slot: &mut Slot<F::Client>,
+        profile_id: &str,
+        slot_state: &mut Slot<F::Client>,
     ) -> Result<F::Client, Error> {
         match self.factory.start(profile).await {
             Ok(client) => Ok(client),
             Err(error) => {
-                self.release_pending_slot(id, slot)?;
+                self.release_profile_reservation(profile_id, slot_state)?;
                 Err(error)
             }
         }
     }
 
-    async fn complete_create(
+    async fn complete_profile_session_creation(
         &self,
         client: &mut F::Client,
-        profile: &Profile,
-        id: &str,
-        slot: &mut Slot<F::Client>,
+        profile_id: &str,
+        slot_state: &mut Slot<F::Client>,
     ) -> Result<(), Error> {
-        let response = match client
-            .call("appium_session_management", profile.create_arguments())
-            .await
-        {
+        let response = match client.create().await {
             Ok(reply) => reply,
             Err(Error::Unavailable) => {
-                self.release_pending_slot(id, slot)?;
+                self.release_profile_reservation(profile_id, slot_state)?;
                 return Err(Error::Unavailable);
             }
             Err(error) => return Err(error),
@@ -444,49 +453,54 @@ impl<F: Factory> Sessions<F> {
         Ok(())
     }
 
-    pub async fn create(&self, owner: &str, id: &str) -> Result<(), Error> {
-        if owner.is_empty() || owner.len() > 256 {
-            return Err(Error::NotOwned);
-        }
-        let _admission = self.registry_change.lock().await;
-        let profile = self.approved_for_create(id).await?;
-        let slot = self.slot(id)?;
-        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
-        // Persist the uncertain reservation before asking the remote WebDriver.
-        self.reserve_local_slot(id, &mut slot)?;
-        let mut client = self.start_create_client(&profile, id, &mut slot).await?;
-        self.complete_create(&mut client, &profile, id, &mut slot)
+    pub async fn create(&self, lease_id: &str, profile_id: &str) -> Result<(), Error> {
+        validate_session_lease_id(lease_id)?;
+        let admission = self.registry_change.lock().await;
+        let profile = self.approved_profile_for_create(profile_id).await?;
+        let slot_lock = self.device_slot(profile_id)?;
+        let mut slot_state = slot_lock.try_lock().map_err(|_| Error::Busy)?;
+        self.reserve_profile_slot(profile_id, &mut slot_state)?;
+        drop(admission);
+        let mut client = self
+            .start_profile_client(&profile, profile_id, &mut slot_state)
             .await?;
-        *slot = Slot::Active {
-            owner: owner.to_owned(),
+        self.complete_profile_session_creation(&mut client, profile_id, &mut slot_state)
+            .await?;
+        *slot_state = Slot::Active {
+            lease_id: lease_id.to_owned(),
             client,
         };
         Ok(())
     }
-    fn take_owned(slot: &mut Slot<F::Client>, owner: &str) -> Result<F::Client, Error> {
-        match slot {
-            Slot::Active { owner: current, .. } if current == owner => (),
+    fn take_leased_client(
+        slot_state: &mut Slot<F::Client>,
+        lease_id: &str,
+    ) -> Result<F::Client, Error> {
+        match slot_state {
+            Slot::Active {
+                lease_id: current, ..
+            } if current == lease_id => (),
             Slot::Uncertain => return Err(Error::Uncertain),
             _ => return Err(Error::NotOwned),
         }
-        let Slot::Active { client, .. } = std::mem::replace(slot, Slot::Uncertain) else {
+        let Slot::Active { client, .. } = std::mem::replace(slot_state, Slot::Uncertain) else {
             unreachable!()
         };
         Ok(client)
     }
     pub async fn operate(
         &self,
-        owner: &str,
-        id: &str,
-        op: &Operation,
+        lease_id: &str,
+        profile_id: &str,
+        operation: &Operation,
     ) -> Result<CallToolResult, Error> {
-        let (tool, args) = op.upstream()?;
-        let slot = self.slot(id)?;
-        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
-        let mut client = Self::take_owned(&mut slot, owner)?;
-        let response = client.call(tool, args).await?;
-        *slot = Slot::Active {
-            owner: owner.to_owned(),
+        operation.validate()?;
+        let slot_lock = self.device_slot(profile_id)?;
+        let mut slot_state = slot_lock.try_lock().map_err(|_| Error::Busy)?;
+        let mut client = Self::take_leased_client(&mut slot_state, lease_id)?;
+        let response = client.operate(operation.clone()).await?;
+        *slot_state = Slot::Active {
+            lease_id: lease_id.to_owned(),
             client,
         };
         if response.is_error == Some(true) {
@@ -494,21 +508,19 @@ impl<F: Factory> Sessions<F> {
         }
         Ok(response)
     }
-    pub async fn close(&self, owner: &str, id: &str) -> Result<(), Error> {
-        let slot = self.slot(id)?;
-        let mut slot = slot.try_lock().map_err(|_| Error::Busy)?;
-        let mut client = Self::take_owned(&mut slot, owner)?;
-        let response = client
-            .call("appium_session_management", json!({"action":"delete"}))
-            .await?;
+    pub async fn close(&self, lease_id: &str, profile_id: &str) -> Result<(), Error> {
+        let slot_lock = self.device_slot(profile_id)?;
+        let mut slot_state = slot_lock.try_lock().map_err(|_| Error::Busy)?;
+        let mut client = Self::take_leased_client(&mut slot_state, lease_id)?;
+        let response = client.delete().await?;
         if response.is_error == Some(true) {
             return Err(Error::Uncertain);
         }
         client.stop().await?;
         if let Some(store) = &self.store {
-            store.release(id)?;
+            store.release(profile_id)?;
         }
-        *slot = Slot::Vacant;
+        *slot_state = Slot::Vacant;
         Ok(())
     }
 }

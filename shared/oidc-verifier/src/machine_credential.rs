@@ -46,34 +46,45 @@ fn valid_id(id: &str) -> bool {
         && !id.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+impl ApplicationKey {
+    fn validate(&self) -> Result<(), TokenError> {
+        if self.kind != "application"
+            || !valid_id(&self.client_id)
+            || !valid_id(&self.key_id)
+            || !valid_id(&self.app_id)
+        {
+            return Err(INVALID_KEY);
+        }
+        Ok(())
+    }
+
+    fn rsa_private_key_der(&self) -> Result<Vec<u8>, TokenError> {
+        // Accept precisely one PKCS#1 RSA PEM, matching the RDC export.
+        let pem = self.key.trim();
+        let encoded = pem
+            .strip_prefix("-----BEGIN RSA PRIVATE KEY-----")
+            .and_then(|value| value.strip_suffix("-----END RSA PRIVATE KEY-----"))
+            .ok_or(INVALID_KEY)?;
+        STANDARD
+            .decode(encoded.split_ascii_whitespace().collect::<String>())
+            .map_err(|_| INVALID_KEY)
+    }
+}
+
 impl MachineCredential {
     pub fn from_application_json(raw: &str, issuer: &str) -> Result<Self, TokenError> {
         if raw.is_empty() || raw.len() > MAX_KEY_JSON_BYTES {
             return Err(INVALID_KEY);
         }
         let document: ApplicationKey = serde_json::from_str(raw).map_err(|_| INVALID_KEY)?;
-        if document.kind != "application"
-            || !valid_id(&document.client_id)
-            || !valid_id(&document.key_id)
-            || !valid_id(&document.app_id)
-        {
-            return Err(INVALID_KEY);
-        }
-        // Accept precisely one PKCS#1 RSA PEM, matching the RDC application export.
-        let pem = document.key.trim();
-        let encoded = pem
-            .strip_prefix("-----BEGIN RSA PRIVATE KEY-----")
-            .and_then(|value| value.strip_suffix("-----END RSA PRIVATE KEY-----"))
-            .ok_or(INVALID_KEY)?;
-        let der = STANDARD
-            .decode(encoded.split_ascii_whitespace().collect::<String>())
-            .map_err(|_| INVALID_KEY)?;
+        document.validate()?;
+        let der = document.rsa_private_key_der()?;
         let credential = Self {
             client_id: document.client_id,
             key_id: document.key_id,
             key: EncodingKey::from_rsa_der(&der),
         };
-        // EncodingKey construction alone does not validate RSA private key material.
+        // Constructing an EncodingKey alone does not validate private key bytes.
         credential.assertion(issuer).map_err(|_| INVALID_KEY)?;
         Ok(credential)
     }

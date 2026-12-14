@@ -247,26 +247,28 @@ mod tests {
         )
     }
 
+    fn variant_client(
+        cache: &ProviderHttpCache,
+        account: &ResolvedAccount,
+        key: &str,
+    ) -> std::sync::Arc<super::JsonHttp> {
+        cache
+            .get_or_create_with(account, key, || variant_http(account))
+            .unwrap()
+    }
+
     #[test]
     fn external_id_rotation_invalidates_all_http_variants() {
         let cache = ProviderHttpCache::new(4);
         let mut source = account("fixture");
         source.external_id = Some("old-app".into());
-        let first = cache
-            .get_or_create_with(&source, "rest", || variant_http(&source))
-            .unwrap();
-        let other = cache
-            .get_or_create_with(&source, "graphql", || variant_http(&source))
-            .unwrap();
+        let first = variant_client(&cache, &source, "rest");
+        let other = variant_client(&cache, &source, "graphql");
         source.external_id = Some("new-app".into());
-        let rotated = cache
-            .get_or_create_with(&source, "rest", || variant_http(&source))
-            .unwrap();
+        let rotated = variant_client(&cache, &source, "rest");
         assert!(!Arc::ptr_eq(&first, &rotated));
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
-        let updated = cache
-            .get_or_create_with(&source, "graphql", || variant_http(&source))
-            .unwrap();
+        let updated = variant_client(&cache, &source, "graphql");
         assert!(!Arc::ptr_eq(&other, &updated));
     }
 
