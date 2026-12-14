@@ -182,6 +182,7 @@ fn session_failure_detail(error: &SessionError) -> (&'static str, &'static str) 
         }
         SessionError::State(_) => ("managed", "valkey_unavailable"),
         SessionError::Policy(StoreError::ConnectionNotArmed) => ("managed", "approval_not_armed"),
+        SessionError::Browser(error) => ("external", external_failure_detail(error)),
         _ => ("session", "policy"),
     }
 }
@@ -203,14 +204,15 @@ fn expected_external(error: &ExternalError) -> bool {
 }
 
 fn expected_session(error: &SessionError) -> bool {
-    matches!(
-        error,
+    match error {
         SessionError::Denied
-            | SessionError::TabIdentityChanged
-            | SessionError::Policy(
-                StoreError::ConnectionNotArmed | StoreError::NotFound | StoreError::Invalid
-            )
-    )
+        | SessionError::TabIdentityChanged
+        | SessionError::Policy(
+            StoreError::ConnectionNotArmed | StoreError::NotFound | StoreError::Invalid,
+        ) => true,
+        SessionError::Browser(error) => expected_external(error),
+        _ => false,
+    }
 }
 
 fn expected_tab(error: &TabError) -> bool {
@@ -1270,6 +1272,37 @@ mod tests {
                 "an infrastructure or durable-policy failure is not caller misuse"
             );
         }
+    }
+
+    #[test]
+    fn managed_browser_rejections_keep_external_classification() {
+        for error in [
+            ExternalError::ManualRecoveryRequired,
+            ExternalError::ManagedSessionRequired,
+            ExternalError::Unsupported,
+            ExternalError::StaleTarget,
+        ] {
+            let category = external_failure_detail(&error);
+            let failure = Failure::Session(SessionError::Browser(error));
+            assert_eq!(failure.safe_diagnostics(), ("external", category));
+            assert!(
+                failure.expected(),
+                "known external session state is caller rejection"
+            );
+            let result: Result<CallToolResult> = Err(failure);
+            assert!(matches!(tool_outcome(&result), Err(HandError::Invalid(_))));
+        }
+        let failure = Failure::Session(SessionError::Browser(ExternalError::StateUnavailable));
+        assert_eq!(
+            failure.safe_diagnostics(),
+            ("external", "valkey_unavailable")
+        );
+        assert!(
+            !failure.expected(),
+            "unavailable owner state remains an error"
+        );
+        let result: Result<CallToolResult> = Err(failure);
+        assert!(matches!(tool_outcome(&result), Err(HandError::Transport)));
     }
 
     #[test]
