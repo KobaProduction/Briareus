@@ -14,7 +14,7 @@ use crate::{
     config::GatewayMode,
     infrastructure::{
         discovery::GatewayDirectory,
-        telemetry::{GatewayTelemetry, McpPhases, ProxyFailure, Route},
+        telemetry::{GatewayTelemetry, McpPhases, ProxyFailure, RequestTelemetry, Route},
     },
 };
 use axum::{
@@ -218,13 +218,13 @@ async fn observe(
     let started = Instant::now();
     let response = next.run(request).await;
     if let Some(route) = route {
-        telemetry.record(
+        telemetry.record(RequestTelemetry {
             route,
-            response.status().as_u16(),
+            status: response.status().as_u16(),
             started,
-            response.extensions().get::<ProxyFailure>().copied(),
-            response.extensions().get::<McpPhases>().copied(),
-        );
+            failure: response.extensions().get::<ProxyFailure>().copied(),
+            phases: response.extensions().get::<McpPhases>().copied(),
+        });
     }
     response
 }

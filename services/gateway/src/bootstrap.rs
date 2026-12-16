@@ -185,9 +185,11 @@ async fn discover_oidc_client(
         anyhow::anyhow!("OIDC verifier required")
     })?;
     oidc_client::GatewayOidcClient::discover(
-        &configuration.issuer,
-        &configuration.client_id,
-        &configuration.callback,
+        oidc_client::OidcBrowserRegistration {
+            issuer: &configuration.issuer,
+            client_id: &configuration.client_id,
+            callback: &configuration.callback,
+        },
         auth.scopes(),
         auth.browser_project_audience(),
         verifier.clone(),

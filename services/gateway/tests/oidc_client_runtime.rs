@@ -13,7 +13,9 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use briareus_gateway::oidc_client::{ExchangeFailure, GatewayOidcClient, PendingLogin};
+use briareus_gateway::oidc_client::{
+    ExchangeFailure, GatewayOidcClient, OidcBrowserRegistration, PendingLogin,
+};
 use briareus_oidc_verifier_rs::{
     ExternalTokenVerifier, JwtTokenVerifier, OidcSettings, RolesFormat,
 };
@@ -311,10 +313,13 @@ impl Fixture {
             })
             .unwrap(),
         );
+        let callback = format!("{issuer}/callback");
         let client = GatewayOidcClient::discover(
-            &issuer,
-            CLIENT,
-            &format!("{issuer}/callback"),
+            OidcBrowserRegistration {
+                issuer: &issuer,
+                client_id: CLIENT,
+                callback: &callback,
+            },
             vec!["openid".into(), "offline_access".into()],
             project.then_some(AUDIENCE),
             verifier,

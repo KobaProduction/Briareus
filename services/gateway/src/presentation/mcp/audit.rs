@@ -1,5 +1,6 @@
 //! Passive, bounded inspection of MCP tool calls without MCP SDK ownership.
 //! Observing a message never changes the bytes, sessions, or HTTP response.
+use crate::infrastructure::telemetry::McpToolTelemetry;
 use serde_json::Value;
 
 use super::result_stream::{ResultStream, WireMode};
@@ -216,13 +217,13 @@ impl Drop for AuditTap {
             .ok()
             .and_then(|probe| probe.tool_name());
         if let Some(tool) = tool {
-            self.telemetry.record_mcp_tool_result(
-                &self.service,
-                self.status,
-                self.started,
-                &tool,
-                self.resolved.unwrap_or(ResultKind::Unknown).name(),
-            );
+            self.telemetry.record_mcp_tool_result(McpToolTelemetry {
+                service: &self.service,
+                status: self.status,
+                started: self.started,
+                tool: &tool,
+                outcome: self.resolved.unwrap_or(ResultKind::Unknown).name(),
+            });
         }
     }
 }

@@ -208,46 +208,63 @@ fn safe_endpoint(url: &Url, issuer: &Url) -> bool {
             || (url.scheme() == "http" && loopback(issuer) && url.origin() == issuer.origin()))
 }
 
+fn validate_provider_response(upstream: &reqwest::Response) -> Result<(), ProviderTransportError> {
+    if upstream.status().is_redirection()
+        || upstream
+            .content_length()
+            .is_some_and(|n| n > MAX_PROVIDER_BODY as u64)
+    {
+        return Err(ProviderTransportError);
+    }
+    Ok(())
+}
+
+async fn bounded_provider_response(
+    mut upstream: reqwest::Response,
+) -> std::result::Result<HttpResponse, ProviderTransportError> {
+    validate_provider_response(&upstream)?;
+    let mut builder = Response::builder().status(upstream.status());
+    for (key, value) in upstream.headers() {
+        builder = builder.header(key, value);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = upstream.chunk().await.map_err(|_| ProviderTransportError)? {
+        if chunk.len() > MAX_PROVIDER_BODY - bytes.len() {
+            return Err(ProviderTransportError);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    builder.body(bytes).map_err(|_| ProviderTransportError)
+}
+
+impl ProviderHttp {
+    async fn execute(
+        &self,
+        request: HttpRequest,
+    ) -> std::result::Result<HttpResponse, ProviderTransportError> {
+        let url = Url::parse(&request.uri().to_string()).map_err(|_| ProviderTransportError)?;
+        if !safe_endpoint(&url, &self.issuer) {
+            return Err(ProviderTransportError);
+        }
+        let (parts, body) = request.into_parts();
+        let upstream = self
+            .client
+            .request(parts.method, url)
+            .headers(parts.headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ProviderTransportError)?;
+        bounded_provider_response(upstream).await
+    }
+}
 impl<'c> AsyncHttpClient<'c> for ProviderHttp {
     type Error = ProviderTransportError;
     type Future =
         Pin<Box<dyn Future<Output = std::result::Result<HttpResponse, Self::Error>> + Send + 'c>>;
 
     fn call(&'c self, request: HttpRequest) -> Self::Future {
-        Box::pin(async move {
-            let url = Url::parse(&request.uri().to_string()).map_err(|_| ProviderTransportError)?;
-            if !safe_endpoint(&url, &self.issuer) {
-                return Err(ProviderTransportError);
-            }
-            let (parts, body) = request.into_parts();
-            let mut upstream = self
-                .client
-                .request(parts.method, url)
-                .headers(parts.headers)
-                .body(body)
-                .send()
-                .await
-                .map_err(|_| ProviderTransportError)?;
-            if upstream.status().is_redirection()
-                || upstream
-                    .content_length()
-                    .is_some_and(|n| n > MAX_PROVIDER_BODY as u64)
-            {
-                return Err(ProviderTransportError);
-            }
-            let mut builder = Response::builder().status(upstream.status());
-            for (key, value) in upstream.headers() {
-                builder = builder.header(key, value);
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = upstream.chunk().await.map_err(|_| ProviderTransportError)? {
-                if chunk.len() > MAX_PROVIDER_BODY - bytes.len() {
-                    return Err(ProviderTransportError);
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            builder.body(bytes).map_err(|_| ProviderTransportError)
-        })
+        Box::pin(self.execute(request))
     }
 }
 
@@ -261,6 +278,15 @@ pub struct PendingLogin {
 }
 
 impl PendingLogin {
+    fn new(state: CsrfToken, nonce: Nonce, verifier: PkceCodeVerifier) -> Self {
+        Self {
+            state,
+            nonce,
+            verifier,
+            deadline: Instant::now() + TRANSACTION_TTL,
+        }
+    }
+
     pub fn state(&self) -> &str {
         self.state.secret()
     }
@@ -314,6 +340,43 @@ impl UserTokens {
     }
 }
 
+fn trusted_issuer(issuer: &str) -> Result<Url> {
+    let url = Url::parse(issuer).map_err(|_| anyhow!("Invalid OIDC issuer"))?;
+    ensure!(
+        safe_endpoint(&url, &url) && url.query().is_none(),
+        "OIDC issuer must use trusted HTTPS"
+    );
+    Ok(url)
+}
+
+fn provider_http(issuer: Url) -> Result<ProviderHttp> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| anyhow!("Cannot configure OIDC transport"))?;
+    Ok(ProviderHttp { client, issuer })
+}
+
+async fn trusted_metadata(issuer: &str, http: &ProviderHttp) -> Result<IdentityProviderMetadata> {
+    let metadata = IdentityProviderMetadata::discover_async(
+        IssuerUrl::new(issuer.to_owned()).map_err(|_| anyhow!("Invalid OIDC issuer"))?,
+        http,
+    )
+    .await
+    .map_err(|_| anyhow!("OIDC discovery failed"))?;
+    ensure!(
+        safe_endpoint(metadata.authorization_endpoint().url(), &http.issuer)
+            && metadata
+                .token_endpoint()
+                .is_some_and(|uri| safe_endpoint(uri.url(), &http.issuer)),
+        "Untrusted OIDC endpoint"
+    );
+    Ok(metadata)
+}
+
 async fn discover_public_client(
     issuer: &str,
     client_id: &str,
@@ -322,34 +385,8 @@ async fn discover_public_client(
         !client_id.trim().is_empty(),
         "Registered public OIDC client ID is required"
     );
-    let issuer_url = Url::parse(issuer).map_err(|_| anyhow!("Invalid OIDC issuer"))?;
-    ensure!(
-        safe_endpoint(&issuer_url, &issuer_url) && issuer_url.query().is_none(),
-        "OIDC issuer must use trusted HTTPS"
-    );
-    let http = ProviderHttp {
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| anyhow!("Cannot configure OIDC transport"))?,
-        issuer: issuer_url.clone(),
-    };
-    let metadata = IdentityProviderMetadata::discover_async(
-        IssuerUrl::new(issuer.to_owned()).map_err(|_| anyhow!("Invalid OIDC issuer"))?,
-        &http,
-    )
-    .await
-    .map_err(|_| anyhow!("OIDC discovery failed"))?;
-    ensure!(
-        safe_endpoint(metadata.authorization_endpoint().url(), &issuer_url)
-            && metadata
-                .token_endpoint()
-                .is_some_and(|uri| safe_endpoint(uri.url(), &issuer_url)),
-        "Untrusted OIDC endpoint"
-    );
+    let http = provider_http(trusted_issuer(issuer)?)?;
+    let metadata = trusted_metadata(issuer, &http).await?;
     let client =
         Client::from_provider_metadata(metadata, ClientId::new(client_id.to_owned()), None)
             .set_auth_type(AuthType::RequestBody);
@@ -375,31 +412,47 @@ pub struct GatewayOidcClient {
     verifier: ExternalTokenVerifier,
 }
 
+pub struct OidcBrowserRegistration<'a> {
+    pub issuer: &'a str,
+    pub client_id: &'a str,
+    pub callback: &'a str,
+}
+
+fn trusted_callback(callback: &str) -> Result<RedirectUrl> {
+    let url = Url::parse(callback).map_err(|_| anyhow!("Invalid OIDC callback"))?;
+    ensure!(
+        safe_endpoint(&url, &url) && url.query().is_none(),
+        "OIDC callback must use trusted HTTPS"
+    );
+    RedirectUrl::new(callback.to_owned()).map_err(|_| anyhow!("Invalid OIDC callback"))
+}
+
+fn refresh_denied(code: &CoreErrorResponseType) -> bool {
+    matches!(
+        code,
+        CoreErrorResponseType::InvalidGrant
+            | CoreErrorResponseType::InvalidClient
+            | CoreErrorResponseType::UnauthorizedClient
+            | CoreErrorResponseType::InvalidScope
+    ) || matches!(code, CoreErrorResponseType::Extension(value) if value == "access_denied")
+}
+
 impl GatewayOidcClient {
-    /// Discover trusted provider endpoints. All credentials are explicit
-    /// constructor inputs; this capability introduces no additional ENV names.
+    /// Discover trusted provider endpoints without implicit ENV inputs.
     pub async fn discover(
-        issuer: &str,
-        client_id: &str,
-        callback: &str,
+        registration: OidcBrowserRegistration<'_>,
         scopes: Vec<String>,
         project_audience: Option<&str>,
         verifier: ExternalTokenVerifier,
     ) -> Result<Self> {
-        let redirect = Url::parse(callback).map_err(|_| anyhow!("Invalid OIDC callback"))?;
-        ensure!(
-            safe_endpoint(&redirect, &redirect) && redirect.query().is_none(),
-            "OIDC callback must use trusted HTTPS"
-        );
-        let (client, http) = discover_public_client(issuer, client_id).await?;
-        let client = client.set_redirect_uri(
-            RedirectUrl::new(callback.to_owned()).map_err(|_| anyhow!("Invalid OIDC callback"))?,
-        );
+        let callback = trusted_callback(registration.callback)?;
+        let (client, http) =
+            discover_public_client(registration.issuer, registration.client_id).await?;
         Ok(Self {
-            client,
+            client: client.set_redirect_uri(callback),
             http,
-            client_id: client_id.to_owned(),
-            issuer: issuer.to_owned(),
+            client_id: registration.client_id.to_owned(),
+            issuer: registration.issuer.to_owned(),
             scopes,
             project_audience: project_audience.map(str::to_owned),
             verifier,
@@ -424,21 +477,11 @@ impl GatewayOidcClient {
         if select_account {
             request = request.add_extra_param("prompt", "select_account");
         }
-
-        // The OIDC library already includes openid.
         for scope in self.scopes.iter().filter(|s| s.as_str() != "openid") {
             request = request.add_scope(Scope::new(scope.clone()));
         }
         let (url, state, nonce) = request.url();
-        (
-            url,
-            PendingLogin {
-                state,
-                nonce,
-                verifier,
-                deadline: Instant::now() + TRANSACTION_TTL,
-            },
-        )
+        (url, PendingLogin::new(state, nonce, verifier))
     }
 
     async fn verified_access(
@@ -535,38 +578,33 @@ impl GatewayOidcClient {
         })
     }
 
-    /// Refresh preserves the old bundle on transport failure. The session owner
-    /// must serialize refreshes per session and atomically replace the bundle.
+    async fn exchange_refresh(
+        &self,
+        refresh: &RefreshToken,
+    ) -> std::result::Result<CoreTokenResponse, RefreshFailure> {
+        self.client
+            .exchange_refresh_token(refresh)
+            .map_err(|_| RefreshFailure::Unavailable)?
+            .request_async(&self.http)
+            .await
+            .map_err(|error| match error {
+                openidconnect::RequestTokenError::ServerResponse(reply)
+                    if refresh_denied(reply.error()) =>
+                {
+                    RefreshFailure::Denied
+                }
+                _ => RefreshFailure::Unavailable,
+            })
+    }
+
+    /// Preserve the old bundle on transport failure; never install unverified credentials.
     pub async fn refresh(
         &self,
         previous: &UserTokens,
     ) -> std::result::Result<UserTokens, RefreshFailure> {
         let refresh = previous.refresh.as_ref().ok_or(RefreshFailure::Denied)?;
-        let response = self
-            .client
-            .exchange_refresh_token(refresh)
-            .map_err(|_| RefreshFailure::Unavailable)?
-            .request_async(&self.http)
-            .await
-            .map_err(|error| {
-                if let openidconnect::RequestTokenError::ServerResponse(reply) = error
-                    && (matches!(
-                        reply.error(),
-                        CoreErrorResponseType::InvalidGrant
-                            | CoreErrorResponseType::InvalidClient
-                            | CoreErrorResponseType::UnauthorizedClient
-                            | CoreErrorResponseType::InvalidScope
-                    ) || matches!(
-                        reply.error(),
-                        CoreErrorResponseType::Extension(code) if code == "access_denied"
-                    ))
-                {
-                    return RefreshFailure::Denied;
-                }
-                RefreshFailure::Unavailable
-            })?;
-        // Never install unverified credentials. If the exchange succeeded
-        // but the new token is invalid, the old refresh may already be spent.
+        let response = self.exchange_refresh(refresh).await?;
+        // A successful exchange can spend the old refresh token.
         let principal = self
             .verified_access(&response, &previous.principal.subject)
             .await
