@@ -101,7 +101,6 @@ fn token_failure_severity(reason: &str) -> Option<DiagnosticSeverity> {
         "provider_unavailable"
             | "discovery_failed"
             | "introspection_failed"
-            | "invalid_issuer"
             | "invalid_machine_credential"
     )
     .then_some(DiagnosticSeverity::Error)
@@ -369,7 +368,6 @@ mod tests {
             "provider_unavailable",
             "discovery_failed",
             "introspection_failed",
-            "invalid_issuer",
             "invalid_machine_credential",
         ] {
             assert!(matches!(
@@ -381,6 +379,7 @@ mod tests {
             "invalid_token",
             "invalid_claims",
             "invalid_signature",
+            "invalid_issuer",
             "expired",
         ] {
             assert!(token_failure_severity(reason).is_none());

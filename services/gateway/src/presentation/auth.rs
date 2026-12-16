@@ -96,7 +96,6 @@ impl GatewayAuth {
             "provider_unavailable"
             | "discovery_failed"
             | "introspection_failed"
-            | "invalid_issuer"
             | "invalid_machine_credential" => StatusCode::SERVICE_UNAVAILABLE,
             "missing_grant" => StatusCode::FORBIDDEN,
             _ => StatusCode::UNAUTHORIZED,
@@ -218,7 +217,6 @@ mod tests {
             "provider_unavailable",
             "discovery_failed",
             "introspection_failed",
-            "invalid_issuer",
             "invalid_machine_credential",
         ] {
             assert_eq!(
@@ -233,7 +231,12 @@ mod tests {
             }),
             StatusCode::FORBIDDEN
         );
-        for reason in ["invalid_token", "expired", "invalid_signature"] {
+        for reason in [
+            "invalid_token",
+            "expired",
+            "invalid_signature",
+            "invalid_issuer",
+        ] {
             assert_eq!(
                 auth.token_failure_status(&TokenError { reason }),
                 StatusCode::UNAUTHORIZED,

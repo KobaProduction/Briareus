@@ -611,11 +611,14 @@ async fn public_resource_metadata_and_jwt_claims_are_enforced_for_both_node_role
             let response = gateway
                 .public(Some(&issuer.token(&overrides(&base, patch))))
                 .await;
-            if accepted {
-                assert_eq!(response.status(), StatusCode::OK, "{org} {case}");
+            let expected = if case == "wrong_role" {
+                StatusCode::FORBIDDEN
+            } else if accepted {
+                StatusCode::OK
             } else {
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{org} {case}");
-            }
+                StatusCode::UNAUTHORIZED
+            };
+            assert_eq!(response.status(), expected, "{org} {case}");
         }
     }
 }
