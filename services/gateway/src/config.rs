@@ -13,25 +13,54 @@ pub enum GatewayMode {
     Public,
 }
 
-pub fn configured_mode(
-    test: bool,
-    local: bool,
-    public: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestedMode {
+    Test,
+    LocalContainer,
+    Public,
+    Invalid,
+}
+
+fn requested_mode(arguments: &[String], test: bool) -> RequestedMode {
+    match (test, arguments) {
+        (true, []) => RequestedMode::Test,
+        (false, [arg]) if arg == "--local" => RequestedMode::LocalContainer,
+        (false, [arg]) if arg == "--public" => RequestedMode::Public,
+        _ => RequestedMode::Invalid,
+    }
+}
+
+fn configured_mode(
+    requested: RequestedMode,
     ip: IpAddr,
-    discovery: bool,
-    oidc: bool,
+    deployment_ready: bool,
 ) -> anyhow::Result<GatewayMode> {
     let container_bind = ip == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
-    match (test, local, public) {
-        (true, false, false) if ip.is_loopback() => Ok(GatewayMode::Test),
-        (false, true, false) if container_bind && discovery && oidc => {
+    match requested {
+        RequestedMode::Test if ip.is_loopback() => Ok(GatewayMode::Test),
+        RequestedMode::LocalContainer if container_bind && deployment_ready => {
             Ok(GatewayMode::LocalContainer)
         }
-        (false, false, true) if container_bind && discovery && oidc => Ok(GatewayMode::Public),
+        RequestedMode::Public if container_bind && deployment_ready => Ok(GatewayMode::Public),
         _ => anyhow::bail!(
             "Gateway requires one explicit launch mode with its required network and identity configuration"
         ),
     }
+}
+
+fn launch_mode(
+    arguments: &[String],
+    ip: IpAddr,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<GatewayMode> {
+    anyhow::ensure!(
+        arguments.is_empty() || arguments == ["--public"] || arguments == ["--local"],
+        "Unknown Gateway launch argument"
+    );
+    let requested = requested_mode(arguments, flag("GATEWAY_TEST_MODE", read)?);
+    let discovery = read("VALKEY_PASSWORD").is_some_and(|v| !v.trim().is_empty());
+    let oidc = read("OIDC_ISSUER_URL").is_some_and(|v| !v.trim().is_empty());
+    configured_mode(requested, ip, discovery && oidc)
 }
 
 fn flag(name: &str, read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<bool> {
@@ -67,30 +96,48 @@ fn optional_with(
 }
 
 fn external_https(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|url| {
+    Url::parse(value).is_ok_and(|url| {
         url.scheme() == "https"
-            && match url.host() {
-                Some(url::Host::Domain(host)) => {
-                    let host = host.trim_end_matches('.');
-                    !host.eq_ignore_ascii_case("localhost") && !host.ends_with(".localhost")
-                }
-                Some(url::Host::Ipv4(address)) => {
-                    !address.is_loopback() && !address.is_unspecified()
-                }
-                Some(url::Host::Ipv6(address)) => {
-                    !address.is_loopback()
-                        && !address.is_unspecified()
-                        && address
-                            .to_ipv4_mapped()
-                            .is_none_or(|ip| !ip.is_loopback() && !ip.is_unspecified())
-                }
-                None => false,
-            }
+            && external_host(&url)
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none()
     })
+}
+
+fn external_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.');
+            !host.eq_ignore_ascii_case("localhost") && !host.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(address)) => !address.is_loopback() && !address.is_unspecified(),
+        Some(url::Host::Ipv6(address)) => {
+            !address.is_loopback()
+                && !address.is_unspecified()
+                && address
+                    .to_ipv4_mapped()
+                    .is_none_or(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        }
+        None => false,
+    }
+}
+
+fn bind_host(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<IpAddr> {
+    read("BIND_HOST")
+        .unwrap_or_else(|| "127.0.0.1".into())
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Invalid BIND_HOST"))
+}
+
+fn bind_port(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<u16> {
+    let port = read("PORT")
+        .unwrap_or_else(|| "18082".into())
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Invalid PORT"))?;
+    anyhow::ensure!(port != 0, "Invalid PORT");
+    Ok(port)
 }
 
 pub struct RuntimeConfig {
@@ -107,37 +154,18 @@ impl RuntimeConfig {
         arguments: &[String],
         read: &impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            arguments.is_empty() || arguments == ["--public"] || arguments == ["--local"],
-            "Unknown Gateway launch argument"
-        );
-        let ip: IpAddr = read("BIND_HOST")
-            .unwrap_or_else(|| "127.0.0.1".into())
-            .parse()
-            .map_err(|_| anyhow::anyhow!("Invalid BIND_HOST"))?;
-        let mode = configured_mode(
-            flag("GATEWAY_TEST_MODE", read)?,
-            arguments == ["--local"],
-            arguments == ["--public"],
-            ip,
-            read("VALKEY_PASSWORD").is_some_and(|v| !v.trim().is_empty()),
-            read("OIDC_ISSUER_URL").is_some_and(|v| !v.trim().is_empty()),
-        )?;
+        let ip = bind_host(read)?;
+        let mode = launch_mode(arguments, ip, read)?;
         if mode != GatewayMode::Test {
             anyhow::ensure!(
                 read("GATEWAY_TEST_TARGETS_JSON").is_none(),
                 "Deployed Gateway forbids test fixture target overrides"
             );
         }
-        let port: u16 = read("PORT")
-            .unwrap_or_else(|| "18082".into())
-            .parse()
-            .map_err(|_| anyhow::anyhow!("Invalid PORT"))?;
-        anyhow::ensure!(port != 0, "Invalid PORT");
         Ok(Self {
             mode,
             ip,
-            port,
+            port: bind_port(read)?,
             node: required_with("BRIAREUS_NODE_ID", read)?,
             api: optional_with("CONTROL_PANEL_URL", read)?,
             ui: optional_with("CONTROL_PANEL_UI_URL", read)?,
@@ -150,6 +178,18 @@ impl RuntimeConfig {
         &self,
         identity: &IdentityConfig,
         directory: &DirectoryConfig,
+        private: &PrivateIdentityConfig,
+    ) -> anyhow::Result<()> {
+        Self::validate_client_ids(identity, private)?;
+        match self.mode {
+            GatewayMode::Test => Ok(()),
+            GatewayMode::LocalContainer => Self::validate_local_origin(identity),
+            GatewayMode::Public => self.validate_public_settings(identity, directory),
+        }
+    }
+
+    fn validate_client_ids(
+        identity: &IdentityConfig,
         private: &PrivateIdentityConfig,
     ) -> anyhow::Result<()> {
         let audience = &identity.settings.audience;
@@ -165,46 +205,55 @@ impl RuntimeConfig {
                 "Resource client and public client/audience must be distinct"
             );
         }
-        let origin = identity.origin.url();
-        if self.mode == GatewayMode::LocalContainer {
-            let url = url::Url::parse(origin)?;
-            anyhow::ensure!(
-                url.host_str().is_some_and(|host| {
-                    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-                        || host.ends_with(".localhost")
-                }),
-                "Local Gateway requires a loopback public origin"
-            );
-        }
-        if self.mode == GatewayMode::Public {
-            anyhow::ensure!(
-                self.port == 8000,
-                "Public Gateway must use the private service port 8000"
-            );
-            // DEPLOYMENT_ENVIRONMENT remains a validated deployment/discovery namespace,
-            // not a security classification or a hard-coded node allowlist.
-            anyhow::ensure!(
-                external_https(origin) && external_https(&identity.settings.issuer),
-                "Public Gateway requires HTTPS public origin and issuer"
-            );
-            anyhow::ensure!(
-                self.api
+        Ok(())
+    }
+
+    fn validate_local_origin(identity: &IdentityConfig) -> anyhow::Result<()> {
+        let url = Url::parse(identity.origin.url())?;
+        anyhow::ensure!(
+            url.host_str().is_some_and(|host| {
+                matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.ends_with(".localhost")
+            }),
+            "Local Gateway requires a loopback public origin"
+        );
+        Ok(())
+    }
+
+    fn validate_public_settings(
+        &self,
+        identity: &IdentityConfig,
+        directory: &DirectoryConfig,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.port == 8000,
+            "Public Gateway must use the private service port 8000"
+        );
+        anyhow::ensure!(
+            external_https(identity.origin.url()) && external_https(&identity.settings.issuer),
+            "Public Gateway requires HTTPS public origin and issuer"
+        );
+        self.validate_public_panel_origins()?;
+        anyhow::ensure!(
+            directory
+                .discovery
+                .as_ref()
+                .is_some_and(|config| config.valkey_url == "redis://valkey:6379/0"),
+            "Public Gateway requires canonical private Valkey endpoint"
+        );
+        Ok(())
+    }
+
+    fn validate_public_panel_origins(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.api
+                .as_deref()
+                .is_none_or(|url| url == "http://control-panel-api:8000")
+                && self
+                    .ui
                     .as_deref()
-                    .is_none_or(|url| url == "http://control-panel-api:8000")
-                    && self
-                        .ui
-                        .as_deref()
-                        .is_none_or(|url| url == "http://control-panel-ui:8080"),
-                "Public Gateway requires canonical private Control Panel endpoints when configured"
-            );
-            anyhow::ensure!(
-                directory
-                    .discovery
-                    .as_ref()
-                    .is_some_and(|discovery| discovery.valkey_url == "redis://valkey:6379/0"),
-                "Public Gateway requires canonical private Valkey endpoint"
-            );
-        }
+                    .is_none_or(|url| url == "http://control-panel-ui:8080"),
+            "Public Gateway requires canonical private Control Panel endpoints when configured"
+        );
         Ok(())
     }
 }
@@ -247,60 +296,142 @@ fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+fn deployment_value(
+    mode: GatewayMode,
+    name: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    if mode == GatewayMode::Test {
+        Ok(read(name))
+    } else {
+        Ok(Some(required_with(name, read)?))
+    }
+}
+
+fn roles_for(organization: &str, audience: &str) -> (RolesFormat, Vec<String>) {
+    if organization.is_empty() {
+        (RolesFormat::List, vec!["roles".into()])
+    } else {
+        (
+            RolesFormat::OrganizationGrants,
+            vec![format!("urn:zitadel:iam:org:project:{audience}:roles")],
+        )
+    }
+}
+
+fn verification_strategy(
+    issuer: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<VerificationStrategy> {
+    match read("OIDC_TOKEN_VERIFICATION").as_deref().unwrap_or("jwt") {
+        "jwt" => Ok(VerificationStrategy::Jwt),
+        "introspection" => Ok(VerificationStrategy::Introspection(
+            MachineCredential::from_application_json(
+                &required_with("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL", read)?,
+                issuer,
+            )?,
+        )),
+        _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
+    }
+}
+
+fn oidc_settings(
+    issuer: String,
+    node: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<OidcSettings> {
+    let audience = required_with("OIDC_AUDIENCE", read)?;
+    let organization = read("OIDC_ROLES_ORGANIZATION_ID").unwrap_or_default();
+    let (roles_format, roles_claim_path) = roles_for(&organization, &audience);
+    let algorithms = read("OIDC_JWT_ALGORITHMS")
+        .unwrap_or_else(|| "RS256".into())
+        .split(',')
+        .map(|value| value.trim().to_owned())
+        .collect();
+    Ok(OidcSettings {
+        issuer,
+        audience,
+        required_role: node.to_owned(),
+        roles_claim_path,
+        roles_format,
+        roles_organization_id: organization,
+        algorithms,
+    })
+}
+
 impl IdentityConfig {
     fn from_input(
         mode: GatewayMode,
         node: &str,
         read: &impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Option<Self>> {
-        let issuer = if mode == GatewayMode::Test {
-            read("OIDC_ISSUER_URL")
-        } else {
-            Some(required_with("OIDC_ISSUER_URL", read)?)
-        };
-        let Some(issuer) = issuer else {
+        let Some(issuer) = deployment_value(mode, "OIDC_ISSUER_URL", read)? else {
             return Ok(None);
         };
-        let audience = required_with("OIDC_AUDIENCE", read)?;
-        let organization = read("OIDC_ROLES_ORGANIZATION_ID").unwrap_or_default();
-        let (roles_format, roles_claim_path) = if organization.is_empty() {
-            (RolesFormat::List, vec!["roles".into()])
-        } else {
-            (
-                RolesFormat::OrganizationGrants,
-                vec![format!("urn:zitadel:iam:org:project:{audience}:roles")],
-            )
-        };
+        let settings = oidc_settings(issuer.clone(), node, read)?;
         let origin = PublicOrigin::parse(&required_with("SERVICE_URL_GATEWAY", read)?)?;
-        let strategy = match read("OIDC_TOKEN_VERIFICATION").as_deref().unwrap_or("jwt") {
-            "jwt" => VerificationStrategy::Jwt,
-            "introspection" => {
-                VerificationStrategy::Introspection(MachineCredential::from_application_json(
-                    &required_with("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL", read)?,
-                    &issuer,
-                )?)
-            }
-            _ => anyhow::bail!("Unsupported OIDC_TOKEN_VERIFICATION"),
-        };
-        let algorithms = read("OIDC_JWT_ALGORITHMS")
-            .unwrap_or_else(|| "RS256".into())
-            .split(',')
-            .map(|value| value.trim().to_owned())
-            .collect();
+        let strategy = verification_strategy(&issuer, read)?;
         Ok(Some(Self {
-            settings: OidcSettings {
-                issuer,
-                audience,
-                required_role: node.to_owned(),
-                roles_claim_path,
-                roles_format,
-                roles_organization_id: organization,
-                algorithms,
-            },
+            settings,
             origin,
             strategy,
         }))
     }
+}
+
+fn valkey_url(mode: GatewayMode, read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+    if mode == GatewayMode::Public {
+        required_with("VALKEY_URL", read)
+    } else {
+        Ok(read("VALKEY_URL").unwrap_or_else(|| "redis://valkey:6379/0".into()))
+    }
+}
+
+fn discovery_config(
+    mode: GatewayMode,
+    environment: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<DiscoveryConfig>> {
+    let password = deployment_value(mode, "VALKEY_PASSWORD", read)?.unwrap_or_default();
+    let valkey_url = valkey_url(mode, read)?;
+    Ok((!password.is_empty()).then(|| DiscoveryConfig {
+        enabled: true,
+        valkey_url,
+        username: read("VALKEY_USERNAME").unwrap_or_else(|| "default".into()),
+        password,
+        namespace: read("VALKEY_NAMESPACE").unwrap_or_else(|| "briareus:v1".into()),
+        environment: environment.to_owned(),
+    }))
+}
+
+fn test_target_origin(raw: &str) -> anyhow::Result<Url> {
+    let url = Url::parse(raw).map_err(|_| anyhow::anyhow!("Invalid test target origin"))?;
+    anyhow::ensure!(
+        url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "Test service targets must be local HTTP origins"
+    );
+    Ok(url)
+}
+
+fn test_targets(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<BTreeMap<String, Url>> {
+    let Some(value) = read("GATEWAY_TEST_TARGETS_JSON") else {
+        return Ok(BTreeMap::new());
+    };
+    let supplied: BTreeMap<String, String> =
+        serde_json::from_str(&value).map_err(|_| anyhow::anyhow!("Invalid test target map"))?;
+    anyhow::ensure!(supplied.len() <= 25, "Too many test service targets");
+    let mut targets = BTreeMap::new();
+    for (key, value) in supplied {
+        ServiceIdentity::new(&key, "Fixture", "svc")?;
+        targets.insert(key, test_target_origin(&value)?);
+    }
+    Ok(targets)
 }
 
 impl DirectoryConfig {
@@ -308,52 +439,13 @@ impl DirectoryConfig {
         mode: GatewayMode,
         read: &impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
-        let (environment, password) = if mode == GatewayMode::Test {
-            (
-                read("DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|| "test".into()),
-                read("VALKEY_PASSWORD").unwrap_or_default(),
-            )
+        let environment = if mode == GatewayMode::Test {
+            read("DEPLOYMENT_ENVIRONMENT").unwrap_or_else(|| "test".into())
         } else {
-            (
-                required_with("DEPLOYMENT_ENVIRONMENT", read)?,
-                required_with("VALKEY_PASSWORD", read)?,
-            )
+            required_with("DEPLOYMENT_ENVIRONMENT", read)?
         };
-        let valkey_url = if mode == GatewayMode::Public {
-            required_with("VALKEY_URL", read)?
-        } else {
-            read("VALKEY_URL").unwrap_or_else(|| "redis://valkey:6379/0".into())
-        };
-        let discovery = (!password.is_empty()).then(|| DiscoveryConfig {
-            enabled: true,
-            valkey_url,
-            username: read("VALKEY_USERNAME").unwrap_or_else(|| "default".into()),
-            password,
-            namespace: read("VALKEY_NAMESPACE").unwrap_or_else(|| "briareus:v1".into()),
-            environment: environment.clone(),
-        });
-        let mut targets = BTreeMap::new();
-        if let Some(value) = read("GATEWAY_TEST_TARGETS_JSON") {
-            let supplied: BTreeMap<String, String> = serde_json::from_str(&value)
-                .map_err(|_| anyhow::anyhow!("Invalid test target map"))?;
-            anyhow::ensure!(supplied.len() <= 25, "Too many test service targets");
-            for (key, value) in supplied {
-                ServiceIdentity::new(&key, "Fixture", "svc")?;
-                let url = Url::parse(&value)
-                    .map_err(|_| anyhow::anyhow!("Invalid test target origin"))?;
-                anyhow::ensure!(
-                    url.scheme() == "http"
-                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-                        && url.path() == "/"
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                        && url.username().is_empty()
-                        && url.password().is_none(),
-                    "Test service targets must be local HTTP origins"
-                );
-                targets.insert(key, url);
-            }
-        }
+        let discovery = discovery_config(mode, &environment, read)?;
+        let targets = test_targets(read)?;
         Ok(Self {
             environment,
             discovery,
@@ -367,11 +459,7 @@ impl PrivateIdentityConfig {
         mode: GatewayMode,
         read: &impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Option<Self>> {
-        let service_token = if mode == GatewayMode::Test {
-            read("BRIAREUS_SERVICE_TOKEN")
-        } else {
-            Some(required_with("BRIAREUS_SERVICE_TOKEN", read)?)
-        };
+        let service_token = deployment_value(mode, "BRIAREUS_SERVICE_TOKEN", read)?;
         service_token
             .map(|service_token| {
                 Ok(Self {
@@ -381,6 +469,116 @@ impl PrivateIdentityConfig {
             })
             .transpose()
     }
+}
+
+// The validated launch/identity configuration is distinct from transport and telemetry.
+struct GatewayCore {
+    runtime: RuntimeConfig,
+    identity: Option<IdentityConfig>,
+    directory: DirectoryConfig,
+    private_identity: Option<PrivateIdentityConfig>,
+    provisioning_token: Option<String>,
+}
+
+impl GatewayCore {
+    fn from_input(
+        arguments: &[String],
+        read: &impl Fn(&str) -> Option<String>,
+    ) -> anyhow::Result<Self> {
+        let runtime = RuntimeConfig::from_input(arguments, read)?;
+        let identity = IdentityConfig::from_input(runtime.mode, &runtime.node, read)?;
+        let directory = DirectoryConfig::from_input(runtime.mode, read)?;
+        let private_identity = PrivateIdentityConfig::from_input(runtime.mode, read)?;
+        let provisioning_token = deployment_value(runtime.mode, "OIDC_PROVISIONING_TOKEN", read)?;
+        Ok(Self {
+            runtime,
+            identity,
+            directory,
+            private_identity,
+            provisioning_token,
+        })
+    }
+
+    fn validate_deployed(&self) -> anyhow::Result<()> {
+        if self.runtime.mode == GatewayMode::Test {
+            return Ok(());
+        }
+        let identity = self
+            .identity
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("OIDC configuration required"))?;
+        let private = self
+            .private_identity
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Private identity required"))?;
+        self.runtime
+            .validate_deployed(identity, &self.directory, private)
+    }
+}
+
+fn websocket_limit(read: &impl Fn(&str) -> Option<String>) -> anyhow::Result<usize> {
+    let limit = read("GATEWAY_WS_MAX_MESSAGE_BYTES")
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .map_err(|_| anyhow::anyhow!("Invalid GATEWAY_WS_MAX_MESSAGE_BYTES"))
+        })
+        .transpose()?
+        .unwrap_or(8 * 1024 * 1024);
+    anyhow::ensure!(
+        (1024..=32 * 1024 * 1024).contains(&limit),
+        "GATEWAY_WS_MAX_MESSAGE_BYTES outside allowed range"
+    );
+    Ok(limit)
+}
+
+fn metric_export_interval(
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<std::time::Duration> {
+    let millis = read("OTEL_METRIC_EXPORT_INTERVAL_MS")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| anyhow::anyhow!("Invalid OTEL_METRIC_EXPORT_INTERVAL_MS"))
+        })
+        .transpose()?
+        .unwrap_or(30_000);
+    Ok(std::time::Duration::from_millis(millis))
+}
+
+fn telemetry_config(
+    environment: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<briareus_telemetry::TelemetryConfig> {
+    let telemetry = briareus_telemetry::TelemetryConfig {
+        endpoint: read("OTEL_ENDPOINT").unwrap_or_default(),
+        bearer_token: read("OTEL_BEARER_TOKEN").unwrap_or_default(),
+        environment: environment.to_owned(),
+        service_name: "briareus-gateway".into(),
+        scope: "gateway".into(),
+        namespace: read("OTEL_NAMESPACE").unwrap_or_else(|| "briareus".into()),
+        metric_interval: metric_export_interval(read)?,
+    };
+    telemetry.validate()?;
+    Ok(telemetry)
+}
+
+fn audit_root(
+    mode: GatewayMode,
+    port: u16,
+    read: &impl Fn(&str) -> Option<String>,
+) -> std::path::PathBuf {
+    if mode != GatewayMode::Test {
+        return "/var/lib/briareus/gateway/audit".into();
+    }
+    read("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("briareus-gateway-test-{}", std::process::id()))
+        })
+        .join(".local/state/briareus/gateway/audit")
+        .join(port.to_string())
 }
 
 impl GatewayConfig {
@@ -406,79 +604,17 @@ impl GatewayConfig {
         arguments: &[String],
         read: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
-        let runtime = RuntimeConfig::from_input(arguments, &read)?;
-        let identity = IdentityConfig::from_input(runtime.mode, &runtime.node, &read)?;
-        let directory = DirectoryConfig::from_input(runtime.mode, &read)?;
-        let private_identity = PrivateIdentityConfig::from_input(runtime.mode, &read)?;
-        let provisioning_token = if runtime.mode == GatewayMode::Test {
-            read("OIDC_PROVISIONING_TOKEN")
-        } else {
-            Some(required_with("OIDC_PROVISIONING_TOKEN", &read)?)
-        };
-        if runtime.mode != GatewayMode::Test {
-            runtime.validate_deployed(
-                identity
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("OIDC configuration required"))?,
-                &directory,
-                private_identity
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Private identity required"))?,
-            )?;
-        }
-
-        let websocket_max_bytes = read("GATEWAY_WS_MAX_MESSAGE_BYTES")
-            .map(|value| {
-                value
-                    .parse::<usize>()
-                    .map_err(|_| anyhow::anyhow!("Invalid GATEWAY_WS_MAX_MESSAGE_BYTES"))
-            })
-            .transpose()?
-            .unwrap_or(8 * 1024 * 1024);
-        anyhow::ensure!(
-            (1024..=32 * 1024 * 1024).contains(&websocket_max_bytes),
-            "GATEWAY_WS_MAX_MESSAGE_BYTES outside allowed range"
-        );
-        let telemetry = briareus_telemetry::TelemetryConfig {
-            endpoint: read("OTEL_ENDPOINT").unwrap_or_default(),
-            bearer_token: read("OTEL_BEARER_TOKEN").unwrap_or_default(),
-            environment: directory.environment.clone(),
-            service_name: "briareus-gateway".into(),
-            scope: "gateway".into(),
-            namespace: read("OTEL_NAMESPACE").unwrap_or_else(|| "briareus".into()),
-            metric_interval: std::time::Duration::from_millis(
-                read("OTEL_METRIC_EXPORT_INTERVAL_MS")
-                    .map(|value| {
-                        value
-                            .parse::<u64>()
-                            .map_err(|_| anyhow::anyhow!("Invalid OTEL_METRIC_EXPORT_INTERVAL_MS"))
-                    })
-                    .transpose()?
-                    .unwrap_or(30_000),
-            ),
-        };
-        telemetry.validate()?;
-        // Configuration is the only layer allowed to read process environment.
-        // Test fixtures use a private path; production audit storage is fixed.
-        let audit_root = if runtime.mode == GatewayMode::Test {
-            read("HOME")
-                .map(std::path::PathBuf::from)
-                .filter(|home| home.is_absolute())
-                .unwrap_or_else(|| {
-                    std::env::temp_dir()
-                        .join(format!("briareus-gateway-test-{}", std::process::id()))
-                })
-                .join(".local/state/briareus/gateway/audit")
-                .join(runtime.port.to_string())
-        } else {
-            std::path::PathBuf::from("/var/lib/briareus/gateway/audit")
-        };
+        let core = GatewayCore::from_input(arguments, &read)?;
+        core.validate_deployed()?;
+        let websocket_max_bytes = websocket_limit(&read)?;
+        let telemetry = telemetry_config(&core.directory.environment, &read)?;
+        let audit_root = audit_root(core.runtime.mode, core.runtime.port, &read);
         Ok(Self {
-            runtime,
-            identity,
-            directory,
-            private_identity,
-            provisioning_token,
+            runtime: core.runtime,
+            identity: core.identity,
+            directory: core.directory,
+            private_identity: core.private_identity,
+            provisioning_token: core.provisioning_token,
             websocket_max_bytes,
             audit_root,
             commit: source_commit(&read),
@@ -492,9 +628,8 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
-    #[test]
-    fn typed_configuration_is_independent_of_process_environment() {
-        let mut input = BTreeMap::from([
+    fn test_environment() -> BTreeMap<&'static str, &'static str> {
+        BTreeMap::from([
             ("GATEWAY_TEST_MODE", "true"),
             ("BRIAREUS_NODE_ID", "test"),
             ("CONTROL_PANEL_URL", "http://127.0.0.1:1"),
@@ -503,11 +638,16 @@ mod tests {
             ("OIDC_AUDIENCE", "project"),
             ("SERVICE_URL_GATEWAY", "http://127.0.0.1:4"),
             ("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096"),
-        ]);
-        let load = |input: &BTreeMap<&str, &str>| {
-            GatewayConfig::from_input(&[], |key| input.get(key).map(|value| value.to_string()))
-        };
-        let config = load(&input).unwrap();
+        ])
+    }
+
+    fn config_for_test_env(env: &BTreeMap<&str, &str>) -> anyhow::Result<GatewayConfig> {
+        GatewayConfig::from_input(&[], |key| env.get(key).map(|value| (*value).to_owned()))
+    }
+
+    #[test]
+    fn typed_configuration_is_independent_of_process_environment() {
+        let config = config_for_test_env(&test_environment()).unwrap();
         assert_eq!(config.runtime.mode, GatewayMode::Test);
         assert_eq!(config.websocket_max_bytes, 4096);
         assert!(matches!(
@@ -515,46 +655,61 @@ mod tests {
             VerificationStrategy::Jwt
         ));
         assert!(config.directory.discovery.is_none());
-        // A retired origin alias must never configure Gateway.
-        input.remove("SERVICE_URL_GATEWAY");
-        input.insert("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:4");
-        assert!(load(&input).is_err());
-        input.insert("SERVICE_URL_GATEWAY", "");
-        assert!(load(&input).is_err());
-        input.insert("SERVICE_URL_GATEWAY", "http://127.0.0.1:4");
-        input.remove("MCP_PUBLIC_BASE_URL");
-        input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "1");
-        assert!(load(&input).is_err());
-        input.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096");
-        input.insert("OIDC_TOKEN_VERIFICATION", "unsupported");
-        assert!(load(&input).is_err());
+    }
+
+    #[test]
+    fn test_configuration_rejects_retired_or_missing_public_origin() {
+        let mut env = test_environment();
+        env.remove("SERVICE_URL_GATEWAY");
+        env.insert("MCP_PUBLIC_BASE_URL", "http://127.0.0.1:4");
+        assert!(config_for_test_env(&env).is_err());
+        env.insert("SERVICE_URL_GATEWAY", "");
+        assert!(config_for_test_env(&env).is_err());
+    }
+
+    #[test]
+    fn test_configuration_validates_transport_limits_and_verification_mode() {
+        let mut env = test_environment();
+        env.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "1");
+        assert!(config_for_test_env(&env).is_err());
+        env.insert("GATEWAY_WS_MAX_MESSAGE_BYTES", "4096");
+        env.insert("OIDC_TOKEN_VERIFICATION", "unsupported");
+        assert!(config_for_test_env(&env).is_err());
+    }
+
+    fn basic_runtime_environment() -> BTreeMap<&'static str, &'static str> {
+        BTreeMap::from([("GATEWAY_TEST_MODE", "true"), ("BRIAREUS_NODE_ID", "test")])
+    }
+
+    fn runtime_for_test_env(env: &BTreeMap<&str, &str>) -> anyhow::Result<RuntimeConfig> {
+        RuntimeConfig::from_input(&[], &|name| env.get(name).map(|value| (*value).to_owned()))
     }
 
     #[test]
     fn optional_panel_proxies_do_not_gate_local_gateway_startup() {
-        let mut env = BTreeMap::from([("GATEWAY_TEST_MODE", "true"), ("BRIAREUS_NODE_ID", "test")]);
-        let read = |vars: &BTreeMap<&str, &str>| {
-            RuntimeConfig::from_input(&[], &|name| vars.get(name).map(|v| (*v).to_owned()))
-        };
-        let without_panel = read(&env).unwrap();
+        let mut env = basic_runtime_environment();
+        let without_panel = runtime_for_test_env(&env).unwrap();
         assert_eq!(without_panel.mode, GatewayMode::Test);
         assert!(without_panel.api.is_none());
         assert!(without_panel.ui.is_none());
-
         env.insert("CONTROL_PANEL_URL", "http://127.0.0.1:1");
         env.insert("CONTROL_PANEL_UI_URL", "http://127.0.0.1:2");
-        let configured = read(&env).unwrap();
+        let configured = runtime_for_test_env(&env).unwrap();
         assert_eq!(configured.api.as_deref(), Some("http://127.0.0.1:1"));
         assert_eq!(configured.ui.as_deref(), Some("http://127.0.0.1:2"));
         env.remove("CONTROL_PANEL_URL");
-        let ui_only = read(&env).unwrap();
+        let ui_only = runtime_for_test_env(&env).unwrap();
         assert!(ui_only.api.is_none());
         assert!(ui_only.ui.is_some());
+    }
 
+    #[test]
+    fn malformed_optional_panel_proxies_are_denied() {
+        let mut env = basic_runtime_environment();
         for invalid in ["", " ", " http://127.0.0.1:1", "http://127.0.0.1:1 "] {
             env.insert("CONTROL_PANEL_URL", invalid);
             assert!(
-                read(&env).is_err(),
+                runtime_for_test_env(&env).is_err(),
                 "accepted invalid Panel origin: {invalid:?}"
             );
         }
@@ -577,29 +732,69 @@ mod tests {
         assert_eq!(source_commit(|_| None), "unknown");
     }
 
+    fn requested_from_bits(bits: u8) -> RequestedMode {
+        match bits {
+            1 => RequestedMode::Test,
+            2 => RequestedMode::LocalContainer,
+            4 => RequestedMode::Public,
+            _ => RequestedMode::Invalid,
+        }
+    }
+
+    fn expected_mode(bits: u8, ip: IpAddr, ready: bool) -> Option<GatewayMode> {
+        match bits {
+            1 if ip.is_loopback() => Some(GatewayMode::Test),
+            2 if ip.is_unspecified() && ready => Some(GatewayMode::LocalContainer),
+            4 if ip.is_unspecified() && ready => Some(GatewayMode::Public),
+            _ => None,
+        }
+    }
+
     #[test]
     fn only_explicit_and_unmixed_modes_are_admitted() {
-        let local = Ipv4Addr::LOCALHOST.into();
-        let any = Ipv4Addr::UNSPECIFIED.into();
         for bits in 0..8 {
-            let (s, p, r) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
-            for address in [local, any] {
-                for discovery in [false, true] {
-                    for oidc in [false, true] {
-                        let expected = match (bits, address, discovery, oidc) {
-                            (1, a, _, _) if a == local => Some(GatewayMode::Test),
-                            (2, a, true, true) if a == any => Some(GatewayMode::LocalContainer),
-                            (4, a, true, true) if a == any => Some(GatewayMode::Public),
-                            _ => None,
-                        };
-                        assert_eq!(
-                            configured_mode(s, p, r, address, discovery, oidc).ok(),
-                            expected
-                        );
-                    }
+            for ip in [Ipv4Addr::LOCALHOST.into(), Ipv4Addr::UNSPECIFIED.into()] {
+                for (discovery, oidc) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let ready = discovery && oidc;
+                    assert_eq!(
+                        configured_mode(requested_from_bits(bits), ip, ready).ok(),
+                        expected_mode(bits, ip, ready)
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn command_line_selects_explicit_modes() {
+        assert_eq!(requested_mode(&[], true), RequestedMode::Test);
+        assert_eq!(
+            requested_mode(&["--local".into()], false),
+            RequestedMode::LocalContainer
+        );
+        assert_eq!(
+            requested_mode(&["--public".into()], false),
+            RequestedMode::Public
+        );
+    }
+
+    #[test]
+    fn command_line_rejects_missing_or_mixed_modes() {
+        assert_eq!(requested_mode(&[], false), RequestedMode::Invalid);
+        assert_eq!(
+            requested_mode(&["--public".into()], true),
+            RequestedMode::Invalid
+        );
+        assert_eq!(
+            requested_mode(&["--local".into()], true),
+            RequestedMode::Invalid
+        );
+        assert_eq!(
+            requested_mode(&["--local".into(), "--public".into()], false),
+            RequestedMode::Invalid
+        );
     }
 
     fn public_config(read: impl Fn(&str) -> Option<String>) -> anyhow::Result<GatewayConfig> {
@@ -618,9 +813,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn public_mode_preserves_existing_named_deployment_environments() {
-        let read = |key: &str, environment: &str| match key {
+    fn public_fixture_value(key: &str, environment: &str) -> Option<String> {
+        match key {
             "DEPLOYMENT_ENVIRONMENT" => Some(environment.to_owned()),
             "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
             "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
@@ -631,36 +825,36 @@ mod tests {
             | "BRIAREUS_SERVICE_TOKEN"
             | "VALKEY_PASSWORD" => Some("synthetic-value".into()),
             _ => None,
-        };
-        for label in ["production", "staging", "morshansk"] {
-            let without_panel = public_config(|key| read(key, label)).unwrap();
-            assert!(without_panel.runtime.api.is_none());
-            assert!(without_panel.runtime.ui.is_none());
-            // The namespace owner, rather than a mode-specific allowlist,
-            // accepts the same label and scopes the discovery reader to it.
-            assert!(
-                briareus_service_discovery_rs::DiscoveryReader::new(
-                    &briareus_service_discovery_rs::DiscoveryConfig {
-                        enabled: true,
-                        valkey_url: "redis://valkey:6379/0".into(),
-                        username: "default".into(),
-                        password: "synthetic-value".into(),
-                        namespace: "briareus:v1".into(),
-                        environment: label.into(),
-                    }
-                )
-                .is_ok()
-            );
         }
+    }
+
+    #[test]
+    fn public_mode_preserves_existing_named_deployment_environments() {
+        for label in ["production", "staging", "morshansk"] {
+            let config = public_config(|key| public_fixture_value(key, label)).unwrap();
+            assert!(config.runtime.api.is_none());
+            assert!(config.runtime.ui.is_none());
+            let discovery = config
+                .directory
+                .discovery
+                .as_ref()
+                .expect("public discovery");
+            assert_eq!(discovery.environment, label);
+            assert!(briareus_service_discovery_rs::DiscoveryReader::new(discovery).is_ok());
+        }
+    }
+
+    #[test]
+    fn public_mode_rejects_invalid_environment_or_insecure_origin() {
         for label in ["", " morshansk"] {
-            assert!(public_config(|key| read(key, label)).is_err());
+            assert!(public_config(|key| public_fixture_value(key, label)).is_err());
         }
         assert!(
             public_config(|key| {
                 if key == "SERVICE_URL_GATEWAY" {
                     Some("http://gateway.example".into())
                 } else {
-                    read(key, "morshansk")
+                    public_fixture_value(key, "morshansk")
                 }
             })
             .is_err()
@@ -669,33 +863,29 @@ mod tests {
 
     #[test]
     fn public_panel_origins_are_validated_only_when_configured() {
-        let base = |key: &str| match key {
-            "DEPLOYMENT_ENVIRONMENT" => Some("production".into()),
-            "OIDC_ISSUER_URL" => Some("https://auth.example".into()),
-            "SERVICE_URL_GATEWAY" => Some("https://gateway.example".into()),
-            "VALKEY_URL" => Some("redis://valkey:6379/0".into()),
-            "OIDC_CLIENT_ID" => Some("synthetic-public".into()),
-            "OIDC_PROVISIONING_TOKEN"
-            | "OIDC_AUDIENCE"
-            | "BRIAREUS_SERVICE_TOKEN"
-            | "VALKEY_PASSWORD" => Some("synthetic-value".into()),
-            _ => None,
-        };
         let config = public_config(|key| match key {
             "CONTROL_PANEL_URL" => Some("http://control-panel-api:8000".into()),
             "CONTROL_PANEL_UI_URL" => Some("http://control-panel-ui:8080".into()),
-            _ => base(key),
+            _ => public_fixture_value(key, "production"),
         })
         .unwrap();
         assert!(config.runtime.api.is_some());
         assert!(config.runtime.ui.is_some());
+    }
+
+    #[test]
+    fn public_panel_ui_rejects_noncanonical_endpoint() {
         assert!(
             public_config(|key| match key {
                 "CONTROL_PANEL_UI_URL" => Some("http://outside.test:8080".into()),
-                _ => base(key),
+                _ => public_fixture_value(key, "production"),
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn public_panel_api_rejects_noncanonical_endpoints() {
         for origin in [
             "http://outside.test:8000",
             "",
@@ -704,16 +894,15 @@ mod tests {
             assert!(
                 public_config(|key| match key {
                     "CONTROL_PANEL_URL" => Some(origin.into()),
-                    _ => base(key),
+                    _ => public_fixture_value(key, "production"),
                 })
                 .is_err()
             );
         }
     }
 
-    #[test]
-    fn deployed_machine_credentials_are_independent_and_have_no_legacy_alias() {
-        let mut env = std::collections::HashMap::from([
+    fn public_credentials() -> std::collections::HashMap<&'static str, &'static str> {
+        std::collections::HashMap::from([
             ("DEPLOYMENT_ENVIRONMENT", "production"),
             ("OIDC_ISSUER_URL", "https://auth.example"),
             ("SERVICE_URL_GATEWAY", "https://gateway.example"),
@@ -724,43 +913,62 @@ mod tests {
             ("OIDC_AUDIENCE", "synthetic-project"),
             ("OIDC_CLIENT_ID", "synthetic-public"),
             ("OIDC_TOKEN_VERIFICATION", "jwt"),
-        ]);
-        assert!(public_config(|key| env.get(key).map(|s| s.to_string())).is_ok());
+        ])
+    }
 
+    fn config_for_credentials(
+        env: &std::collections::HashMap<&str, &str>,
+    ) -> anyhow::Result<GatewayConfig> {
+        public_config(|key| env.get(key).map(|value| (*value).to_owned()))
+    }
+
+    #[test]
+    fn deployed_jwt_credentials_are_independent_of_machine_credentials() {
+        assert!(config_for_credentials(&public_credentials()).is_ok());
+    }
+
+    #[test]
+    fn retired_introspection_client_aliases_cannot_replace_the_application_key() {
+        let mut env = public_credentials();
         env.insert("OIDC_TOKEN_VERIFICATION", "introspection");
         env.insert("OIDC_INTROSPECTION_CLIENT_ID", "legacy-resource");
         env.insert(
             "OIDC_INTROSPECTION_CLIENT_SECRET",
             "synthetic-legacy-secret",
         );
-        let validate = |env: &std::collections::HashMap<&str, &str>| {
-            public_config(|key| env.get(key).map(|s| s.to_string()))
-        };
+        let failure = config_for_credentials(&env)
+            .err()
+            .expect("missing application key");
         assert!(
-            validate(&env)
-                .err()
-                .expect("missing key")
+            failure
                 .to_string()
                 .contains("MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL")
         );
         env.insert("MACHINE_OAUTH_CLIENT_ID", "synthetic-machine");
         env.insert("MACHINE_OAUTH_CLIENT_SECRET", "synthetic-machine-secret");
-        assert!(validate(&env).is_err());
+        assert!(config_for_credentials(&env).is_err());
+    }
+
+    #[test]
+    fn introspection_rejects_malformed_application_key() {
+        let mut env = public_credentials();
+        env.insert("OIDC_TOKEN_VERIFICATION", "introspection");
         env.insert(
             "MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL",
             "not-an-application-key",
         );
-        assert!(validate(&env).is_err());
-        env.insert("OIDC_TOKEN_VERIFICATION", "jwt");
+        assert!(config_for_credentials(&env).is_err());
+    }
+
+    #[test]
+    fn public_browser_client_rejects_retired_panel_client_alias() {
+        let mut env = public_credentials();
         env.remove("OIDC_CLIENT_ID");
         env.insert("OIDC_PANEL_CLIENT_ID", "synthetic-public");
-        assert!(
-            validate(&env)
-                .err()
-                .expect("invalid configuration")
-                .to_string()
-                .contains("OIDC_CLIENT_ID")
-        );
+        let failure = config_for_credentials(&env)
+            .err()
+            .expect("invalid configuration");
+        assert!(failure.to_string().contains("OIDC_CLIENT_ID"));
     }
 
     #[test]

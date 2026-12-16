@@ -45,6 +45,78 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+async fn parse_token(request: Request<Body>) -> Result<String, Response> {
+    let body = to_bytes(request.into_body(), MAX_MESSAGE_BYTES)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
+    let input: VerifyRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
+    if input.token.is_empty() || input.token.len() > 16384 {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    Ok(input.token)
+}
+
+fn token_failure(error: VerificationFailure) -> StatusCode {
+    match error {
+        VerificationFailure::MissingGrant => StatusCode::FORBIDDEN,
+        VerificationFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::UNAUTHORIZED,
+    }
+}
+
+async fn principal_for_token(
+    auth: &GatewayAuth,
+    sessions: Option<&BrowserSessions>,
+    token: &str,
+) -> Result<briareus_oidc_verifier_rs::VerifiedPrincipal, StatusCode> {
+    if token.starts_with(TICKET_PREFIX) {
+        let sessions = sessions.ok_or(StatusCode::UNAUTHORIZED)?;
+        return sessions.verify_ticket(token).await;
+    }
+    if auth.verifier.is_none() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    auth.verify_token(token)
+        .await
+        .map_err(|error| token_failure(VerificationFailure::from(error)))
+}
+
+fn bounded_principal(p: &briareus_oidc_verifier_rs::VerifiedPrincipal) -> bool {
+    [&p.subject, &p.username, &p.display_name, &p.client_id]
+        .iter()
+        .all(|v| !v.is_empty() && v.chars().count() <= 4096)
+        && p.roles.len() <= 256
+        && p.scopes.len() <= 256
+}
+
+fn identity_proof<'a>(
+    node: &'a str,
+    principal: briareus_oidc_verifier_rs::VerifiedPrincipal,
+) -> IdentityProof<'a> {
+    IdentityProof {
+        version: 1,
+        node_id: node,
+        subject: principal.subject,
+        username: principal.username,
+        display_name: principal.display_name,
+        roles: principal.roles,
+        expires_at: principal.expires_at,
+        client_id: principal.client_id,
+        scopes: principal.scopes,
+    }
+}
+
+fn proof_response(node: &str, principal: briareus_oidc_verifier_rs::VerifiedPrincipal) -> Response {
+    if !bounded_principal(&principal) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let proof = identity_proof(node, principal);
+    if serde_json::to_vec(&proof).map_or(true, |body| body.len() > MAX_MESSAGE_BYTES) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    no_store(Json(proof).into_response())
+}
 impl IdentityRoutes {
     pub fn new(auth: &GatewayAuth, node: &str, service_token: String) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -102,64 +174,12 @@ impl IdentityRoutes {
         if let Some(response) = self.admission_error(request.headers()) {
             return response;
         }
-        let Ok(body) = to_bytes(request.into_body(), MAX_MESSAGE_BYTES).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        let token = match parse_token(request).await {
+            Ok(token) => token,
+            Err(response) => return response,
         };
-        let Ok(input) = serde_json::from_slice::<VerifyRequest>(&body) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        if input.token.is_empty() || input.token.len() > 16384 {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        let result = if input.token.starts_with(TICKET_PREFIX) {
-            let Some(sessions) = sessions else {
-                return StatusCode::UNAUTHORIZED.into_response();
-            };
-            sessions.verify_ticket(&input.token).await
-        } else {
-            if auth.verifier.is_none() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-            auth.verify_token(&input.token).await.map_err(|error| {
-                match VerificationFailure::from(error) {
-                    VerificationFailure::MissingGrant => StatusCode::FORBIDDEN,
-                    VerificationFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-                    _ => StatusCode::UNAUTHORIZED,
-                }
-            })
-        };
-        match result {
-            Ok(principal) => {
-                if [
-                    &principal.subject,
-                    &principal.username,
-                    &principal.display_name,
-                    &principal.client_id,
-                ]
-                .iter()
-                .any(|v| v.is_empty() || v.chars().count() > 4096)
-                    || principal.roles.len() > 256
-                    || principal.scopes.len() > 256
-                {
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                }
-                let message = IdentityProof {
-                    version: 1,
-                    node_id: node,
-                    subject: principal.subject,
-                    username: principal.username,
-                    display_name: principal.display_name,
-                    roles: principal.roles,
-                    expires_at: principal.expires_at,
-                    client_id: principal.client_id,
-                    scopes: principal.scopes,
-                };
-                if serde_json::to_vec(&message).map_or(true, |body| body.len() > MAX_MESSAGE_BYTES)
-                {
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                }
-                no_store(Json(message).into_response())
-            }
+        match principal_for_token(auth, sessions, &token).await {
+            Ok(principal) => proof_response(node, principal),
             Err(status) => status.into_response(),
         }
     }
@@ -169,8 +189,7 @@ impl IdentityRoutes {
 mod private_audit_authorization_tests {
     use super::*;
 
-    #[test]
-    fn private_audit_reader_inherits_gateway_internal_identity_boundary() {
+    fn identity_fixture() -> (IdentityRoutes, HeaderMap) {
         let route = IdentityRoutes {
             metadata: IdentityMetadata {
                 version: 1,
@@ -181,26 +200,33 @@ mod private_audit_authorization_tests {
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "gateway:8000".parse().unwrap());
+        (route, headers)
+    }
+
+    fn assert_private_token_binding(route: &IdentityRoutes, headers: &mut HeaderMap) {
         assert_eq!(
-            route.admission_error(&headers).unwrap().status(),
+            route.admission_error(headers).unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         headers.insert(header::AUTHORIZATION, "Bearer wrong".parse().unwrap());
         assert_eq!(
-            route.admission_error(&headers).unwrap().status(),
+            route.admission_error(headers).unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         headers.insert(
             header::AUTHORIZATION,
             "Bearer synthetic-service-token".parse().unwrap(),
         );
-        assert!(route.admission_error(&headers).is_none());
+        assert!(route.admission_error(headers).is_none());
+    }
+
+    fn assert_duplicate_and_foreign_host_denied(route: &IdentityRoutes, headers: &mut HeaderMap) {
         headers.append(
             header::AUTHORIZATION,
             "Bearer synthetic-service-token".parse().unwrap(),
         );
         assert_eq!(
-            route.admission_error(&headers).unwrap().status(),
+            route.admission_error(headers).unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         headers.remove(header::AUTHORIZATION);
@@ -210,8 +236,15 @@ mod private_audit_authorization_tests {
         );
         headers.insert(header::HOST, "gateway.example".parse().unwrap());
         assert_eq!(
-            route.admission_error(&headers).unwrap().status(),
+            route.admission_error(headers).unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn private_audit_reader_inherits_gateway_internal_identity_boundary() {
+        let (route, mut headers) = identity_fixture();
+        assert_private_token_binding(&route, &mut headers);
+        assert_duplicate_and_foreign_host_denied(&route, &mut headers);
     }
 }

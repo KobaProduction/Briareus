@@ -3,8 +3,8 @@ use crate::config::{IdentityConfig, VerificationStrategy};
 use crate::{domain::PublicOrigin, infrastructure::telemetry::GatewayTelemetry};
 use axum::http::{HeaderMap, StatusCode, header};
 use briareus_oidc_verifier_rs::{
-    ExternalTokenVerifier, IntrospectionVerifier, JwtTokenVerifier, RolesFormat, TokenError,
-    VerifiedPrincipal,
+    ExternalTokenVerifier, IntrospectionVerifier, JwtTokenVerifier, OidcSettings, RolesFormat,
+    TokenError, VerifiedPrincipal,
 };
 use serde::Serialize;
 
@@ -28,41 +28,68 @@ pub(crate) struct ProtectedResourceMetadata {
     resource_name: String,
 }
 
+fn oauth_scopes(audience: &str, project_audiences: bool) -> Vec<String> {
+    let mut scopes = ["openid", "profile", "email", "offline_access"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if project_audiences {
+        scopes.push("urn:zitadel:iam:org:projects:roles".into());
+        scopes.push(format!("urn:zitadel:iam:org:project:id:{audience}:aud"));
+    }
+    scopes
+}
+
+fn token_verifier(
+    settings: OidcSettings,
+    strategy: VerificationStrategy,
+) -> anyhow::Result<ExternalTokenVerifier> {
+    Ok(match strategy {
+        VerificationStrategy::Jwt => ExternalTokenVerifier::Jwt(JwtTokenVerifier::new(settings)?),
+        VerificationStrategy::Introspection(credential) => {
+            ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(settings, credential)?)
+        }
+    })
+}
+
+fn exact_host(headers: &HeaderMap, expected: &str) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    hosts.next().and_then(|v| v.to_str().ok()) == Some(expected) && hosts.next().is_none()
+}
+
+fn matching_optional_origin(headers: &HeaderMap, expected: &str) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    if let Some(value) = origins.next()
+        && value.to_str().ok() != Some(expected)
+    {
+        return false;
+    }
+    origins.next().is_none()
+}
+
 impl GatewayAuth {
+    fn isolated_test() -> Self {
+        Self {
+            verifier: None,
+            public_origin: None,
+            issuer: None,
+            audience: None,
+            project_audiences: false,
+            scopes: Vec::new(),
+            telemetry: GatewayTelemetry::default(),
+        }
+    }
+
     pub fn new(config: Option<IdentityConfig>) -> anyhow::Result<Self> {
         let Some(config) = config else {
-            return Ok(Self {
-                verifier: None,
-                public_origin: None,
-                issuer: None,
-                audience: None,
-                project_audiences: false,
-                scopes: Vec::new(),
-                telemetry: GatewayTelemetry::default(),
-            }); // Only the isolated test mode may omit OIDC.
+            return Ok(Self::isolated_test()); // Only isolated tests may omit OIDC.
         };
         let settings = config.settings;
         let issuer = settings.issuer.clone();
         let audience = settings.audience.clone();
         let project_audiences = matches!(settings.roles_format, RolesFormat::OrganizationGrants);
-        let mut scopes: Vec<String> = ["openid", "profile", "email", "offline_access"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if project_audiences {
-            scopes.push("urn:zitadel:iam:org:projects:roles".into());
-            scopes.push(format!("urn:zitadel:iam:org:project:id:{audience}:aud"));
-        }
-        let verifier = match config.strategy {
-            VerificationStrategy::Jwt => {
-                ExternalTokenVerifier::Jwt(JwtTokenVerifier::new(settings)?)
-            }
-            VerificationStrategy::Introspection(credential) => {
-                ExternalTokenVerifier::Introspection(IntrospectionVerifier::new(
-                    settings, credential,
-                )?)
-            }
-        };
+        let scopes = oauth_scopes(&audience, project_audiences);
+        let verifier = token_verifier(settings, config.strategy)?;
         Ok(Self {
             verifier: Some(verifier),
             public_origin: Some(config.origin),
@@ -124,22 +151,14 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 impl GatewayAuth {
     /// Exact MCP Host/Origin policy derived from the public URL.
     pub fn validate_mcp_headers(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
-        let Some(host) = self.public_origin.as_ref().map(PublicOrigin::host) else {
-            // Loopback-only test without OAuth has no public resource URL.
-            // The route will still fail closed with 401 for every bearer.
+        let Some(origin) = self.public_origin.as_ref() else {
+            // Loopback tests without OAuth still reject public bearer admission.
             return Ok(());
         };
-        let mut hosts = headers.get_all(header::HOST).iter();
-        if hosts.next().and_then(|v| v.to_str().ok()) != Some(host) || hosts.next().is_some() {
+        if !exact_host(headers, origin.host()) {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
-        let mut origins = headers.get_all(header::ORIGIN).iter();
-        if let Some(value) = origins.next()
-            && value.to_str().ok() != self.public_origin.as_ref().map(PublicOrigin::url)
-        {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        if origins.next().is_some() {
+        if !matching_optional_origin(headers, origin.url()) {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(())
@@ -210,38 +229,34 @@ impl GatewayAuth {
 mod tests {
     use super::*;
 
+    fn assert_reasons(auth: &GatewayAuth, reasons: &[&'static str], status: StatusCode) {
+        for &reason in reasons {
+            assert_eq!(
+                auth.token_failure_status(&TokenError { reason }),
+                status,
+                "{reason}"
+            );
+        }
+    }
+
+    const PROVIDER_OUTAGES: &[&str] = &[
+        "provider_unavailable",
+        "discovery_failed",
+        "introspection_failed",
+        "invalid_machine_credential",
+    ];
+    const REJECTED_TOKENS: &[&str] = &[
+        "invalid_token",
+        "expired",
+        "invalid_signature",
+        "invalid_issuer",
+    ];
+
     #[test]
     fn provider_outage_is_distinct_from_rejected_bearer() {
         let auth = GatewayAuth::new(None).unwrap();
-        for reason in [
-            "provider_unavailable",
-            "discovery_failed",
-            "introspection_failed",
-            "invalid_machine_credential",
-        ] {
-            assert_eq!(
-                auth.token_failure_status(&TokenError { reason }),
-                StatusCode::SERVICE_UNAVAILABLE,
-                "{reason}"
-            );
-        }
-        assert_eq!(
-            auth.token_failure_status(&TokenError {
-                reason: "missing_grant",
-            }),
-            StatusCode::FORBIDDEN
-        );
-        for reason in [
-            "invalid_token",
-            "expired",
-            "invalid_signature",
-            "invalid_issuer",
-        ] {
-            assert_eq!(
-                auth.token_failure_status(&TokenError { reason }),
-                StatusCode::UNAUTHORIZED,
-                "{reason}"
-            );
-        }
+        assert_reasons(&auth, PROVIDER_OUTAGES, StatusCode::SERVICE_UNAVAILABLE);
+        assert_reasons(&auth, &["missing_grant"], StatusCode::FORBIDDEN);
+        assert_reasons(&auth, REJECTED_TOKENS, StatusCode::UNAUTHORIZED);
     }
 }

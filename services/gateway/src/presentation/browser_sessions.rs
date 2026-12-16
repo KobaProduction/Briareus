@@ -9,8 +9,8 @@ use crate::application::{
         LoginLocale, LoginOptions, ReturnTarget,
     },
     browser_session::{
-        AuthorizedSession, BrowserSessionService, LogoutFailure, SESSION_TTL, SessionError,
-        TICKET_PREFIX, TRANSACTION_TTL, valid_id,
+        AuthorizedSession, BrowserSessionService, CompletedLogin, LogoutFailure, SESSION_TTL,
+        SessionError, SessionLease, TICKET_PREFIX, TRANSACTION_TTL, valid_id,
     },
 };
 use crate::infrastructure::{oidc_client::GatewayOidcClient, telemetry::GatewayTelemetry};
@@ -68,19 +68,23 @@ pub fn session_failure(status: StatusCode) -> Response {
     }
 }
 
+fn cookie_value<'a>(part: &'a str, name: &str) -> Option<&'a str> {
+    let (key, value) = part.trim().split_once('=')?;
+    (key == name).then_some(value)
+}
+
 fn cookie(headers: &HeaderMap, name: &str) -> Result<Option<String>, StatusCode> {
     let mut found = None;
     for raw in headers.get_all(header::COOKIE) {
         let raw = raw.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
         for part in raw.split(';') {
-            if let Some((key, value)) = part.trim().split_once('=')
-                && key == name
-            {
-                if found.is_some() || !valid_id(value) {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                found = Some(value.to_owned());
+            let Some(value) = cookie_value(part, name) else {
+                continue;
+            };
+            if found.is_some() || !valid_id(value) {
+                return Err(StatusCode::UNAUTHORIZED);
             }
+            found = Some(value.to_owned());
         }
     }
     Ok(found)
@@ -146,6 +150,24 @@ impl From<LoginFailure> for CallbackFailure {
     }
 }
 
+fn provider_denial_code(denial: AuthorizationDenial) -> &'static str {
+    match denial {
+        AuthorizationDenial::AccessDenied => "accessDenied",
+        AuthorizationDenial::LoginRequired => "loginRequired",
+        AuthorizationDenial::InteractionRequired => "interactionRequired",
+        AuthorizationDenial::ProviderUnavailable => "providerUnavailable",
+        AuthorizationDenial::Other => "callback",
+    }
+}
+
+fn exchange_error_code(error: ExchangeFailure) -> &'static str {
+    match error {
+        ExchangeFailure::MissingGrant => "accessDenied",
+        ExchangeFailure::ProviderUnavailable => "providerUnavailable",
+        _ => "verificationFailed",
+    }
+}
+
 fn login_failure_response(error: CallbackFailure) -> (&'static str, &'static str) {
     let CallbackFailure::Login(error) = error else {
         return ("callback", "missing_or_invalid_transaction_cookie");
@@ -156,24 +178,11 @@ fn login_failure_response(error: CallbackFailure) -> (&'static str, &'static str
         LoginFailure::InvalidTransaction => ("callback", "transaction_state_or_issuer"),
         LoginFailure::ExpiredDuringExchange => ("callback", "transaction_expired_during_exchange"),
         LoginFailure::Capacity => ("providerUnavailable", "capacity"),
-        LoginFailure::ProviderDenied(denial) => {
-            let code = match denial {
-                AuthorizationDenial::AccessDenied => "accessDenied",
-                AuthorizationDenial::LoginRequired => "loginRequired",
-                AuthorizationDenial::InteractionRequired => "interactionRequired",
-                AuthorizationDenial::ProviderUnavailable => "providerUnavailable",
-                AuthorizationDenial::Other => "callback",
-            };
-            (code, "provider_authorization_denied")
-        }
-        LoginFailure::Exchange(error) => {
-            let code = match error {
-                ExchangeFailure::MissingGrant => "accessDenied",
-                ExchangeFailure::ProviderUnavailable => "providerUnavailable",
-                _ => "verificationFailed",
-            };
-            (code, error.reason())
-        }
+        LoginFailure::ProviderDenied(denial) => (
+            provider_denial_code(denial),
+            "provider_authorization_denied",
+        ),
+        LoginFailure::Exchange(error) => (exchange_error_code(error), error.reason()),
     }
 }
 
@@ -267,6 +276,28 @@ impl BrowserSessions {
                 }))
     }
 
+    fn session_view(session: AuthorizedSession) -> Response {
+        no_store(
+            Json(SessionView {
+                authenticated: true,
+                subject: session.principal.subject,
+                display_name: session.principal.display_name,
+                locale: session.locale,
+                expires_at: session.principal.expires_at,
+                csrf_token: session.csrf,
+            })
+            .into_response(),
+        )
+    }
+
+    async fn session_reply(&self, headers: &HeaderMap) -> Response {
+        match self.authorize(headers, false).await {
+            Ok(Some(session)) => Self::session_view(session),
+            Ok(None) => failure(StatusCode::UNAUTHORIZED),
+            Err(status) => failure(status),
+        }
+    }
+
     pub async fn route(&self, request: Request<Body>) -> Response {
         let (parts, _) = request.into_parts();
         let method = &parts.method;
@@ -277,21 +308,7 @@ impl BrowserSessions {
         match (method, path) {
             (&Method::GET, LOGIN) => self.login(&parts.headers, parts.uri.query()),
             (&Method::GET, CALLBACK) => self.callback(&parts.headers, parts.uri.query()).await,
-            (&Method::GET, SESSION) => match self.authorize(&parts.headers, false).await {
-                Ok(Some(session)) => no_store(
-                    Json(SessionView {
-                        authenticated: true,
-                        subject: session.principal.subject,
-                        display_name: session.principal.display_name,
-                        locale: session.locale,
-                        expires_at: session.principal.expires_at,
-                        csrf_token: session.csrf,
-                    })
-                    .into_response(),
-                ),
-                Ok(None) => failure(StatusCode::UNAUTHORIZED),
-                Err(status) => failure(status),
-            },
+            (&Method::GET, SESSION) => self.session_reply(&parts.headers).await,
             (&Method::POST, LOGOUT) => self.logout(&parts.headers),
             _ => no_store(StatusCode::METHOD_NOT_ALLOWED.into_response()),
         }
@@ -332,6 +349,18 @@ impl BrowserSessions {
         session_status(error)
     }
 
+    fn completed_response(&self, completed: CompletedLogin) -> Response {
+        let mut response = redirect(completed.return_to.as_str());
+        self.set_cookie(&mut response, self.pending_cookie(), "", 0);
+        self.set_cookie(
+            &mut response,
+            self.session_cookie(),
+            &completed.id,
+            SESSION_TTL.as_secs(),
+        );
+        response
+    }
+
     async fn callback(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
         let (Ok(Some(id)), Ok(callback)) = (
             cookie(headers, self.pending_cookie()),
@@ -348,15 +377,7 @@ impl BrowserSessions {
             Ok(completed) => completed,
             Err(error) => return self.callback_error(error.into()),
         };
-        let mut response = redirect(completed.return_to.as_str());
-        self.set_cookie(&mut response, self.pending_cookie(), "", 0);
-        self.set_cookie(
-            &mut response,
-            self.session_cookie(),
-            &completed.id,
-            SESSION_TTL.as_secs(),
-        );
-        response
+        self.completed_response(completed)
     }
 
     fn logout(&self, headers: &HeaderMap) -> Response {
@@ -406,36 +427,47 @@ impl BrowserSessions {
             .map_err(|error| self.session_failure(error, "ticket_verification"))
     }
 
+    fn has_private_ticket_bearer(headers: &HeaderMap) -> bool {
+        headers.get_all(header::AUTHORIZATION).iter().any(|value| {
+            value.to_str().ok().is_some_and(|value| {
+                value
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|token| token.starts_with(TICKET_PREFIX))
+            })
+        })
+    }
+
+    async fn api_lease(
+        &self,
+        headers: &mut HeaderMap,
+        unsafe_method: bool,
+    ) -> Result<Option<SessionLease>, StatusCode> {
+        let Some(session) = self.authorize(headers, unsafe_method).await? else {
+            return Ok(None);
+        };
+        let csrf = one_header(headers, header::HeaderName::from_static(CSRF_HEADER));
+        if unsafe_method && csrf.is_none() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if !csrf.is_some_and(|value| session.matches_csrf(value)) {
+            return Err(StatusCode::CONFLICT);
+        }
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", session.ticket)).expect("opaque ticket"),
+        );
+        Ok(Some(session.lease))
+    }
+
     pub async fn prepare_api(&self, request: &mut Request<Body>) -> Result<(), StatusCode> {
         let method = request.method();
         let unsafe_method = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
         let headers = request.headers_mut();
-        if headers.get_all(header::AUTHORIZATION).iter().any(|v| {
-            v.to_str().ok().is_some_and(|v| {
-                v.split_whitespace()
-                    .nth(1)
-                    .is_some_and(|token| token.starts_with(TICKET_PREFIX))
-            })
-        }) {
+        if Self::has_private_ticket_bearer(headers) {
             return Err(StatusCode::UNAUTHORIZED);
         }
-        let lease = if let Some(session) = self.authorize(headers, unsafe_method).await? {
-            let csrf = one_header(headers, header::HeaderName::from_static(CSRF_HEADER));
-            if unsafe_method && csrf.is_none() {
-                return Err(StatusCode::FORBIDDEN);
-            }
-            if !csrf.is_some_and(|value| session.matches_csrf(value)) {
-                return Err(StatusCode::CONFLICT);
-            }
-            headers.insert(
-                header::AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {}", session.ticket))
-                    .expect("opaque ticket"),
-            );
-            Some(session.lease)
-        } else {
-            None
-        };
+        let lease = self.api_lease(headers, unsafe_method).await?;
         self.strip_gateway_cookies(headers);
         headers.remove(CSRF_HEADER);
         if let Some(lease) = lease {
