@@ -20,6 +20,11 @@ it does not copy secret token material into the owner policy. Missing or invalid
 owner policy causes a conservative error rather than a permissive Panel fallback.
 The Panel remains an administrative client of the Hand's revisioned private API.
 
+Page navigation and lifecycle observations are delivered on bounded per-CDP-session
+queues. A busy unrelated tab cannot overflow another tab's `browser_wait`
+queue; a real lag of the selected session still returns `event_loss` as a
+transport error, without inventing success or retrying navigation.
+
 The internal idle reaper never initiates a CDP connection or recovery. Real
 background failures use the Hand's shared OTLP logger, with fixed component
 and failure-category labels; recurring identical failures are reported at

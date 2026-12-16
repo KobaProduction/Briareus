@@ -267,7 +267,7 @@ impl PageConnection {
             return Ok(());
         }
         let binding = format!("__briareusActivity_{}", uuid::Uuid::new_v4().simple());
-        let events = self.cdp.events();
+        let events = self.cdp.page_events(&self.id);
         let source = activity_script(&binding);
         self.enable_activity_binding(&binding).await?;
         self.install_activity_script(&binding, &source).await?;
@@ -298,7 +298,7 @@ impl PageConnection {
             cdp: self.cdp.clone(),
             id: self.id.clone(),
             timeout: self.timeout,
-            events: self.cdp.events(),
+            events: self.cdp.page_events(&self.id),
             _connection: self.clone(),
             _guard: guard,
         }
@@ -566,7 +566,7 @@ impl PageSession {
 
     pub async fn navigate(&mut self, url: &str) -> Result<Option<u16>> {
         let until = Instant::now() + self.timeout;
-        self.events = self.cdp.events();
+        self.events = self.cdp.page_events(&self.id);
         let reply = self
             .call_until("Page.navigate", json!({"url":url}), until)
             .await?;
@@ -582,7 +582,7 @@ impl PageSession {
     }
     pub async fn reload(&mut self) -> Result<Option<u16>> {
         let until = Instant::now() + self.timeout;
-        self.events = self.cdp.events();
+        self.events = self.cdp.page_events(&self.id);
         let frame = self
             .call_until("Page.getFrameTree", json!({}), until)
             .await?;
@@ -601,7 +601,7 @@ impl PageSession {
             .call_until("Page.getFrameTree", json!({}), until)
             .await?;
         let (frame_id, previous) = root_navigation_ids(&frame)?;
-        self.events = self.cdp.events();
+        self.events = self.cdp.page_events(&self.id);
         self.navigate_history_entry(entry, until).await?;
         self.wait_new_document(&frame_id, &previous, until).await?;
         Ok(())
@@ -664,7 +664,7 @@ impl PageSession {
         }
     }
     pub fn events(&self) -> broadcast::Receiver<Event> {
-        self.cdp.events()
+        self.cdp.page_events(&self.id)
     }
     pub fn frame_events(&self) -> broadcast::Receiver<Event> {
         self.cdp.frame_events()
@@ -746,7 +746,7 @@ impl PageSession {
     }
 
     async fn reset_lifecycle_events(&mut self, until: Instant) -> Result<()> {
-        self.events = self.cdp.events();
+        self.events = self.cdp.page_events(&self.id);
         self.call_until(
             "Page.setLifecycleEventsEnabled",
             json!({"enabled":false}),

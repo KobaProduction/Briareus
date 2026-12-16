@@ -31,6 +31,40 @@ use crate::{
 
 const FORK: &str = "fork_repository";
 
+fn classify_github_agent_denial(provider: Provider, error: HandError) -> HandError {
+    if provider == Provider::GitHub && matches!(error, HandError::Forbidden) {
+        error.provider_rejection()
+    } else {
+        error
+    }
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::*;
+
+    #[test]
+    fn github_agent_permission_denial_is_a_rejection_not_a_hand_failure() {
+        let denial = classify_github_agent_denial(Provider::GitHub, HandError::Forbidden);
+        assert!(denial.is_caller_rejection());
+        assert!(matches!(denial.root_cause(), HandError::Forbidden));
+        assert_eq!(denial.to_string(), HandError::Forbidden.to_string());
+
+        for error in [
+            HandError::Transport,
+            HandError::UpstreamStatus(503),
+            HandError::InvalidResponse,
+            HandError::Unauthorized,
+        ] {
+            assert!(!classify_github_agent_denial(Provider::GitHub, error).is_caller_rejection());
+        }
+        assert!(
+            !classify_github_agent_denial(Provider::GitLab, HandError::Forbidden)
+                .is_caller_rejection()
+        );
+    }
+}
+
 fn catalog(provider: Provider) -> Vec<Tool> {
     let source = match provider {
         Provider::GitHub => include_str!("github_tools.json"),
@@ -128,6 +162,40 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
             .map_err(|_| HandError::Invalid("invalid fork arguments".into()))?;
         let result = self.application.fork_repository(input).await?;
         serde_json::to_value(result).map_err(|_| HandError::InvalidResponse)
+    }
+
+    async fn execute_traced(
+        &self,
+        name: &str,
+        arguments: Value,
+        started: Instant,
+    ) -> (Result<Value, HandError>, RuntimePolicy) {
+        let account_id = arguments
+            .get("account_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let provider = self.application.provider();
+        let local = matches!(name, "authorize_local_git" | "push_local_git");
+        let policy_result = self.current_policy(local.then_some(account_id)).await;
+        let policy_unavailable = policy_result.is_err();
+        let policy = policy_result.unwrap_or_default();
+        let result = self
+            .telemetry
+            .instrument_tool(provider.id(), name, started, async {
+                if policy_unavailable && (local || policy.is_source_mutation(provider, name)) {
+                    Err(HandError::Runtime(
+                        "owner-local Git mutation policy unavailable; operation denied",
+                    ))
+                } else if let Some(denial) = policy.denial(provider, name) {
+                    Err(HandError::Invalid(denial.message(provider).into()))
+                } else {
+                    self.dispatch(name, arguments, &policy)
+                        .await
+                        .map_err(|error| classify_github_agent_denial(provider, error))
+                }
+            })
+            .await;
+        (result, policy)
     }
 }
 
@@ -272,30 +340,8 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
                 .unwrap_or("unknown_tool")
         };
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let account_id = arguments
-            .get("account_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         let provider = self.application.provider();
-        let local = matches!(name, "authorize_local_git" | "push_local_git");
-        let policy_result = self.current_policy(local.then_some(account_id)).await;
-        let policy_unavailable = policy_result.is_err();
-        let policy = policy_result.unwrap_or_default();
-        let scope = provider.id();
-        let result = self
-            .telemetry
-            .instrument_tool(scope, name, started, async {
-                if policy_unavailable && (local || policy.is_source_mutation(provider, name)) {
-                    Err(HandError::Runtime(
-                        "owner-local Git mutation policy unavailable; operation denied",
-                    ))
-                } else if let Some(denial) = policy.denial(provider, name) {
-                    Err(HandError::Invalid(denial.message(provider).into()))
-                } else {
-                    self.dispatch(name, arguments.clone(), &policy).await
-                }
-            })
-            .await;
+        let (result, policy) = self.execute_traced(name, arguments, started).await;
         let reply = match result {
             Ok(value) => {
                 let mut reply = if name == workflow::TOOL {

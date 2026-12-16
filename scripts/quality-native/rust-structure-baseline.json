@@ -289,12 +289,6 @@
       "max_nesting": 2,
       "args": 0
     },
-    "shared/git/src/mcp.rs::SourceControlMcp::call_tool#0": {
-      "lines": 93,
-      "branch_score": 23,
-      "max_nesting": 3,
-      "args": 3
-    },
     "shared/git/tests/mcp_contract.rs::shared_runtime_preserves_wire_shape_and_rechecks_selected_account#0": {
       "lines": 180,
       "branch_score": 23,

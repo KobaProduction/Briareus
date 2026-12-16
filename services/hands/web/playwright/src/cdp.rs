@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -51,6 +51,7 @@ pub enum CdpError {
 
 type Result<T> = std::result::Result<T, CdpError>;
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type SessionEventSenders = Arc<Mutex<HashMap<String, broadcast::Sender<Event>>>>;
 
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -201,6 +202,7 @@ struct Pending {
 struct Inner {
     requests: mpsc::Sender<Request>,
     events: broadcast::Sender<Event>,
+    session_events: SessionEventSenders,
     download_events: broadcast::Sender<Event>,
     frame_events: broadcast::Sender<Event>,
     target_events: broadcast::Sender<Event>,
@@ -220,6 +222,7 @@ impl Inner {
         Self {
             requests,
             events: streams.events.clone(),
+            session_events: streams.session_events.clone(),
             download_events: streams.download_events.clone(),
             frame_events: streams.frame_events.clone(),
             target_events: streams.target_events.clone(),
@@ -343,6 +346,10 @@ impl Cdp {
         self.0.events.subscribe()
     }
 
+    pub fn page_events(&self, session_id: &str) -> broadcast::Receiver<Event> {
+        session_receiver(&self.0.session_events, session_id)
+    }
+
     pub fn response_count(&self) -> u64 {
         self.0.response_count.load(Ordering::Acquire)
     }
@@ -449,6 +456,7 @@ async fn detach_orphan(
 
 struct EventStreams {
     events: broadcast::Sender<Event>,
+    session_events: SessionEventSenders,
     download_events: broadcast::Sender<Event>,
     frame_events: broadcast::Sender<Event>,
     target_events: broadcast::Sender<Event>,
@@ -472,6 +480,15 @@ fn orphan_session(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn session_receiver(senders: &SessionEventSenders, id: &str) -> broadcast::Receiver<Event> {
+    let mut sessions = senders.lock().expect("CDP session event map");
+    sessions.retain(|_, stream| stream.receiver_count() > 0);
+    sessions
+        .entry(id.to_owned())
+        .or_insert_with(|| broadcast::channel(EVENT_QUEUE).0)
+        .subscribe()
+}
+
 impl EventStreams {
     fn new() -> Self {
         let (events, _) = broadcast::channel(EVENT_QUEUE);
@@ -480,6 +497,7 @@ impl EventStreams {
         let (target_events, _) = broadcast::channel(EVENT_QUEUE);
         Self {
             events,
+            session_events: Arc::new(Mutex::new(HashMap::new())),
             download_events,
             frame_events,
             target_events,
@@ -521,6 +539,23 @@ impl EventStreams {
         }
         let event = event_from_reply(method, value);
         self.lifecycle_event(method, &event);
+
+        // A tab's navigation/lifecycle observer must not lose state because
+        // unrelated tabs flooded the browser-wide CDP socket.
+        if !matches!(
+            method,
+            "Page.screencastFrame" | "Browser.downloadWillBegin" | "Browser.downloadProgress"
+        ) && let Some(id) = event.session_id.as_deref()
+        {
+            let mut sessions = self.session_events.lock().expect("CDP session event map");
+            if let Some(stream) = sessions.get(id) {
+                if stream.receiver_count() > 0 {
+                    let _ = stream.send(event.clone());
+                } else {
+                    sessions.remove(id);
+                }
+            }
+        }
         let _ = destination.send(event);
         true
     }
@@ -864,5 +899,52 @@ mod tests {
         }
         let endpoint = Endpoint::parse("https://chromium.example:9222").unwrap();
         assert!(endpoint.page_ws("../browser/abc").is_err());
+    }
+
+    #[test]
+    fn unrelated_tab_bursts_never_overflow_a_page_event_stream() {
+        let streams = EventStreams::new();
+        let mut selected = session_receiver(&streams.session_events, "selected");
+        let mut unrelated = session_receiver(&streams.session_events, "unrelated");
+        for _ in 0..EVENT_QUEUE + 32 {
+            assert!(streams.publish(
+                "Page.lifecycleEvent",
+                &json!({"sessionId":"unrelated","params":{"name":"networkIdle"}}),
+                100,
+            ));
+        }
+        assert!(matches!(
+            selected.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            unrelated.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
+        assert!(streams.publish(
+            "Page.lifecycleEvent",
+            &json!({"sessionId":"selected","params":{"name":"networkIdle"}}),
+            100,
+        ));
+        let delivered = selected.try_recv().expect("selected page event");
+        assert_eq!(delivered.session_id.as_deref(), Some("selected"));
+        assert_eq!(delivered.params["name"], "networkIdle");
+    }
+
+    #[test]
+    fn genuine_selected_tab_event_loss_is_not_downgraded() {
+        let streams = EventStreams::new();
+        let mut selected = session_receiver(&streams.session_events, "selected");
+        for _ in 0..EVENT_QUEUE + 1 {
+            assert!(streams.publish(
+                "Page.lifecycleEvent",
+                &json!({"sessionId":"selected","params":{"name":"networkIdle"}}),
+                100,
+            ));
+        }
+        assert!(matches!(
+            selected.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
     }
 }

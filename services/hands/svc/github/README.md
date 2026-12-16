@@ -49,6 +49,11 @@ and upstream GitHub permissions enforce access. The independent reviewer
 account remains selectable without a duplicate MCP surface. The old
 `github_agent_*` and `github_reviewer_*` tool names are not published.
 
+An explicit GitHub `Forbidden` for a selected agent account remains a rejected MCP
+operation with the same caller-visible denial, but its telemetry is classified
+as `caller_rejected` rather than an application ERROR. This does not bypass
+GitHub permissions or conceal transport, unexpected HTTP status or server failures.
+
 The consolidated public operations are:
 
 - `add_issue_comment` handles top-level comments on issues and pull requests.
