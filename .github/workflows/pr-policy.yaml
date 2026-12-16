@@ -1,11 +1,12 @@
-name: PR Policy
+name: Pull Request Policy
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, v1]
 
 jobs:
   same-repository-head:
+    name: Require same-repository pull request
     runs-on: ubuntu-latest
     steps:
       - name: Reject fork/cross-repository PRs

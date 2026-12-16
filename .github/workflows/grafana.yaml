@@ -1,10 +1,11 @@
-name: Grafana Contracts
+name: Grafana CI
 
 on:
   pull_request:
     branches: [v1]
     paths:
       - 'shared/hand-core/**'
+      - 'shared/provider-accounts/**'
       - 'shared/contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/mcp-runtime/**'
@@ -16,6 +17,7 @@ on:
     branches: [v1]
     paths:
       - 'shared/hand-core/**'
+      - 'shared/provider-accounts/**'
       - 'shared/contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/mcp-runtime/**'
@@ -34,6 +36,7 @@ concurrency:
 
 jobs:
   grafana-contracts:
+    name: Format, lint, test and build Grafana
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,14 +54,19 @@ jobs:
           echo "BRIAREUS_TEST_PG_BIN_DIR=$PG_BIN" >> "$GITHUB_ENV"
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path services/hands/observability/grafana/Cargo.toml
-      - name: Run frozen native Rust unit and executable MCP/provider wire tests, then lints
+      - name: Run Grafana and shared Rust tests and Clippy
         run: |
           cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml
           cargo test --locked --manifest-path shared/contracts/grafana/Cargo.toml
           cargo test --locked --manifest-path shared/tool-permissions/Cargo.toml
           cargo test --manifest-path shared/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/observability/grafana/Cargo.toml -- -D warnings
-      - name: Verify native PostgreSQL owner policy migration
-        run: cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml postgres_legacy_transfer_and_independent_policy -- --ignored
+      - name: Test PostgreSQL policy upgrade and fresh installation
+        run: |
+          manifest=services/hands/observability/grafana/Cargo.toml
+          cargo test --locked --manifest-path "$manifest" --bin briareus-grafana policy_store::tests::postgres_ -- --ignored --list | tee /tmp/grafana-postgres-tests.txt
+          grep -Fx 'policy_store::tests::postgres_forward_upgrade_preserves_policy_and_removes_retired_column: test' /tmp/grafana-postgres-tests.txt
+          grep -Fx 'policy_store::tests::postgres_fresh_install_uses_only_current_schema: test' /tmp/grafana-postgres-tests.txt
+          cargo test --locked --manifest-path "$manifest" --bin briareus-grafana policy_store::tests::postgres_ -- --ignored
       - name: Build Grafana
         run: cargo build --locked --manifest-path services/hands/observability/grafana/Cargo.toml

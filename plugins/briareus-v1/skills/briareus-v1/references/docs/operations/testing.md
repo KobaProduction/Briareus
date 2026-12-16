@@ -49,6 +49,25 @@ mandatory PostgreSQL test for the `postgresql` and `both` modes. The CI selectio
 native Rust; no Python or uv toolchain is installed by Briareus's main CI.
 Do not skip the full suite merely because native checks succeed.
 
+### CI naming and ownership
+
+Service and shared-library validation workflows use the owner name followed
+by `CI`: they cover formatting, lint, tests and applicable builds. A
+cross-service integration workflow names the participating services.
+Publishing and pull request policy workflows name their actual action.
+Keep workflow file paths and existing job keys stable where they are used
+as external check identifiers. The GitHub Hand's existing required checks
+`test` and `docker` remain unchanged: the former validates repository
+source and the latter validates Compose entrypoints using the real Docker
+Compose parser, without building or deploying production images.
+
+[Server CI](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/server.yaml) covers the Server owner
+and its dependencies. The [Server and Control Panel Integration CI](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/server-panel-integration.yaml)
+runs only the isolated administrative consumer scenario on changes to
+either participant or their dependencies, not the entire Server owner
+suite on every API change. This is a test dependency, never a runtime
+dependency.
+
 See [test README](https://github.com/KobaProduction/Briareus/blob/v1/tests/README.md), [API database modes](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/tests/README.md), [source workflows](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/ci.yaml), and [deployment](deployment.md). Do not claim CI checks or a running container prove browser login or database contents.
 
 ## Implementation languages

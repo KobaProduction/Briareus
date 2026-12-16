@@ -1,4 +1,4 @@
-name: Gateway Contracts
+name: Gateway CI
 
 on:
   pull_request:
@@ -11,14 +11,14 @@ on:
       - 'shared/git/**'
       - 'shared/mcp-runtime/**'
       - 'shared/hand-core/**'
+      - 'shared/provider-accounts/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
-      - 'shared/cache/**'
       - 'shared/contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/contracts/skills/**'
+      - 'shared/skills-registry/**'
       - 'services/control-panel/api/**'
-      - 'services/control-panel/ui/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/gateway.yaml'
   push:
@@ -31,14 +31,14 @@ on:
       - 'shared/git/**'
       - 'shared/mcp-runtime/**'
       - 'shared/hand-core/**'
+      - 'shared/provider-accounts/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
-      - 'shared/cache/**'
       - 'shared/contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/contracts/skills/**'
+      - 'shared/skills-registry/**'
       - 'services/control-panel/api/**'
-      - 'services/control-panel/ui/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/gateway.yaml'
   workflow_dispatch:
@@ -52,6 +52,7 @@ concurrency:
 
 jobs:
   gateway-contracts:
+    name: Test, lint and build Gateway and integrations
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

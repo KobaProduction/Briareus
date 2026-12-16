@@ -1,4 +1,4 @@
-name: Frontend
+name: Control Panel UI CI
 
 on:
   push:
@@ -21,6 +21,7 @@ concurrency:
 
 jobs:
   frontend:
+    name: Test, typecheck and build UI
     runs-on: ubuntu-latest
     defaults:
       run:

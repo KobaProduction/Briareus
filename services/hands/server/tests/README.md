@@ -43,10 +43,19 @@ cleanup, retained job metadata, shared mount behavior, symlink races, and
 streamed HTTPS attachments against an isolated TLS fixture. The fixture
 resolver does not change the production public-address validation.
 
-The native suite also exercises the actual native Control Panel administrative router
-against the Rust endpoint, including overview, job status/tail, cancellation,
-deletion, cleanup and workspace deletion. The native regression suite is the
-Server acceptance authority.
+The Server CI runs the owner suite and builds the Server image without compiling
+the Control Panel API. The separate Server and Control Panel Integration CI
+exercises the native administrative router against an isolated real Server,
+including overview, job status/tail, cancellation, deletion, cleanup and
+workspace deletion. Run the same focused integration locally with the
+disposable PostgreSQL toolchain:
+
+```sh
+cargo test --locked --manifest-path services/hands/server/Cargo.toml --test native_wire server_control_panel_admin_integration -- --ignored --exact
+```
+
+The native regression suites are the Server acceptance authority; the Panel
+consumer check does not create a production dependency on the Panel.
 `native_toolchains.rs` exercises the compiled original-name decorator with
 isolated native executable fixtures: argv/exit/JSON passthrough, explicit
 overrides, managed Cargo build-dir, cleanup leases, private Files paths, native Cargo ownership records,

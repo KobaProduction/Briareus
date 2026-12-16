@@ -1,4 +1,4 @@
-name: Owner Accounts Contracts
+name: Provider Accounts CI
 
 on:
   pull_request:
@@ -6,14 +6,16 @@ on:
     paths:
       - 'shared/provider-accounts/**'
       - 'shared/hand-core/**'
-      - 'scripts/quality-native/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - '.github/workflows/owner-accounts.yaml'
   push:
     branches: [v1]
     paths:
       - 'shared/provider-accounts/**'
       - 'shared/hand-core/**'
-      - 'scripts/quality-native/**'
+      - 'shared/service-discovery/**'
+      - 'shared/telemetry/**'
       - '.github/workflows/owner-accounts.yaml'
   workflow_dispatch:
 
@@ -26,6 +28,7 @@ concurrency:
 
 jobs:
   owner-accounts-contracts:
+    name: Validate Rust and PostgreSQL account storage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +36,7 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - name: Check owner Rust formatting and contracts
+      - name: Format, test and lint provider accounts
         run: |
           cargo fmt --check --manifest-path shared/provider-accounts/Cargo.toml
           cargo test --locked --manifest-path shared/provider-accounts/Cargo.toml

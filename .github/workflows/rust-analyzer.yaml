@@ -1,4 +1,4 @@
-name: Analyzer Rust
+name: Analysis Hands CI
 
 on:
   pull_request:
@@ -36,6 +36,7 @@ concurrency:
 
 jobs:
   native-build:
+    name: Validate ${{ matrix.owner }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -47,7 +48,7 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - name: Check native analyzer
+      - name: Format, test, lint and build selected Hand
         env:
           OWNER: ${{ matrix.owner }}
         run: |
@@ -59,4 +60,4 @@ jobs:
       - name: Build owner image
         env:
           OWNER: ${{ matrix.owner }}
-        run: docker build -f "services/hands/$OWNER/Dockerfile" -t "briareus-$OWNER-contract" .
+        run: docker build -f "services/hands/$OWNER/Dockerfile" -t "briareus-$OWNER-ci" .

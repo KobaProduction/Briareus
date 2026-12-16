@@ -134,3 +134,131 @@ fn native_compose_renderer_is_formatted_linted_tested_and_checked_before_plannin
         "native renderer cannot wait for the plan"
     );
 }
+
+fn workflow(file: &str) -> Value {
+    let source =
+        fs::read_to_string(root().join(".github/workflows").join(file)).expect("workflow source");
+    parse(&source).expect("native workflow YAML must parse")
+}
+
+fn workflow_paths(workflow: &Value, event: &str) -> Vec<String> {
+    workflow["on"][event]["paths"]
+        .as_array()
+        .expect("path-scoped workflow")
+        .iter()
+        .map(|path| path.as_str().expect("path selector").to_owned())
+        .collect()
+}
+
+fn run_commands(workflow: &Value, job: &str) -> String {
+    workflow["jobs"][job]["steps"]
+        .as_array()
+        .expect("workflow job steps")
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_workflow_name(name: &str) {
+    assert!(
+        name == "CI"
+            || name.ends_with(" CI")
+            || name.ends_with(" Policy")
+            || name.starts_with("Publish "),
+        "workflow name must describe its purpose: {name}"
+    );
+}
+
+fn is_workflow_file(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("yaml" | "yml")
+    )
+}
+
+#[test]
+fn workflow_names_describe_validation_or_actual_action() {
+    let directory = root().join(".github/workflows");
+    let mut names = std::collections::BTreeSet::new();
+    for file in fs::read_dir(directory).unwrap() {
+        let path = file.unwrap().path();
+        if !is_workflow_file(&path) {
+            continue;
+        }
+        let model = workflow(path.file_name().unwrap().to_str().unwrap());
+        let name = model["name"].as_str().expect("workflow name");
+        assert_workflow_name(name);
+        assert!(
+            names.insert(name.to_owned()),
+            "duplicate workflow name {name}"
+        );
+    }
+}
+
+#[test]
+fn server_owner_and_panel_consumer_have_distinct_validation_scope() {
+    let owner = workflow("server.yaml");
+    let integration = workflow("server-panel-integration.yaml");
+    for event in ["push", "pull_request"] {
+        let owner_paths = workflow_paths(&owner, event);
+        let integration_paths = workflow_paths(&integration, event);
+        let panel = "services/control-panel/api/**".to_owned();
+        let server = "services/hands/server/**".to_owned();
+        assert!(owner_paths.contains(&server));
+        assert!(!owner_paths.contains(&panel));
+        assert!(integration_paths.contains(&server));
+        assert!(integration_paths.contains(&panel));
+    }
+    let commands = run_commands(&integration, "integration");
+    assert!(commands.contains("server_control_panel_admin_integration -- --ignored --exact"));
+    assert!(!commands.contains("docker build"));
+}
+
+#[test]
+fn provider_account_changes_select_provider_owners() {
+    for file in [
+        "coolify.yaml",
+        "grafana.yaml",
+        "signoz.yaml",
+        "source-control.yaml",
+        "gateway.yaml",
+        "server-panel-integration.yaml",
+    ] {
+        let model = workflow(file);
+        for event in ["push", "pull_request"] {
+            assert!(
+                workflow_paths(&model, event).contains(&"shared/provider-accounts/**".into()),
+                "{file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn required_check_identifiers_have_real_validation() {
+    let ci = workflow("ci.yaml");
+    assert_eq!(ci["name"], "CI");
+    assert!(ci["jobs"]["test"].is_object());
+    assert!(
+        run_commands(&ci, "docker")
+            .contains("scripts/compose-native/Cargo.toml -- --validate-docker")
+    );
+}
+
+#[test]
+fn grafana_postgres_workflow_selects_current_disposable_tests() {
+    let commands = run_commands(&workflow("grafana.yaml"), "grafana-contracts");
+    let source =
+        fs::read_to_string(root().join("services/hands/observability/grafana/src/policy_store.rs"))
+            .unwrap();
+    for name in [
+        "postgres_forward_upgrade_preserves_policy_and_removes_retired_column",
+        "postgres_fresh_install_uses_only_current_schema",
+    ] {
+        assert!(source.contains(&format!("async fn {name}(")));
+        assert!(commands.contains(&format!("policy_store::tests::{name}: test")));
+    }
+    assert!(commands.contains("policy_store::tests::postgres_ -- --ignored"));
+    assert!(!commands.contains("postgres_legacy_transfer_and_independent_policy"));
+}

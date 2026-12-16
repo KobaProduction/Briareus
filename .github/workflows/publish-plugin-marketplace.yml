@@ -1,4 +1,4 @@
-name: Publish Briareus V1 project Skill marketplace
+name: Publish Briareus V1 Skill
 
 on:
   push:
@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   publish:
+    name: Generate, verify and publish Skill
     runs-on: ubuntu-latest
     steps:
       - name: Check out the active V1 branch

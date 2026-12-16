@@ -1,4 +1,4 @@
-name: Serena Contracts
+name: Serena CI
 
 on:
   pull_request:
@@ -30,6 +30,7 @@ concurrency:
 
 jobs:
   serena-contracts:
+    name: Format, lint, test and build Serena
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +54,7 @@ jobs:
           sudo chmod 0644 "$workspace/toolchains/serena/serena_config.yml"
           echo "SERENA_TEST_WORKSPACE=$workspace" >> "$GITHUB_ENV"
           echo "SERENA_TEST_TEMP_ROOT=$workspace" >> "$GITHUB_ENV"
-      - name: Check frozen native Hand and fork-owned private transport
+      - name: Format, lint, test and build Serena with provider fixture
         env:
           SERENA_MANAGED_ENGINE_SCRIPT: ${{ github.workspace }}/serena-provider/src/serena/managed_engine.py
         run: |
@@ -62,4 +63,4 @@ jobs:
           cargo test --locked --features contract-fixture --manifest-path services/hands/serena/Cargo.toml
           cargo build --locked --manifest-path services/hands/serena/Cargo.toml
       - name: Build Rust-only Hand image
-        run: docker build -f services/hands/serena/Dockerfile -t briareus-serena-contract .
+        run: docker build -f services/hands/serena/Dockerfile -t briareus-serena-ci .

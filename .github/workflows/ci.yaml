@@ -120,10 +120,17 @@ jobs:
           cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --native-only services/hands/skills-manager/Cargo.toml
           cargo test --locked --manifest-path services/control-panel/api/Cargo.toml --test native_postgres -- --ignored
 
-      - name: Complete native-only validation
-        run: echo 'All Briareus-owned runtime and validation sources are Rust/TypeScript.'
-
+  # The GitHub Hand consumes the required check names test and docker.
+  # Owner workflows build images; this job verifies the real Compose parser.
   docker:
     runs-on: ubuntu-latest
     steps:
-      - run: echo 'Production image build is owned by Coolify.'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Validate Compose entrypoints using Docker Compose
+        run: cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --validate-docker

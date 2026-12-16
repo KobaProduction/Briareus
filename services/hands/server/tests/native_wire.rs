@@ -1328,6 +1328,12 @@ impl WireHarness {
             "native Panel consumer acceptance failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("test acceptance::server_panel_wire ... ok"),
+            "Panel consumer test did not execute: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 
     async fn wait_shutdown(&mut self) -> std::process::ExitStatus {
@@ -1383,7 +1389,6 @@ impl WireHarness {
         exercise_resources(&mut client).await;
         let fallback = McpClient::connect(format!("{}/mcp", self.url)).await;
         drop(fallback);
-        self.verify_panel_consumer().await;
         self.shutdown().await;
         self.assert_owner_isolation();
         check_telemetry(&self.shared).await;
@@ -1394,4 +1399,14 @@ impl WireHarness {
 async fn full_server_mcp_wire_policy_jobs_skills_audit_and_otel() {
     let mut fixture = WireHarness::start().await;
     fixture.exercise_contract().await;
+}
+
+#[tokio::test]
+#[ignore = "requires building and exercising the independent Control Panel API"]
+async fn server_control_panel_admin_integration() {
+    let mut fixture = WireHarness::start().await;
+    fixture.check_discovery().await;
+    fixture.verify_panel_consumer().await;
+    fixture.shutdown().await;
+    fixture.assert_owner_isolation();
 }

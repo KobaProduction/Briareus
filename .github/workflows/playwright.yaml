@@ -1,4 +1,4 @@
-name: Playwright Contracts
+name: Playwright CI
 
 on:
   pull_request:
@@ -30,6 +30,7 @@ concurrency:
 
 jobs:
   playwright-contracts:
+    name: Format, lint, test and build Playwright
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,11 +38,11 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.95.0
-      - name: Check frozen native runtime and HTTP/CDP/WebSocket contracts
+      - name: Format, lint, test and build Playwright
         run: |
           cargo fmt --check --manifest-path services/hands/web/playwright/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/web/playwright/Cargo.toml -- -D warnings
           cargo test --locked --manifest-path services/hands/web/playwright/Cargo.toml
           cargo build --locked --manifest-path services/hands/web/playwright/Cargo.toml
       - name: Build native owner image
-        run: docker build -f services/hands/web/playwright/Dockerfile -t briareus-playwright-contract .
+        run: docker build -f services/hands/web/playwright/Dockerfile -t briareus-playwright-ci .
