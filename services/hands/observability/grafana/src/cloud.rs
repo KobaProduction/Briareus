@@ -151,160 +151,242 @@ pub struct CloudLoggingQuery {
 fn hundred() -> u32 {
     100
 }
+fn append_cloudwatch_metric_filters<'a>(
+    input: &'a CloudWatchDiscovery,
+    route: &str,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(), HandError> {
+    text(&input.namespace)?;
+    query.push(("namespace", &input.namespace));
+    if route != "metrics" {
+        text(&input.metric_name)?;
+        query.push(("metricName", &input.metric_name));
+    }
+    if route == "dimension-values" {
+        text(&input.dimension_key)?;
+        query.push(("dimensionKey", &input.dimension_key));
+    }
+    Ok(())
+}
+
+fn append_cloudwatch_log_filters<'a>(
+    input: &'a CloudWatchDiscovery,
+    route: &str,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(), HandError> {
+    if route == "log-groups" {
+        optional(&input.prefix)?;
+        query.push(("logGroupNamePrefix", &input.prefix));
+    } else {
+        text(&input.log_group_name)?;
+        query.push(("logGroupName", &input.log_group_name));
+    }
+    Ok(())
+}
+
+fn append_cloudwatch_discovery_filters<'a>(
+    input: &'a CloudWatchDiscovery,
+    route: &str,
+    query: &mut Vec<(&'static str, &'a str)>,
+) -> Result<(), HandError> {
+    match route {
+        "namespaces" => Ok(()),
+        "metrics" | "dimension-keys" | "dimension-values" => {
+            append_cloudwatch_metric_filters(input, route, query)
+        }
+        "log-groups" | "log-group-fields" => append_cloudwatch_log_filters(input, route, query),
+        _ => Err(HandError::Configuration),
+    }
+}
+
+fn cloudwatch_discovery_query<'a>(
+    input: &'a CloudWatchDiscovery,
+    route: &str,
+) -> Result<Vec<(&'static str, &'a str)>, HandError> {
+    text(&input.region)?;
+    let mut query = vec![("region", input.region.as_str())];
+    if !input.account_id_filter.is_empty() {
+        optional(&input.account_id_filter)?;
+        query.push(("accountId", &input.account_id_filter));
+    }
+    append_cloudwatch_discovery_filters(input, route, &mut query)?;
+    Ok(query)
+}
+
+fn cloudwatch_discovery_values(
+    response: &Value,
+    route: &str,
+    account_filter: &str,
+) -> Result<Vec<String>, HandError> {
+    let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+    rows.iter()
+        .map(|row| {
+            let value = &row["value"];
+            let selected = if route == "log-groups" && !account_filter.is_empty() {
+                value["arn"].as_str()
+            } else if matches!(route, "metrics" | "log-groups" | "log-group-fields") {
+                value["name"].as_str()
+            } else {
+                value.as_str()
+            };
+            selected
+                .map(str::to_owned)
+                .ok_or(HandError::InvalidResponse)
+        })
+        .collect()
+}
+
+fn valid_cloudwatch_dimensions(dimensions: &BTreeMap<String, String>) -> bool {
+    dimensions.len() <= 30
+        && dimensions
+            .iter()
+            .all(|(key, value)| key.len() <= 255 && value.len() <= 1024)
+}
+
+fn validate_cloudwatch_query_input(input: &CloudWatchQuery) -> Result<(), HandError> {
+    for value in [
+        &input.region,
+        &input.namespace,
+        &input.metric_name,
+        &input.statistic,
+    ] {
+        text(value)?;
+    }
+    optional(&input.account_filter)?;
+    if input.period == 0 || input.period > 86400 || !valid_cloudwatch_dimensions(&input.dimensions)
+    {
+        return Err(invalid("invalid CloudWatch period or dimensions"));
+    }
+    Ok(())
+}
+
+fn cloudwatch_query_time(input: &CloudWatchQuery) -> Result<(i64, i64), HandError> {
+    validate_cloudwatch_query_input(input)?;
+    let time = range(input.start.as_deref(), input.end.as_deref())?;
+    if (time.1 - time.0) / 1000 / i64::from(input.period) > 10000 {
+        return Err(invalid("CloudWatch point budget exceeded"));
+    }
+    Ok(time)
+}
+
+fn cloudwatch_model(input: &CloudWatchQuery) -> Result<(i64, i64, Value), HandError> {
+    let (start, end) = cloudwatch_query_time(input)?;
+    let dimensions = input
+        .dimensions
+        .iter()
+        .map(|(key, value)| (key, vec![value]))
+        .collect::<BTreeMap<_, _>>();
+    let mut model = json!({
+        "type":"timeSeriesQuery", "namespace":input.namespace,
+        "metricName":input.metric_name, "dimensions":dimensions,
+        "statistic":input.statistic, "period":input.period.to_string(),
+        "region":input.region, "matchExact":true,
+    });
+    if !input.account_filter.is_empty() {
+        model["accountId"] = json!(input.account_filter);
+    }
+    Ok((start, end, model))
+}
+
+fn cloud_logging_discovery_query<'a>(
+    input: &'a CloudLoggingDiscovery,
+    route: &str,
+) -> Result<Vec<(&'static str, &'a str)>, HandError> {
+    match route {
+        "projects" => {
+            optional(&input.query)?;
+            Ok(vec![("query", input.query.as_str())])
+        }
+        "logbuckets" | "logviews" => {
+            text(&input.project_id)?;
+            let mut query = vec![("ProjectId", input.project_id.as_str())];
+            if route == "logviews" {
+                text(&input.bucket_id)?;
+                query.push(("BucketId", input.bucket_id.as_str()));
+            }
+            Ok(query)
+        }
+        _ => Err(HandError::Configuration),
+    }
+}
+
+fn cloud_logging_discovery_values(response: &Value) -> Result<Value, HandError> {
+    if response.is_null() {
+        return Ok(json!([]));
+    }
+    let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+    let values = rows
+        .iter()
+        .map(|row| row.as_str().ok_or(HandError::InvalidResponse))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!(
+        values
+            .into_iter()
+            .filter(|value| !value.trim().is_empty())
+            .collect::<Vec<_>>()
+    ))
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn cloudwatch_discovery(
         &self,
-        p: &CloudWatchDiscovery,
+        input: &CloudWatchDiscovery,
         route: &str,
     ) -> Result<Value, HandError> {
-        text(&p.region)?;
-        let mut q = vec![("region", p.region.as_str())];
-        if !p.account_id_filter.is_empty() {
-            optional(&p.account_id_filter)?;
-            q.push(("accountId", &p.account_id_filter));
-        }
-        match route {
-            "namespaces" => {}
-            "metrics" | "dimension-keys" | "dimension-values" => {
-                text(&p.namespace)?;
-                q.push(("namespace", &p.namespace));
-                if route != "metrics" {
-                    text(&p.metric_name)?;
-                    q.push(("metricName", &p.metric_name));
-                }
-                if route == "dimension-values" {
-                    text(&p.dimension_key)?;
-                    q.push(("dimensionKey", &p.dimension_key));
-                }
-            }
-            "log-groups" => {
-                optional(&p.prefix)?;
-                q.push(("logGroupNamePrefix", &p.prefix));
-            }
-            "log-group-fields" => {
-                text(&p.log_group_name)?;
-                q.push(("logGroupName", &p.log_group_name));
-            }
-            _ => return Err(HandError::Configuration),
-        }
-        let c = typed_client(self, &p.account_id, &p.datasource_uid, "cloudwatch").await?;
-        let data = c
-            .json(
-                Method::GET,
-                &[
-                    "api",
-                    "datasources",
-                    "uid",
-                    &p.datasource_uid,
-                    "resources",
-                    route,
-                ],
-                &q,
-                None,
-            )
-            .await?;
-        let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        let mut items = Vec::new();
-        for row in rows {
-            let v = &row["value"];
-            let s = if route == "log-groups" && !p.account_id_filter.is_empty() {
-                v["arn"].as_str()
-            } else if matches!(route, "metrics" | "log-groups" | "log-group-fields") {
-                v["name"].as_str()
-            } else {
-                v.as_str()
-            };
-            items.push(s.ok_or(HandError::InvalidResponse)?);
-        }
-        Ok(json!(items))
+        let query = cloudwatch_discovery_query(input, route)?;
+        let client =
+            typed_client(self, &input.account_id, &input.datasource_uid, "cloudwatch").await?;
+        let path = [
+            "api",
+            "datasources",
+            "uid",
+            &input.datasource_uid,
+            "resources",
+            route,
+        ];
+        let response = client.json(Method::GET, &path, &query, None).await?;
+        Ok(json!(cloudwatch_discovery_values(
+            &response,
+            route,
+            &input.account_id_filter
+        )?))
     }
-    pub async fn cloudwatch_query(&self, p: &CloudWatchQuery) -> Result<Value, HandError> {
-        for s in [&p.region, &p.namespace, &p.metric_name, &p.statistic] {
-            text(s)?;
-        }
-        optional(&p.account_filter)?;
-        if p.period == 0
-            || p.period > 86400
-            || p.dimensions.len() > 30
-            || p.dimensions
-                .iter()
-                .any(|(k, v)| k.len() > 255 || v.len() > 1024)
-        {
-            return Err(invalid("invalid CloudWatch period or dimensions"));
-        }
-        let t = range(p.start.as_deref(), p.end.as_deref())?;
-        if (t.1 - t.0) / 1000 / i64::from(p.period) > 10000 {
-            return Err(invalid("CloudWatch point budget exceeded"));
-        }
-        let dims = p
-            .dimensions
-            .iter()
-            .map(|(k, v)| (k, vec![v]))
-            .collect::<BTreeMap<_, _>>();
-        let mut model = json!({"type":"timeSeriesQuery","namespace":p.namespace,"metricName":p.metric_name,"dimensions":dims,"statistic":p.statistic,"period":p.period.to_string(),"region":p.region,"matchExact":true});
-        if !p.account_filter.is_empty() {
-            model["accountId"] = json!(p.account_filter);
-        }
-        let c = typed_client(self, &p.account_id, &p.datasource_uid, "cloudwatch").await?;
-        query(&c, &p.datasource_uid, "cloudwatch", t, model).await
+    pub async fn cloudwatch_query(&self, input: &CloudWatchQuery) -> Result<Value, HandError> {
+        let (start, end, model) = cloudwatch_model(input)?;
+        let client =
+            typed_client(self, &input.account_id, &input.datasource_uid, "cloudwatch").await?;
+        query(
+            &client,
+            &input.datasource_uid,
+            "cloudwatch",
+            (start, end),
+            model,
+        )
+        .await
     }
     pub async fn cloud_logging_discovery(
         &self,
-        p: &CloudLoggingDiscovery,
+        input: &CloudLoggingDiscovery,
         route: &str,
     ) -> Result<Value, HandError> {
-        let mut q = Vec::new();
-        match route {
-            "projects" => {
-                optional(&p.query)?;
-                q.push(("query", p.query.as_str()));
-            }
-            "logbuckets" | "logviews" => {
-                text(&p.project_id)?;
-                q.push(("ProjectId", p.project_id.as_str()));
-                if route == "logviews" {
-                    text(&p.bucket_id)?;
-                    q.push(("BucketId", &p.bucket_id));
-                }
-            }
-            _ => return Err(HandError::Configuration),
-        }
-        let c = typed_client(
+        let query = cloud_logging_discovery_query(input, route)?;
+        let client = typed_client(
             self,
-            &p.account_id,
-            &p.datasource_uid,
+            &input.account_id,
+            &input.datasource_uid,
             "googlecloud-logging-datasource",
         )
         .await?;
-        let data = c
-            .json(
-                Method::GET,
-                &[
-                    "api",
-                    "datasources",
-                    "uid",
-                    &p.datasource_uid,
-                    "resources",
-                    route,
-                ],
-                &q,
-                None,
-            )
-            .await?;
-        if data.is_null() {
-            return Ok(json!([]));
-        }
-        let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        let values = rows
-            .iter()
-            .map(|v| v.as_str().ok_or(HandError::InvalidResponse))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(json!(
-            values
-                .into_iter()
-                .filter(|v| !v.trim().is_empty())
-                .collect::<Vec<_>>()
-        ))
+        let path = [
+            "api",
+            "datasources",
+            "uid",
+            &input.datasource_uid,
+            "resources",
+            route,
+        ];
+        let response = client.json(Method::GET, &path, &query, None).await?;
+        cloud_logging_discovery_values(&response)
     }
     pub async fn cloud_logging_query(&self, p: &CloudLoggingQuery) -> Result<Value, HandError> {
         text(&p.project_id)?;

@@ -629,57 +629,53 @@ fn file(root: &Path, relative: &str, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-#[tokio::test]
-#[ignore = "requires pinned external upstream Serena and operator-provisioned language servers"]
-async fn real_upstream_symbols_references_and_edit() {
-    let command =
-        PathBuf::from(std::env::var_os("SERENA_REAL_COMMAND").expect("SERENA_REAL_COMMAND"));
-    assert!(command.is_file());
-    let mut fixture = Fixture::with_engine(2, &command).await;
-    let rust = fixture.folder("alpha");
-    let python = fixture.folder("beta");
+fn create_rust_fixture_project(root: &Path) {
     file(
-        &rust,
+        root,
         ".serena/project.yml",
         "project_name: fixture-rust\nlanguage_servers: [rust]\n",
     );
     file(
-        &rust,
+        root,
         "Cargo.toml",
         "[workspace]\nmembers = [\"libcrate\", \"appcrate\"]\nresolver = \"2\"\n",
     );
     file(
-        &rust,
+        root,
         "libcrate/Cargo.toml",
         "[package]\nname = \"fixture_lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     );
     file(
-        &rust,
+        root,
         "libcrate/src/lib.rs",
         "pub fn shared_value() -> u32 { 41 }\n",
     );
     file(
-        &rust,
+        root,
         "appcrate/Cargo.toml",
         "[package]\nname = \"fixture_app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nfixture_lib = { path = \"../libcrate\" }\n",
     );
     file(
-        &rust,
+        root,
         "appcrate/src/main.rs",
         "use fixture_lib::shared_value;\nfn main() { assert_eq!(shared_value(), 41); }\n",
     );
+}
+
+fn create_python_fixture_project(root: &Path) {
     file(
-        &python,
+        root,
         ".serena/project.yml",
         "project_name: fixture-python\nlanguage_servers: [python]\n",
     );
     file(
-        &python,
+        root,
         "sample.py",
         "def python_fixture_value():\n    return 42\n",
     );
+}
 
-    let client = fixture.connect().await;
+async fn assert_scoped_upstream_catalog(client: &Client) {
     let tools = client.list_all_tools().await.unwrap();
     for name in [
         "get_symbols_overview",
@@ -689,7 +685,7 @@ async fn real_upstream_symbols_references_and_edit() {
     ] {
         let tool = tools
             .iter()
-            .find(|t| t.name == name)
+            .find(|tool| tool.name == name)
             .expect("upstream tool missing");
         assert!(
             tool.input_schema["required"]
@@ -699,11 +695,11 @@ async fn real_upstream_symbols_references_and_edit() {
         );
     }
     assert!(
-        !tools
-            .iter()
-            .any(|t| t.name == "execute_shell_command" || t.name == "activate_project")
+        !tools.iter().any(|tool| {
+            tool.name == "execute_shell_command" || tool.name == "activate_project"
+        })
     );
-    let mut names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+    let mut names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     names.sort_unstable();
     assert_eq!(
         names,
@@ -742,10 +738,11 @@ async fn real_upstream_symbols_references_and_edit() {
         ]
     );
     eprintln!("real upstream: {} scoped tools", tools.len());
-    register(&client, "alpha", &rust).await;
-    register(&client, "beta", &python).await;
+}
+
+async fn assert_rust_symbol_overview(client: &Client) {
     let symbols = success(
-        &client,
+        client,
         "get_symbols_overview",
         json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs"}),
     )
@@ -755,9 +752,21 @@ async fn real_upstream_symbols_references_and_edit() {
         "{}",
         content(&symbols)
     );
+}
+
+async fn assert_cross_crate_references(client: &Client) {
     let mut references = String::new();
     for _ in 0..10 {
-        let result=call(&client,"find_referencing_symbols",json!({"project_id":"alpha","name_path":"shared_value","relative_path":"libcrate/src/lib.rs"})).await;
+        let result = call(
+            client,
+            "find_referencing_symbols",
+            json!({
+                "project_id":"alpha",
+                "name_path":"shared_value",
+                "relative_path":"libcrate/src/lib.rs"
+            }),
+        )
+        .await;
         references = content(&result);
         if result.is_error != Some(true) && references.contains("appcrate/src/main.rs") {
             break;
@@ -768,39 +777,101 @@ async fn real_upstream_symbols_references_and_edit() {
         references.contains("appcrate/src/main.rs"),
         "cross-crate references: {references}"
     );
-    let other = success(
-        &client,
+}
+
+async fn assert_python_symbol_overview(client: &Client) {
+    let symbols = success(
+        client,
         "get_symbols_overview",
         json!({"project_id":"beta","relative_path":"sample.py"}),
     )
     .await;
     assert!(
-        content(&other).contains("python_fixture_value"),
+        content(&symbols).contains("python_fixture_value"),
         "{}",
-        content(&other)
+        content(&symbols)
     );
-    success(&client,"replace_content",json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs","needle":"41","repl":"42","mode":"literal"})).await;
-    assert_eq!(
-        fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
-        "pub fn shared_value() -> u32 { 42 }\n"
-    );
-    let rejected=call(&client,"replace_content",json!({"project_id":"alpha","relative_path":"libcrate/src/lib.rs","needle":"41","repl":"99","mode":"literal"})).await;
+}
+
+async fn assert_edit_rejections(client: &Client, rust: &Path) {
+    let rejected = call(
+        client,
+        "replace_content",
+        json!({
+            "project_id":"alpha","relative_path":"libcrate/src/lib.rs",
+            "needle":"41","repl":"99","mode":"literal"
+        }),
+    )
+    .await;
     assert_eq!(rejected.is_error, Some(true), "{}", content(&rejected));
     assert_eq!(
         fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
         "pub fn shared_value() -> u32 { 42 }\n"
     );
-    file(&rust, "guard.txt", "marker\nmarker\n");
-    denied(&client, "replace_content", json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal"}), "Expression matches 2 occurrences").await;
-    denied(&client, "replace_in_files", json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal","expected_count":3}), "NO changes were applied").await;
+    file(rust, "guard.txt", "marker\nmarker\n");
+    denied(
+        client,
+        "replace_content",
+        json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal"}),
+        "Expression matches 2 occurrences",
+    ).await;
+    denied(
+        client,
+        "replace_in_files",
+        json!({"project_id":"alpha","relative_path":"guard.txt","needle":"marker","repl":"changed","mode":"literal","expected_count":3}),
+        "NO changes were applied",
+    ).await;
     assert_eq!(
         fs::read_to_string(rust.join("guard.txt")).unwrap(),
         "marker\nmarker\n"
     );
+}
+
+async fn assert_rust_edit_contract(client: &Client, rust: &Path) {
+    success(
+        client,
+        "replace_content",
+        json!({
+            "project_id":"alpha","relative_path":"libcrate/src/lib.rs",
+            "needle":"41","repl":"42","mode":"literal"
+        }),
+    )
+    .await;
+    assert_eq!(
+        fs::read_to_string(rust.join("libcrate/src/lib.rs")).unwrap(),
+        "pub fn shared_value() -> u32 { 42 }\n"
+    );
+    assert_edit_rejections(client, rust).await;
+}
+
+async fn stop_fixture_projects(client: &Client) {
     for id in ["alpha", "beta"] {
-        success(&client, "stop_project", json!({"project_id":id})).await;
-        assert_eq!(states(&client).await[id]["state"], "stopped");
+        success(client, "stop_project", json!({"project_id":id})).await;
+        assert_eq!(states(client).await[id]["state"], "stopped");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires pinned external upstream Serena and operator-provisioned language servers"]
+async fn real_upstream_symbols_references_and_edit() {
+    let command =
+        PathBuf::from(std::env::var_os("SERENA_REAL_COMMAND").expect("SERENA_REAL_COMMAND"));
+    assert!(command.is_file());
+    let mut fixture = Fixture::with_engine(2, &command).await;
+    let rust = fixture.folder("alpha");
+    let python = fixture.folder("beta");
+    create_rust_fixture_project(&rust);
+    create_python_fixture_project(&python);
+
+    let client = fixture.connect().await;
+    assert_scoped_upstream_catalog(&client).await;
+    register(&client, "alpha", &rust).await;
+    register(&client, "beta", &python).await;
+    assert_rust_symbol_overview(&client).await;
+    assert_cross_crate_references(&client).await;
+    assert_python_symbol_overview(&client).await;
+    assert_rust_edit_contract(&client, &rust).await;
+    stop_fixture_projects(&client).await;
     eprintln!(
         "real upstream: Rust symbols, cross-crate references, Pyright, edit and rejection passed"
     );

@@ -94,17 +94,11 @@ struct ToolResult {
     result_type: Option<String>,
 }
 
-fn outcome(message: RpcEnvelope, id: &Value) -> Option<ResultKind> {
-    if message.jsonrpc.as_deref() != Some("2.0") || message.id.as_ref() != Some(id) {
-        return None;
-    }
-    if message.error.is_some() && message.result.is_some() {
-        return None;
-    }
-    if message.error.is_some() {
-        return Some(ResultKind::RpcError);
-    }
-    let result = message.result?;
+fn valid_rpc_envelope(message: &RpcEnvelope, id: &Value) -> bool {
+    message.jsonrpc.as_deref() == Some("2.0") && message.id.as_ref() == Some(id)
+}
+
+fn classify_tool_result(result: ToolResult) -> Option<ResultKind> {
     if result
         .result_type
         .as_deref()
@@ -117,6 +111,16 @@ fn outcome(message: RpcEnvelope, id: &Value) -> Option<ResultKind> {
     } else {
         ResultKind::Succeeded
     })
+}
+
+fn outcome(message: RpcEnvelope, id: &Value) -> Option<ResultKind> {
+    if !valid_rpc_envelope(&message, id) || (message.error.is_some() && message.result.is_some()) {
+        return None;
+    }
+    if message.error.is_some() {
+        return Some(ResultKind::RpcError);
+    }
+    classify_tool_result(message.result?)
 }
 
 fn classify(receiver: mpsc::Receiver<Bytes>, mode: WireMode, id: &Value) -> Option<ResultKind> {

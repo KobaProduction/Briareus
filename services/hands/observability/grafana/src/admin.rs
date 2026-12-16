@@ -100,6 +100,61 @@ fn fields(v: &Value, keys: &[&str]) -> Value {
             .collect(),
     )
 }
+fn validate_role_ids(ids: &[u64]) -> Result<(), HandError> {
+    if ids.is_empty() || ids.len() > 100 || ids.contains(&0) {
+        return Err(invalid("1..100 positive IDs required"));
+    }
+    Ok(())
+}
+
+fn assigned_roles_resource(teams: bool) -> (&'static str, &'static str) {
+    if teams {
+        ("teams", "teamIds")
+    } else {
+        ("users", "userIds")
+    }
+}
+
+fn assigned_roles_body(ids: &[u64], key: &str) -> Value {
+    let mut body = json!({});
+    body[key] = json!(ids);
+    body
+}
+
+fn user_profile(user: &Value) -> Result<Value, HandError> {
+    if !user.is_object() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(fields(user, &["login", "email", "name", "isGrafanaAdmin"]))
+}
+
+async fn current_org_id(client: &briareus_hand_core::JsonHttp, user: &Value) -> Value {
+    client
+        .json(Method::GET, &["api", "org"], &[], None)
+        .await
+        .ok()
+        .and_then(|response| response.get("id").cloned())
+        .or_else(|| user.get("orgId").cloned())
+        .unwrap_or(Value::Null)
+}
+
+async fn organization_memberships(
+    client: &briareus_hand_core::JsonHttp,
+) -> Result<Value, HandError> {
+    let Ok(response) = client
+        .json(Method::GET, &["api", "user", "orgs"], &[], None)
+        .await
+    else {
+        return Ok(Value::Null);
+    };
+    let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+    Ok(json!(
+        rows.iter()
+            .map(|row| fields(row, &["orgId", "name", "role"]))
+            .collect::<Vec<_>>()
+    ))
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn teams(&self, p: &Teams) -> Result<Value, HandError> {
         if p.query.len() > 512 {
@@ -168,16 +223,9 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         ids: &[u64],
         teams: bool,
     ) -> Result<Value, HandError> {
-        if ids.is_empty() || ids.len() > 100 || ids.contains(&0) {
-            return Err(invalid("1..100 positive IDs required"));
-        }
-        let (resource, key) = if teams {
-            ("teams", "teamIds")
-        } else {
-            ("users", "userIds")
-        };
-        let mut body = json!({});
-        body[key] = json!(ids);
+        validate_role_ids(ids)?;
+        let (resource, key) = assigned_roles_resource(teams);
+        let body = assigned_roles_body(ids, key);
         // POST here is a read-only RBAC search, not an assignment change.
         self.client(account)
             .await?
@@ -211,30 +259,10 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         let user = client
             .json(Method::GET, &["api", "user"], &[], None)
             .await?;
-        if !user.is_object() {
-            return Err(HandError::InvalidResponse);
-        }
-        let mut info = fields(&user, &["login", "email", "name", "isGrafanaAdmin"]);
-        let org = client.json(Method::GET, &["api", "org"], &[], None).await;
-        info["currentOrgId"] = org
-            .ok()
-            .and_then(|v| v.get("id").cloned())
-            .or_else(|| user.get("orgId").cloned())
-            .unwrap_or(Value::Null);
+        let mut info = user_profile(&user)?;
+        info["currentOrgId"] = current_org_id(&client, &user).await;
         // An unavailable org listing is not evidence that no orgs exist.
-        if let Ok(orgs) = client
-            .json(Method::GET, &["api", "user", "orgs"], &[], None)
-            .await
-        {
-            let rows = orgs.as_array().ok_or(HandError::InvalidResponse)?;
-            info["orgs"] = json!(
-                rows.iter()
-                    .map(|v| fields(v, &["orgId", "name", "role"]))
-                    .collect::<Vec<_>>()
-            );
-        } else {
-            info["orgs"] = Value::Null;
-        }
+        info["orgs"] = organization_memberships(&client).await?;
         Ok(info)
     }
     pub async fn plugin(&self, p: &Plugin) -> Result<Value, HandError> {

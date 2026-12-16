@@ -362,6 +362,253 @@ impl Drop for Gateway {
     }
 }
 
+struct HandRoute<'a> {
+    path: &'static str,
+    name: &'static str,
+    state: &'a HandState,
+}
+
+async fn initialize_hand_session(gateway: &Gateway, token: &str, route: &HandRoute<'_>) -> String {
+    let response = gateway
+        .request(
+            route.path,
+            Some(token),
+            None,
+            1,
+            "initialize",
+            json!({
+                "protocolVersion":"2025-03-26","capabilities":{},
+                "clientInfo":{"name":"rust-native-session-fixture","version":"1"}
+            }),
+        )
+        .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{} initialize",
+        route.name
+    );
+    let session = response
+        .headers()
+        .get(SESSION)
+        .expect("session set by Hand")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
+        route.name,
+    );
+    assert_eq!(
+        gateway
+            .request(
+                route.path,
+                Some(token),
+                Some(&session),
+                2,
+                "notifications/initialized",
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::ACCEPTED,
+    );
+    session
+}
+
+async fn assert_hand_tool_catalog(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let response = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            3,
+            "tools/list",
+            json!({}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.json::<Value>().await.unwrap();
+    let names = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["identify_fixture", "add_numbers"]);
+    let identified = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            4,
+            "tools/call",
+            json!({"name":"identify_fixture","arguments":{}}),
+        )
+        .await;
+    assert_eq!(identified.status(), StatusCode::OK);
+    assert_eq!(
+        identified.json::<Value>().await.unwrap()["result"]["structuredContent"]["provider"],
+        route.name,
+    );
+}
+
+async fn assert_hand_resources_and_prompts(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    for (number, method, params, key, expected) in [
+        (
+            5,
+            "resources/list",
+            json!({}),
+            "resources",
+            "fixture://marker",
+        ),
+        (6, "prompts/list", json!({}), "prompts", "fixture_prompt"),
+    ] {
+        let response = gateway
+            .request(
+                route.path,
+                Some(token),
+                Some(session),
+                number,
+                method,
+                params,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.json::<Value>().await.unwrap();
+        assert!(body["result"][key].as_array().unwrap().iter().any(|entry| {
+            entry["uri"].as_str() == Some(expected) || entry["name"].as_str() == Some(expected)
+        }));
+    }
+    for (number, method, params) in [
+        (7, "resources/read", json!({"uri":"fixture://marker"})),
+        (
+            8,
+            "prompts/get",
+            json!({"name":"fixture_prompt","arguments":{}}),
+        ),
+    ] {
+        let response = gateway
+            .request(
+                route.path,
+                Some(token),
+                Some(session),
+                number,
+                method,
+                params,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.json::<Value>().await.unwrap()["result"]
+                .to_string()
+                .contains(route.name)
+        );
+    }
+}
+
+async fn assert_parallel_hand_calls(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let calls = (0..12).map(|id| {
+        gateway.request(
+            route.path,
+            Some(token),
+            Some(session),
+            100 + id,
+            "tools/call",
+            json!({"name":"add_numbers","arguments":{"left":id,"right":3}}),
+        )
+    });
+    for (id, response) in join_all(calls).await.into_iter().enumerate() {
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "parallel request {id} on {}",
+            route.name
+        );
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["result"]["structuredContent"]["result"], id + 3);
+    }
+    assert_eq!(route.state.tool_calls.load(Ordering::SeqCst), 12);
+}
+
+async fn assert_hand_rejections(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let invalid = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            250,
+            "tools/call",
+            json!({"name":"does_not_exist","arguments":{}}),
+        )
+        .await;
+    assert_eq!(invalid.status(), StatusCode::OK);
+    assert!(
+        invalid
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        gateway
+            .request(
+                route.path,
+                Some("invalid"),
+                Some(session),
+                251,
+                "tools/list",
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    assert_eq!(
+        gateway
+            .request(
+                route.path,
+                None,
+                Some(session),
+                252,
+                "tools/list",
+                json!({}),
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+}
+
+async fn exercise_authenticated_hand_route(gateway: &Gateway, token: &str, route: HandRoute<'_>) {
+    let session = initialize_hand_session(gateway, token, &route).await;
+    assert_hand_tool_catalog(gateway, token, &route, &session).await;
+    assert_hand_resources_and_prompts(gateway, token, &route, &session).await;
+    assert_parallel_hand_calls(gateway, token, &route, &session).await;
+    assert_hand_rejections(gateway, token, &route, &session).await;
+}
+
 #[tokio::test]
 async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_and_isolate_hands()
 {
@@ -370,199 +617,26 @@ async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_
     let signoz = Hand::start("SigNoz Synthetic").await;
     let gateway = Gateway::start(&issuer, &github, &signoz).await;
     let token = issuer.token();
-    let routes = [
-        ("/svc/github/mcp", "GitHub Synthetic", &github.state),
-        (
-            "/observability/signoz/mcp",
-            "SigNoz Synthetic",
-            &signoz.state,
-        ),
-    ];
-    for (path, name, state) in routes {
-        let init = gateway
-            .request(
-                path,
-                Some(&token),
-                None,
-                1,
-                "initialize",
-                json!({
-                    "protocolVersion":"2025-03-26","capabilities":{},
-                    "clientInfo":{"name":"rust-native-session-fixture","version":"1"}
-                }),
-            )
-            .await;
-        assert_eq!(init.status(), StatusCode::OK, "{name} initialize");
-        let session = init
-            .headers()
-            .get(SESSION)
-            .expect("session set by Hand")
-            .to_str()
-            .unwrap()
-            .to_owned();
-        assert_eq!(
-            init.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
-            name
-        );
-        assert_eq!(
-            gateway
-                .request(
-                    path,
-                    Some(&token),
-                    Some(&session),
-                    2,
-                    "notifications/initialized",
-                    json!({})
-                )
-                .await
-                .status(),
-            StatusCode::ACCEPTED
-        );
-
-        let list = gateway
-            .request(
-                path,
-                Some(&token),
-                Some(&session),
-                3,
-                "tools/list",
-                json!({}),
-            )
-            .await;
-        assert_eq!(list.status(), StatusCode::OK);
-        let body = list.json::<Value>().await.unwrap();
-        let names = body["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|x| x["name"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["identify_fixture", "add_numbers"]);
-        let identified = gateway
-            .request(
-                path,
-                Some(&token),
-                Some(&session),
-                4,
-                "tools/call",
-                json!({"name":"identify_fixture","arguments":{}}),
-            )
-            .await;
-        assert_eq!(identified.status(), StatusCode::OK);
-        assert_eq!(
-            identified.json::<Value>().await.unwrap()["result"]["structuredContent"]["provider"],
-            name
-        );
-
-        for (number, method, params, key, expected) in [
-            (
-                5,
-                "resources/list",
-                json!({}),
-                "resources",
-                "fixture://marker",
-            ),
-            (6, "prompts/list", json!({}), "prompts", "fixture_prompt"),
-        ] {
-            let response = gateway
-                .request(path, Some(&token), Some(&session), number, method, params)
-                .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = response.json::<Value>().await.unwrap();
-            assert!(
-                body["result"][key]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|entry| entry["uri"].as_str() == Some(expected)
-                        || entry["name"].as_str() == Some(expected))
-            );
-        }
-        for (number, method, params) in [
-            (7, "resources/read", json!({"uri":"fixture://marker"})),
-            (
-                8,
-                "prompts/get",
-                json!({"name":"fixture_prompt","arguments":{}}),
-            ),
-        ] {
-            let response = gateway
-                .request(path, Some(&token), Some(&session), number, method, params)
-                .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            assert!(
-                response.json::<Value>().await.unwrap()["result"]
-                    .to_string()
-                    .contains(name)
-            );
-        }
-        let calls = (0..12).map(|id| {
-            gateway.request(
-                path,
-                Some(&token),
-                Some(&session),
-                100 + id,
-                "tools/call",
-                json!({"name":"add_numbers","arguments":{"left":id,"right":3}}),
-            )
-        });
-        for (id, response) in join_all(calls).await.into_iter().enumerate() {
-            assert_eq!(
-                response.status(),
-                StatusCode::OK,
-                "parallel request {id} on {name}"
-            );
-            let body = response.json::<Value>().await.unwrap();
-            assert_eq!(body["result"]["structuredContent"]["result"], id + 3);
-        }
-        assert_eq!(state.tool_calls.load(Ordering::SeqCst), 12);
-        let invalid = gateway
-            .request(
-                path,
-                Some(&token),
-                Some(&session),
-                250,
-                "tools/call",
-                json!({"name":"does_not_exist","arguments":{}}),
-            )
-            .await;
-        assert_eq!(invalid.status(), StatusCode::OK);
-        assert!(
-            invalid
-                .json::<Value>()
-                .await
-                .unwrap()
-                .get("error")
-                .is_some()
-        );
-        assert_eq!(
-            gateway
-                .request(
-                    path,
-                    Some("invalid"),
-                    Some(&session),
-                    251,
-                    "tools/list",
-                    json!({})
-                )
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            gateway
-                .request(path, None, Some(&session), 252, "tools/list", json!({}))
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
+    for route in [
+        HandRoute {
+            path: "/svc/github/mcp",
+            name: "GitHub Synthetic",
+            state: &github.state,
+        },
+        HandRoute {
+            path: "/observability/signoz/mcp",
+            name: "SigNoz Synthetic",
+            state: &signoz.state,
+        },
+    ] {
+        exercise_authenticated_hand_route(&gateway, &token, route).await;
     }
     assert_eq!(
         gateway
             .request("/mcp", Some(&token), None, 900, "initialize", json!({}))
             .await
             .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::NOT_FOUND,
     );
 }
 
@@ -609,120 +683,124 @@ async fn register_appium_fixture(client: &Client, origin: &str, webdriver: &str,
     assert_eq!(saved.json::<Value>().await.unwrap()["revision"], 2);
 }
 
-#[tokio::test]
-#[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
-async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
-    struct OwnedChild(Child);
-    impl Drop for OwnedChild {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+struct OwnedChild(Child);
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
+}
 
-    let executable = std::env::var("BRIAREUS_APPIUM_BIN")
-        .expect("Set BRIAREUS_APPIUM_BIN to the validated native Appium Hand executable");
-    let webdriver_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let webdriver_origin = format!("http://{}", webdriver_listener.local_addr().unwrap());
-    let remote_calls = Arc::new(AtomicUsize::new(0));
-    let calls = remote_calls.clone();
-    let webdriver = Router::new().fallback(any(move |request: Request<Body>| {
-        let calls = calls.clone();
-        async move {
-            let method = request.method().clone();
-            let path = request.uri().path().to_owned();
-            let payload = to_bytes(request.into_body(), 8192).await.unwrap();
-            let body: Value = if payload.is_empty() {
-                json!({})
-            } else {
-                serde_json::from_slice(&payload).unwrap()
-            };
-            let value = match (method, path.as_str()) {
-                (Method::POST, "/session") => {
-                    let caps = &body["capabilities"]["alwaysMatch"];
-                    assert_eq!(caps["platformName"], "Android");
-                    assert_eq!(caps["appium:automationName"], "UiAutomator2");
-                    assert_eq!(caps["appium:udid"], "emulator-5554");
-                    assert!(caps.get("appium:app").is_none());
-                    json!({"sessionId":"fixture-1","capabilities":caps})
-                }
-                (Method::GET, "/session/fixture-1/source") => {
-                    json!("<hierarchy><button text=\"Open\"/></hierarchy>")
-                }
-                (Method::GET, "/session/fixture-1/screenshot") => {
-                    json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL+nAAAAABJRU5ErkJggg==")
-                }
-                (Method::POST, "/session/fixture-1/element") => {
-                    assert_eq!(body["using"], "accessibility id");
-                    assert_eq!(body["value"], "open");
-                    json!({"element-6066-11e4-a52e-4f735466cecf":"button-1"})
-                }
-                (Method::POST, "/session/fixture-1/element/button-1/click") |
-                (Method::POST, "/session/fixture-1/back") |
-                (Method::DELETE, "/session/fixture-1") => Value::Null,
-                (method, path) => panic!("unexpected fixture WebDriver operation: {method} {path}"),
-            };
-            calls.fetch_add(1, Ordering::SeqCst);
-            Json(json!({"value":value}))
+async fn webdriver_request(
+    State(calls): State<Arc<AtomicUsize>>,
+    request: Request<Body>,
+) -> Json<Value> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let payload = to_bytes(request.into_body(), 8192).await.unwrap();
+    let body: Value = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&payload).unwrap()
+    };
+    let value = match (method, path.as_str()) {
+        (Method::POST, "/session") => {
+            let capabilities = &body["capabilities"]["alwaysMatch"];
+            assert_eq!(capabilities["platformName"], "Android");
+            assert_eq!(capabilities["appium:automationName"], "UiAutomator2");
+            assert_eq!(capabilities["appium:udid"], "emulator-5554");
+            assert!(capabilities.get("appium:app").is_none());
+            json!({"sessionId":"fixture-1","capabilities":capabilities})
         }
-    }));
-    let webdriver_task =
-        tokio::spawn(async move { axum::serve(webdriver_listener, webdriver).await.unwrap() });
+        (Method::GET, "/session/fixture-1/source") => {
+            json!("<hierarchy><button text=\"Open\"/></hierarchy>")
+        }
+        (Method::GET, "/session/fixture-1/screenshot") => {
+            json!(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL+nAAAAABJRU5ErkJggg=="
+            )
+        }
+        (Method::POST, "/session/fixture-1/element") => {
+            assert_eq!(body["using"], "accessibility id");
+            assert_eq!(body["value"], "open");
+            json!({"element-6066-11e4-a52e-4f735466cecf":"button-1"})
+        }
+        (Method::POST, "/session/fixture-1/element/button-1/click")
+        | (Method::POST, "/session/fixture-1/back")
+        | (Method::DELETE, "/session/fixture-1") => Value::Null,
+        (method, path) => panic!("unexpected fixture WebDriver operation: {method} {path}"),
+    };
+    calls.fetch_add(1, Ordering::SeqCst);
+    Json(json!({"value":value}))
+}
 
-    let home = tempfile::tempdir().unwrap();
-    let reservations = home.path().join("reservations.json");
-    let appium_port = unused_port();
-    let appium_origin = format!("http://127.0.0.1:{appium_port}");
-    let admin_token = "appium-fixture-management-token-0000000000000001";
-    let mut child = OwnedChild(
+async fn start_webdriver_fixture() -> (String, Arc<AtomicUsize>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .fallback(any(webdriver_request))
+        .with_state(calls.clone());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (origin, calls, task)
+}
+
+fn appium_http_client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap()
+}
+
+fn launch_appium_process(
+    executable: &str,
+    port: u16,
+    reservations: &PathBuf,
+    database: PathBuf,
+    admin_token: &str,
+) -> OwnedChild {
+    OwnedChild(
         Command::new(executable)
             .env_clear()
-            .env("PORT", appium_port.to_string())
+            .env("PORT", port.to_string())
             .env("BIND_HOST", "127.0.0.1")
             .env("DEPLOYMENT_ENVIRONMENT", "test")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
-            .env("APPIUM_STATE_PATH", &reservations)
+            .env("APPIUM_STATE_PATH", reservations)
             .env("APPIUM_DATABASE_BACKEND", "sqlite")
-            .env("APPIUM_SQLITE_PATH", home.path().join("profiles.sqlite"))
+            .env("APPIUM_SQLITE_PATH", database)
             .env("BRIAREUS_SERVICE_TOKEN", admin_token)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("launch real Appium process with no Control Panel configuration"),
-    );
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    )
+}
+
+async fn wait_for_appium(child: &mut OwnedChild, client: &Client, origin: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(
             child.0.try_wait().unwrap().is_none(),
             "Appium exited before readiness"
         );
-        if let Ok(response) = client.get(format!("{appium_origin}/health")).send().await
+        if let Ok(response) = client.get(format!("{origin}/health")).send().await
             && response.status() == StatusCode::OK
         {
-            break;
+            return;
         }
-        assert!(Instant::now() < until, "Appium readiness deadline");
+        assert!(Instant::now() < deadline, "Appium readiness deadline");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    register_appium_fixture(&client, &appium_origin, &webdriver_origin, admin_token).await;
+}
 
-    let issuer = Issuer::start().await;
-    let github = Hand::start("GitHub Synthetic").await;
-    let signoz = Hand::start("SigNoz Synthetic").await;
-    // The test Gateway has only unreachable Control Panel origins, no panel
-    // process or API. OAuth verification and its audit are owned by Gateway.
-    let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(&appium_origin)).await;
-    let token = issuer.token();
-    let path = "/virtualization/appium/mcp";
+async fn assert_appium_gateway_surface(gateway: &Gateway, token: &str, path: &str) {
     let init = gateway
         .request(
             path,
-            Some(&token),
+            Some(token),
             None,
             1,
             "initialize",
@@ -738,7 +816,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         "appium"
     );
     let list = gateway
-        .request(path, Some(&token), None, 2, "tools/list", json!({}))
+        .request(path, Some(token), None, 2, "tools/list", json!({}))
         .await;
     assert_eq!(list.status(), StatusCode::OK);
     assert_eq!(
@@ -746,57 +824,78 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .as_array()
             .unwrap()
             .len(),
-        8
+        8,
     );
-    // The operator selected a new namespace, not an alias. A valid bearer
-    // must not make the retired route resolve to this Hand.
     assert_eq!(
-        gateway
-            .request(
-                "/mobile/appium/mcp",
-                Some(&token),
-                None,
-                12,
-                "initialize",
-                json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"retired-route","version":"1"}})
-            )
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
+        gateway.request(
+            "/mobile/appium/mcp", Some(token), None, 12, "initialize",
+            json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"retired-route","version":"1"}}),
+        ).await.status(),
+        StatusCode::NOT_FOUND,
     );
     assert_eq!(
         gateway
             .request(path, None, None, 3, "tools/list", json!({}))
             .await
             .status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::UNAUTHORIZED,
     );
-    let call = |id, name: &'static str, args: Value| {
-        gateway.request(
+}
+
+async fn appium_tool_call(
+    gateway: &Gateway,
+    token: &str,
+    path: &str,
+    id: i64,
+    name: &'static str,
+    arguments: Value,
+) -> reqwest::Response {
+    gateway
+        .request(
             path,
-            Some(&token),
+            Some(token),
             None,
             id,
             "tools/call",
-            json!({"name":name,"arguments":args}),
+            json!({"name":name,"arguments":arguments}),
         )
-    };
-    let profiles = call(4, "list_mobile_profiles", json!({})).await;
+        .await
+}
+
+async fn create_mobile_lease(gateway: &Gateway, token: &str, path: &str) -> String {
+    let profiles =
+        appium_tool_call(gateway, token, path, 4, "list_mobile_profiles", json!({})).await;
     assert_eq!(profiles.status(), StatusCode::OK);
     assert_eq!(
         profiles.json::<Value>().await.unwrap()["result"]["structuredContent"]["profiles"][0]["profile_id"],
-        "avd"
+        "avd",
     );
-    let created = call(5, "create_mobile_session", json!({"profile_id":"avd"})).await;
+    let created = appium_tool_call(
+        gateway,
+        token,
+        path,
+        5,
+        "create_mobile_session",
+        json!({"profile_id":"avd"}),
+    )
+    .await;
     assert_eq!(created.status(), StatusCode::OK);
     let response: Value = created.json().await.unwrap();
     assert_eq!(response["result"]["structuredContent"]["created"], true);
-    let lease = response["result"]["structuredContent"]["lease_id"]
+    response["result"]["structuredContent"]["lease_id"]
         .as_str()
-        .unwrap()
-        .to_owned();
+        .expect("Appium session lease")
+        .to_owned()
+}
+
+async fn assert_mobile_observation(
+    gateway: &Gateway,
+    token: &str,
+    path: &str,
+    lease: &str,
+) -> String {
     let owned = json!({"profile_id":"avd","lease_id":lease});
-    let xml = call(6, "get_mobile_ui", owned.clone()).await;
+    let xml = appium_tool_call(gateway, token, path, 6, "get_mobile_ui", owned.clone()).await;
     assert_eq!(xml.status(), StatusCode::OK);
     assert!(
         xml.json::<Value>().await.unwrap()["result"]["structuredContent"]["xml"]
@@ -804,48 +903,79 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .unwrap()
             .contains("<hierarchy>")
     );
-    let image = call(7, "get_mobile_screenshot", owned.clone()).await;
+    let image = appium_tool_call(
+        gateway,
+        token,
+        path,
+        7,
+        "get_mobile_screenshot",
+        owned.clone(),
+    )
+    .await;
     assert_eq!(image.status(), StatusCode::OK);
     assert_eq!(
         image.json::<Value>().await.unwrap()["result"]["content"][0]["mimeType"],
-        "image/png"
+        "image/png",
     );
-    let found = call(
+    let found = appium_tool_call(
+        gateway,
+        token,
+        path,
         8,
         "find_mobile_element",
         json!({
-            "profile_id":"avd","lease_id":lease,"strategy":"accessibility id","selector":"open"
+            "profile_id":"avd","lease_id":lease,
+            "strategy":"accessibility id","selector":"open"
         }),
     )
     .await;
     assert_eq!(found.status(), StatusCode::OK);
     assert_eq!(
         found.json::<Value>().await.unwrap()["result"]["structuredContent"]["elementId"],
-        "button-1"
+        "button-1",
     );
+    "button-1".into()
+}
+
+async fn assert_mobile_controls(
+    gateway: &Gateway,
+    token: &str,
+    path: &str,
+    lease: &str,
+    element_id: &str,
+) {
+    let owned = json!({"profile_id":"avd","lease_id":lease});
+    let tapped = appium_tool_call(
+        gateway,
+        token,
+        path,
+        9,
+        "tap_mobile_element",
+        json!({"profile_id":"avd","lease_id":lease,"element_id":element_id}),
+    )
+    .await;
+    assert_eq!(tapped.status(), StatusCode::OK);
     assert_eq!(
-        call(
-            9,
-            "tap_mobile_element",
-            json!({
-                "profile_id":"avd","lease_id":lease,"element_id":"button-1"
-            })
-        )
-        .await
-        .status(),
-        StatusCode::OK
+        appium_tool_call(gateway, token, path, 10, "mobile_back", owned.clone())
+            .await
+            .status(),
+        StatusCode::OK,
     );
-    assert_eq!(
-        call(10, "mobile_back", owned.clone()).await.status(),
-        StatusCode::OK
-    );
-    let closed = call(11, "close_mobile_session", owned).await;
+    let closed = appium_tool_call(gateway, token, path, 11, "close_mobile_session", owned).await;
     assert_eq!(closed.status(), StatusCode::OK);
     assert_eq!(
         closed.json::<Value>().await.unwrap()["result"]["structuredContent"]["closed"],
         true
     );
-    assert_eq!(remote_calls.load(Ordering::SeqCst), 10);
+}
+
+async fn exercise_mobile_session(gateway: &Gateway, token: &str, path: &str) {
+    let lease = create_mobile_lease(gateway, token, path).await;
+    let element = assert_mobile_observation(gateway, token, path, &lease).await;
+    assert_mobile_controls(gateway, token, path, &lease, &element).await;
+}
+
+async fn assert_appium_audit(gateway: &Gateway) {
     let record_path = gateway
         .home
         .join(".local/state/briareus/gateway/audit")
@@ -872,7 +1002,7 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
             .all(|tool| has_successful_audit_completion(&records, &started_ids, tool));
         if !started_ids.is_empty() && both_succeeded {
             assert!(!audit.contains("fixture-1") && !audit.contains("button-1"));
-            break;
+            return;
         }
         assert!(
             Instant::now() < deadline,
@@ -880,10 +1010,50 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+fn assert_appium_reservations_empty(path: &PathBuf) {
     assert!(
-        fs::read_to_string(reservations)
+        fs::read_to_string(path)
             .unwrap()
-            .contains("\"reserved\":[]")
+            .contains("\"reserved\":[]"),
     );
+}
+
+#[tokio::test]
+#[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
+async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
+    let executable = std::env::var("BRIAREUS_APPIUM_BIN")
+        .expect("Set BRIAREUS_APPIUM_BIN to the validated native Appium Hand executable");
+    let (webdriver_origin, remote_calls, webdriver_task) = start_webdriver_fixture().await;
+    let home = tempfile::tempdir().unwrap();
+    let reservations = home.path().join("reservations.json");
+    let appium_port = unused_port();
+    let appium_origin = format!("http://127.0.0.1:{appium_port}");
+    let admin_token = "appium-fixture-management-token-0000000000000001";
+    let mut child = launch_appium_process(
+        &executable,
+        appium_port,
+        &reservations,
+        home.path().join("profiles.sqlite"),
+        admin_token,
+    );
+    let client = appium_http_client();
+    wait_for_appium(&mut child, &client, &appium_origin).await;
+    register_appium_fixture(&client, &appium_origin, &webdriver_origin, admin_token).await;
+
+    let issuer = Issuer::start().await;
+    let github = Hand::start("GitHub Synthetic").await;
+    let signoz = Hand::start("SigNoz Synthetic").await;
+    // The test Gateway has only unreachable Control Panel origins, no panel
+    // process or API. OAuth verification and its audit are owned by Gateway.
+    let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(&appium_origin)).await;
+    let token = issuer.token();
+    let path = "/virtualization/appium/mcp";
+    assert_appium_gateway_surface(&gateway, &token, path).await;
+    exercise_mobile_session(&gateway, &token, path).await;
+    assert_eq!(remote_calls.load(Ordering::SeqCst), 10);
+    assert_appium_audit(&gateway).await;
+    assert_appium_reservations_empty(&reservations);
     webdriver_task.abort();
 }

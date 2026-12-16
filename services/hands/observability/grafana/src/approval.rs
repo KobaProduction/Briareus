@@ -22,8 +22,8 @@ pub(crate) fn tool_meta() -> MetaObject {
         "openai/outputTemplate":URI
     }))
 }
-pub(crate) fn finish_tool() -> Tool {
-    let schema = json!({
+fn finish_tool_schema() -> serde_json::Value {
+    json!({
         "type":"object",
         "properties":{
             "nonce":{"type":"string","pattern":"^grafana_[0-9a-f]{32}$","description":"Widget-only one-use approval challenge"},
@@ -31,7 +31,11 @@ pub(crate) fn finish_tool() -> Tool {
         },
         "required":["nonce","decision"],
         "additionalProperties":false
-    });
+    })
+}
+
+pub(crate) fn finish_tool() -> Tool {
+    let schema = finish_tool_schema();
     Tool::new(
         crate::consent::APPROVAL_TOOL,
         "Complete or decline one pending Grafana action from the in-chat consent card. The one-time nonce is delivered only to the app widget.",

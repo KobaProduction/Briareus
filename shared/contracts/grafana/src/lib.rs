@@ -353,10 +353,10 @@ mod tests {
     }
     #[test]
     fn exact_inventory_and_core() {
-        assert_eq!(catalog().len(), 145);
+        assert_eq!(catalog().len(), 149);
         assert_eq!(categories().len(), 38);
         assert!(catalog().windows(2).all(|p| p[0].name < p[1].name));
-        assert_eq!(core().effective_tools().len(), 24);
+        assert_eq!(core().effective_tools().len(), 26);
         assert!(core().allows_name("grafana_query_prometheus"));
         assert!(!core().allows_name("grafana_query_loki_logs"));
         assert!(!core().allows_name("grafana_update_dashboard"));
@@ -381,13 +381,13 @@ mod tests {
     #[test]
     fn module_visibility_independent_of_all_write_decisions() {
         let mut policy = core();
-        assert_eq!(policy.published_tools().len(), 31); // current fixture: 24 reads, 7 writes
-        assert_eq!(policy.effective_tools().len(), 24);
+        assert_eq!(policy.published_tools().len(), 35); // current fixture: 26 reads, 9 writes
+        assert_eq!(policy.effective_tools().len(), 26);
         assert!(policy.publishes_name("grafana_update_dashboard"));
         assert!(!policy.allows_name("grafana_update_dashboard"));
         assert!(!policy.publishes_name("grafana_query_loki_logs"));
         policy.default_write_permission = WritePermission::Ask;
-        assert_eq!(policy.published_tools().len(), 31);
+        assert_eq!(policy.published_tools().len(), 35);
         assert!(policy.can_request_approval("grafana_update_dashboard"));
         assert!(policy.can_request_approval("grafana_alerting_rules_write"));
         policy
@@ -399,7 +399,7 @@ mod tests {
             .write_permissions
             .insert("grafana_update_dashboard".into(), WritePermission::Allow);
         assert!(policy.allows_name("grafana_update_dashboard"));
-        assert_eq!(policy.published_tools().len(), 31);
+        assert_eq!(policy.published_tools().len(), 35);
         policy.enabled_categories.retain(|c| c != "Dashboard");
         assert!(!policy.publishes_name("grafana_update_dashboard"));
         assert!(!policy.publishes_name("grafana_get_dashboard_by_uid"));

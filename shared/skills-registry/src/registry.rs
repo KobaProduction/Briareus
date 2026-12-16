@@ -3,6 +3,14 @@ use super::*;
 use schemars::JsonSchema;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy)]
+pub struct ReadRequest<'a> {
+    pub digest: &'a str,
+    pub path: &'a str,
+    pub offset: usize,
+    pub limit: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillKey {
@@ -96,6 +104,20 @@ pub struct SourceState {
     info: SourceInfo,
     snapshot: Option<Snapshot>,
 }
+fn validate_restored_snapshot(info: &SourceInfo, snapshot: &Option<Snapshot>) -> Result<()> {
+    match (&info.active, snapshot) {
+        (None, None) if info.commit.is_none() => Ok(()),
+        (Some(digest), Some(snapshot))
+            if snapshot.source == info.source
+                && snapshot.commit == info.commit
+                && snapshot.digest()? == *digest =>
+        {
+            snapshot.validate()
+        }
+        _ => Err(SkillError::Integrity),
+    }
+}
+
 impl SourceState {
     pub fn new(source: SourceSpec) -> Result<Self> {
         source.validate()?;
@@ -121,19 +143,10 @@ impl SourceState {
         if info.generation > i64::MAX as u64 {
             return Err(SkillError::Integrity);
         }
-        match (&info.active, &snapshot) {
-            (None, None) if info.commit.is_none() => {}
-            (Some(digest), Some(snapshot))
-                if snapshot.source == info.source
-                    && snapshot.commit == info.commit
-                    && snapshot.digest()? == *digest =>
-            {
-                snapshot.validate()?
-            }
-            _ => return Err(SkillError::Integrity),
-        }
+        validate_restored_snapshot(&info, &snapshot)?;
         Ok(Self { info, snapshot })
     }
+
     pub fn info(&self) -> SourceInfo {
         self.info.clone()
     }
@@ -204,24 +217,25 @@ impl SourceState {
         for (package, details) in &snapshot.packages {
             for (name, skill) in &details.skills {
                 if self.info.settings.skill_enabled(package, name) {
-                    result.push(self.summary(package, name, details, skill)?);
+                    result.push(self.summary(
+                        SkillKey {
+                            package: package.clone(),
+                            name: name.clone(),
+                        },
+                        details,
+                        skill,
+                    )?);
                 }
             }
         }
         Ok(result)
     }
-    fn summary(
-        &self,
-        package: &str,
-        name: &str,
-        p: &Package,
-        skill: &Skill,
-    ) -> Result<SkillSummary> {
+    fn summary(&self, key: SkillKey, package: &Package, skill: &Skill) -> Result<SkillSummary> {
         Ok(SkillSummary {
             source: self.info.source.id.clone(),
-            package: package.into(),
-            package_version: p.version.clone(),
-            name: name.into(),
+            package: key.package,
+            package_version: package.version.clone(),
+            name: key.name,
             description: skill.description.clone(),
             revision: self.info.active.clone().ok_or(SkillError::Disabled)?,
             commit: self.info.commit.clone(),
@@ -243,23 +257,28 @@ impl SourceState {
     pub fn list_files(&self, digest: &str, key: &SkillKey) -> Result<Vec<FileInfo>> {
         Ok(self.selected(digest, key)?.list_files())
     }
-    pub fn read(
-        &self,
-        digest: &str,
-        key: &SkillKey,
-        path: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<ReadChunk> {
-        self.selected(digest, key)?
-            .read(digest, path, offset, limit)
+    pub fn read(&self, key: &SkillKey, request: ReadRequest<'_>) -> Result<ReadChunk> {
+        self.selected(request.digest, key)?.read(
+            request.digest,
+            request.path,
+            request.offset,
+            request.limit,
+        )
     }
+
     pub fn review(&self, digest: &str) -> Result<Vec<SkillSummary>> {
         let snapshot = self.current(digest)?;
         let mut rows = vec![];
         for (package, p) in &snapshot.packages {
             for (name, skill) in &p.skills {
-                rows.push(self.summary(package, name, p, skill)?);
+                rows.push(self.summary(
+                    SkillKey {
+                        package: package.clone(),
+                        name: name.clone(),
+                    },
+                    p,
+                    skill,
+                )?);
             }
         }
         Ok(rows)
@@ -271,18 +290,11 @@ impl SourceState {
             .skill(&key.package, &key.name)?
             .list_files())
     }
-    pub fn review_read(
-        &self,
-        digest: &str,
-        key: &SkillKey,
-        path: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<ReadChunk> {
+    pub fn review_read(&self, key: &SkillKey, request: ReadRequest<'_>) -> Result<ReadChunk> {
         key.path()?;
-        self.current(digest)?
+        self.current(request.digest)?
             .skill(&key.package, &key.name)?
-            .read(digest, path, offset, limit)
+            .read(request.digest, request.path, request.offset, request.limit)
     }
 }
 
@@ -302,10 +314,9 @@ mod visibility_tests {
         }]
     }
 
-    #[test]
-    fn package_and_skill_visibility_are_independent() {
+    fn visibility_fixture() -> (Settings, SkillKey, [SkillSummary; 1]) {
         let skills = available_skills();
-        let mut settings = Settings {
+        let settings = Settings {
             enabled: true,
             ..Settings::default()
         };
@@ -313,6 +324,12 @@ mod visibility_tests {
             package: "fixture".into(),
             name: "demo".into(),
         };
+        (settings, key, skills)
+    }
+
+    #[test]
+    fn package_and_skill_visibility_are_independent() {
+        let (mut settings, key, skills) = visibility_fixture();
         settings
             .set_package_enabled("fixture".into(), false, &skills)
             .unwrap();

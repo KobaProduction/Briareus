@@ -69,3 +69,5 @@ mod policy;
 
 mod policy_store;
 mod policy_upgrade;
+
+mod notifications;

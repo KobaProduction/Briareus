@@ -8,8 +8,8 @@ upstream contracts and algorithms; neither the Go runtime nor its binaries
 are bundled.
 
 The [machine-readable inventory](upstream-tools.json) records the 142
-documented tools in the pinned README Tools table. all 142 have a Rust adaptation. The current MCP surface has 145 registered tools including
-3 Briareus-specific tools. The status `adapted` means a native implementation
+documented tools in the pinned README Tools table. all 142 have a Rust adaptation. The current MCP surface has 149 registered tools including
+7 Briareus-specific tools. The status `adapted` means a native implementation
 exists, not exact upstream behavioral parity. MCP names retain the Briareus `grafana_` prefix and calls use
 the explicitly selected `account_id`.
 
@@ -21,6 +21,7 @@ the explicitly selected `account_id`.
 | Loki | queries.rs, upstream.rs, loki_analysis.rs | Bounded label audit, queries, stats and patterns; full output and label/performance guardrail parity, VictoriaLogs pending |
 | Tempo | upstream.rs, special.rs, tempo_extra.rs | TraceQL docs, traces, metrics, diff and sampled exception grouping; exact grouping placeholders, links, version selection and trace visualization pending |
 | Annotations, snapshots | upstream.rs | Graphite annotations, external snapshots and secret-safe delete-key lifecycle |
+| Alert notification templates/test | notifications.rs, alerting.rs | Grafana 13 beta TemplateGroup, synthetic preview and saved receiver integration test; exact Grafana 13.0.2 provider RBAC and notification receipt require independent acceptance |
 | Alerting | alerting.rs | Grafana-managed rule/group interval, contact point, policy-tree and mute-timing writes supported. Runtime-state merge, normalized paging/filtering, external Alertmanager routing and datasource-managed writes, full query validation remain pending |
 | Admin and navigation | admin.rs, navigation.rs | Per-call organization switching, public URL detection, shortening, legacy Explore and provisioning previews |
 | Graphite | graphite.rs | Full time grammar, hinting and stored-resolution density parity |

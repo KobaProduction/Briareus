@@ -94,15 +94,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn manual_webhook_poll_and_import_failures_are_independently_attributed() {
+    async fn observed_store(capture: Arc<Capture>) -> (Database, SkillStore) {
         let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
             .await
             .unwrap();
         db.initialize_empty().await.unwrap();
         db.prepare_webhooks().await.unwrap();
-        let capture = Arc::new(Capture::default());
-        let store = SkillStore::new(db.clone()).with_sync_observer(capture.clone());
+        let store = SkillStore::new(db.clone()).with_sync_observer(capture);
         store
             .create(SourceSpec {
                 id: "fixture".into(),
@@ -112,6 +110,10 @@ mod tests {
             })
             .await
             .unwrap();
+        (db, store)
+    }
+
+    async fn assert_admission_failures(store: &SkillStore) {
         assert_eq!(
             store.sync_github("fixture", 0).await,
             Err(SkillError::Disabled)
@@ -128,8 +130,9 @@ mod tests {
             store.import_github("absent", 0).await,
             Err(SkillError::NotFound)
         );
-        let events = capture.0.lock().unwrap().clone();
-        assert_eq!(events.len(), 4);
+    }
+
+    fn assert_manual_poll_events(events: &[ObservationRow]) {
         assert_eq!(
             events[0],
             (
@@ -142,8 +145,11 @@ mod tests {
         );
         assert_eq!(events[1].1, SyncTrigger::Poll);
         assert_eq!(events[2].1, SyncTrigger::Webhook);
+    }
+
+    fn assert_import_event(event: &ObservationRow) {
         assert_eq!(
-            events[3],
+            *event,
             (
                 "absent".into(),
                 SyncTrigger::Import,
@@ -152,7 +158,21 @@ mod tests {
                 "not_found"
             )
         );
+    }
 
+    fn assert_observations(capture: &Capture) {
+        let events = capture.0.lock().unwrap().clone();
+        assert_eq!(events.len(), 4);
+        assert_manual_poll_events(&events);
+        assert_import_event(&events[3]);
+    }
+
+    #[tokio::test]
+    async fn manual_webhook_poll_and_import_failures_are_independently_attributed() {
+        let capture = Arc::new(Capture::default());
+        let (db, store) = observed_store(capture.clone()).await;
+        assert_admission_failures(&store).await;
+        assert_observations(&capture);
         db.close().await;
     }
 }

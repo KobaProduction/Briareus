@@ -46,6 +46,7 @@ use crate::notebooks::{
     NotebookCreate, NotebookDelete, NotebookGet, NotebookList, NotebookSearch, NotebookUpdate,
     ProvisioningFile,
 };
+use crate::notifications::{ReceiverTest, TemplatePreview, TemplateRead, TemplateWrite};
 use crate::profiling::{PyroDiscovery, PyroQuery};
 use crate::queries::{LokiQuery, LokiStats, PrometheusQuery};
 use crate::special::{Histogram, TraceDocs};
@@ -103,6 +104,116 @@ pub struct GrafanaHand {
     consent: crate::consent::ConsentChallenges,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WidgetDecision {
+    Approve,
+    Decline,
+}
+
+fn widget_decision(request: &rmcp::model::CallToolRequestParams) -> Option<(&str, WidgetDecision)> {
+    let args = request.arguments.as_ref().filter(|args| args.len() == 2)?;
+    let nonce = args.get("nonce")?.as_str()?;
+    let decision = match args.get("decision")?.as_str()? {
+        "approve" => WidgetDecision::Approve,
+        "decline" => WidgetDecision::Decline,
+        _ => return None,
+    };
+    Some((nonce, decision))
+}
+
+fn approval_denial(
+    message: &'static str,
+) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+    Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)]).into())
+}
+
+fn policy_unavailable() -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
+}
+
+fn resource_unavailable(message: &'static str) -> rmcp::ErrorData {
+    rmcp::ErrorData::resource_not_found(message, None)
+}
+
+fn annotate_approval_tools(
+    policy: &briareus_grafana_policy::Policy,
+    tools: &mut Vec<rmcp::model::Tool>,
+) {
+    let mut approvable = false;
+    for tool in tools.iter_mut() {
+        if policy.can_request_approval(tool.name.as_ref()) {
+            approvable = true;
+            let metadata = tool.meta.get_or_insert_with(Default::default);
+            metadata.0.extend(crate::approval::tool_meta().0);
+        }
+    }
+    if approvable {
+        tools.push(crate::approval::finish_tool());
+    }
+}
+
+fn catalog_projection(
+    tools: Vec<rmcp::model::Tool>,
+    policy: &briareus_grafana_policy::Policy,
+    apps: bool,
+) -> rmcp::model::ListToolsResult {
+    let mut published: Vec<_> = tools
+        .into_iter()
+        .filter(|tool| policy.publishes_name(tool.name.as_ref()))
+        .collect();
+    if apps {
+        annotate_approval_tools(policy, &mut published);
+    }
+    rmcp::model::ListToolsResult {
+        tools: published,
+        ..Default::default()
+    }
+}
+
+fn approval_presentation(
+    policy: &briareus_grafana_policy::Policy,
+) -> crate::consent::ApprovalPresentation {
+    if policy.inline_approval_enabled {
+        crate::consent::ApprovalPresentation::PreferApp
+    } else {
+        crate::consent::ApprovalPresentation::PreferForm
+    }
+}
+
+fn inline_approval_response(
+    policy: &briareus_grafana_policy::Policy,
+    request: &rmcp::model::CallToolRequestParams,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Option<rmcp::model::CallToolResponse> {
+    if !policy.inline_approval_enabled || crate::consent::ConsentChallenges::supports_apps(context)
+    {
+        return None;
+    }
+    Some(crate::consent::inline_proposal(
+        request,
+        policy.revision,
+        policy.inline_approval_minutes,
+    ))
+}
+
+fn notebook_pdf_result(bytes: impl AsRef<[u8]>) -> rmcp::model::CallToolResult {
+    use base64::Engine;
+    let resource = rmcp::model::ResourceContents::blob(
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        format!("grafana-render://{}/notebook.pdf", Uuid::new_v4()),
+    )
+    .with_mime_type("application/pdf");
+    rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::resource(resource)])
+}
+
+fn rendered_app_result(value: Value) -> rmcp::model::CallToolResult {
+    let mut response = rmcp::model::CallToolResult::structured(value);
+    response.content = vec![rmcp::model::ContentBlock::text(
+        "Query result delivered to the Grafana App. Rendering is performed by the host.",
+    )];
+    response
+}
+
 #[tool_router(router = tool_router)]
 impl GrafanaHand {
     fn new(
@@ -139,6 +250,87 @@ impl GrafanaHand {
             .record_outcome("grafana", tool, started, result.as_ref().map(|_| ()));
     }
 
+    async fn recheck_approval_policy(
+        &self,
+        revision: i32,
+        tool: &rmcp::model::Tool,
+    ) -> Result<(), &'static str> {
+        let current = self
+            .policy
+            .read()
+            .await
+            .map_err(|_| "Grafana owner policy unavailable")?;
+        if current.revision != revision || !current.can_request_approval(tool.name.as_ref()) {
+            return Err("Grafana policy changed during approval; operation denied");
+        }
+        Ok(())
+    }
+
+    async fn map_consent_decision(
+        &self,
+        decision: crate::consent::Decision,
+        revision: i32,
+        tool: &rmcp::model::Tool,
+    ) -> Result<Option<rmcp::model::CallToolResponse>, &'static str> {
+        match decision {
+            crate::consent::Decision::Pending(response) => Ok(Some(response)),
+            crate::consent::Decision::Denied(reason) => Err(reason),
+            crate::consent::Decision::Approved => {
+                self.recheck_approval_policy(revision, tool).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn approval_decision(
+        &self,
+        request: &rmcp::model::CallToolRequestParams,
+        context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+        policy: &briareus_grafana_policy::Policy,
+        tool: &rmcp::model::Tool,
+    ) -> Result<Option<rmcp::model::CallToolResponse>, &'static str> {
+        if let Some(response) = inline_approval_response(policy, request, context) {
+            return Ok(Some(response));
+        }
+        let decision = self
+            .consent
+            .check(
+                request,
+                context,
+                policy.revision,
+                approval_presentation(policy),
+            )
+            .await;
+        self.map_consent_decision(decision, policy.revision, tool)
+            .await
+    }
+
+    async fn approval_card_resource(
+        &self,
+        context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        if !crate::consent::ConsentChallenges::supports_apps(context) {
+            return Err(resource_unavailable(
+                "Grafana approval card requires MCP Apps support",
+            ));
+        }
+        let policy = self.policy.read().await.map_err(|_| policy_unavailable())?;
+        if !has_approvable_writes(&policy) {
+            return Err(resource_unavailable("Grafana approval is disabled"));
+        }
+        Ok(rmcp::model::ReadResourceResult::new(vec![crate::approval::contents()]).into())
+    }
+
+    async fn grafana_app_resource(
+        &self,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let policy = self.policy.read().await.map_err(|_| policy_unavailable())?;
+        if !policy.allows_name("grafana_render_grafana_app") {
+            return Err(resource_unavailable("Grafana App is disabled"));
+        }
+        Ok(rmcp::model::ReadResourceResult::new(vec![crate::app::contents()]).into())
+    }
+
     async fn policy_admission(
         &self,
         request: &rmcp::model::CallToolRequestParams,
@@ -158,47 +350,51 @@ impl GrafanaHand {
                 "Grafana tool disabled by the administrator. Enable the category or operation in Control Panel → Connections → Grafana.",
             );
         }
-        // Prefer the existing MCP Apps confirmation whenever the client supports
-        // it. Otherwise inline mode requests an agent-level user turn, never a
-        // server permission change or an implicit write.
-        if policy.inline_approval_enabled
-            && !crate::consent::ConsentChallenges::supports_apps(context)
-        {
-            return Ok(Some(crate::consent::inline_proposal(
-                request,
-                policy.revision,
-                policy.inline_approval_minutes,
-            )));
-        }
-        match self
-            .consent
-            .check(
-                request,
-                context,
-                policy.revision,
-                policy.inline_approval_enabled,
-            )
+        self.approval_decision(request, context, &policy, tool)
             .await
-        {
-            crate::consent::Decision::Pending(response) => Ok(Some(response)),
-            crate::consent::Decision::Denied(reason) => Err(reason),
-            crate::consent::Decision::Approved => {
-                // A revocation or changed policy during an approval round-trip
-                // invalidates consent. No broadening beyond one exact call.
-                let current = self
-                    .policy
-                    .read()
-                    .await
-                    .map_err(|_| "Grafana owner policy unavailable")?;
-                if current.revision == policy.revision
-                    && current.can_request_approval(tool.name.as_ref())
-                {
-                    Ok(None)
-                } else {
-                    Err("Grafana policy changed during approval; operation denied")
-                }
-            }
+    }
+
+    async fn dispatch_approved_request(
+        &self,
+        original: rmcp::model::CallToolRequestParams,
+        revision: i32,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let current = match self.policy.read().await {
+            Ok(policy) => policy,
+            Err(_) => return approval_denial("Grafana owner policy unavailable"),
+        };
+        if current.revision != revision || !current.can_request_approval(original.name.as_ref()) {
+            return approval_denial("Grafana policy changed during approval; operation denied");
         }
+        if self.tool_router.get(&original.name).is_none() {
+            return approval_denial("Grafana operation no longer available");
+        }
+        // Dispatch the exact consumed request, never widget-supplied arguments.
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, original, context);
+        self.tool_router.call(call).await
+    }
+
+    fn denied_tool_result(
+        &self,
+        request: &rmcp::model::CallToolRequestParams,
+        tool: &rmcp::model::Tool,
+        started: Instant,
+        message: &'static str,
+    ) -> rmcp::model::CallToolResponse {
+        let account = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("account_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        self.record_rejection(
+            tool.name.as_ref(),
+            account,
+            started,
+            HandError::Invalid(message.to_owned()),
+        );
+        rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(message)]).into()
     }
 
     async fn finish_approval(
@@ -206,50 +402,24 @@ impl GrafanaHand {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        use rmcp::model::{CallToolResult, ContentBlock};
-        let rejected = |message: &'static str| {
-            Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
-        };
         if !crate::consent::ConsentChallenges::supports_apps(&context) {
-            return rejected("Grafana approval card requires MCP Apps support");
+            return approval_denial("Grafana approval card requires MCP Apps support");
         }
-        let Some(args) = request.arguments.as_ref().filter(|a| a.len() == 2) else {
-            return rejected("Invalid Grafana approval response");
+        let Some((nonce, decision)) = widget_decision(&request) else {
+            return approval_denial("Invalid Grafana approval response");
         };
-        let (Some(nonce), Some(decision)) = (
-            args.get("nonce").and_then(Value::as_str),
-            args.get("decision").and_then(Value::as_str),
-        ) else {
-            return rejected("Invalid Grafana approval response");
-        };
-        if decision != "approve" && decision != "decline" {
-            return rejected("Invalid Grafana approval response");
-        }
-        // Consume *before* checking the decision: cancellation and replay
-        // both revoke the one-use capability without any provider call.
+        // One-use capability is removed even on decline or a later failed preflight.
         let Some((original, revision)) = self.consent.consume_app(nonce).await else {
-            return rejected("Grafana approval expired, changed, or already used");
+            return approval_denial("Grafana approval expired, changed, or already used");
         };
-        if decision == "decline" {
-            return Ok(CallToolResult::structured(json!({
-                "status":"cancelled","executed":false
-            }))
+        if decision == WidgetDecision::Decline {
+            return Ok(rmcp::model::CallToolResult::structured(
+                json!({"status":"cancelled","executed":false}),
+            )
             .into());
         }
-        let current = match self.policy.read().await {
-            Ok(policy) => policy,
-            Err(_) => return rejected("Grafana owner policy unavailable"),
-        };
-        if current.revision != revision || !current.can_request_approval(original.name.as_ref()) {
-            return rejected("Grafana policy changed during approval; operation denied");
-        }
-        if self.tool_router.get(&original.name).is_none() {
-            return rejected("Grafana operation no longer available");
-        }
-        // This is the exact stored original request; no additional arguments
-        // from the widget may broaden its target, scope, or provider call.
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, original, context);
-        self.tool_router.call(call).await
+        self.dispatch_approved_request(original, revision, context)
+            .await
     }
 
     #[tool(
@@ -1061,7 +1231,8 @@ impl GrafanaHand {
                 "grafana_query_loki_stats",
                 &p.account_id,
                 started,
-                self.api.loki_stats(&p, false),
+                self.api
+                    .loki_stats(&p, crate::queries::LokiView::IndexStats),
             )
             .await;
         output(result)
@@ -1082,7 +1253,7 @@ impl GrafanaHand {
                 "grafana_query_loki_patterns",
                 &p.account_id,
                 started,
-                self.api.loki_stats(&p, true),
+                self.api.loki_stats(&p, crate::queries::LokiView::Patterns),
             )
             .await;
         output(result)
@@ -1136,6 +1307,106 @@ impl GrafanaHand {
             )
             .await;
         output(result)
+    }
+
+    #[tool(
+        name = "grafana_notification_templates",
+        description = "List/get Grafana 13 notification template groups by explicit account and namespace; no writes or secret settings.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn notification_templates(
+        &self,
+        Parameters(input): Parameters<TemplateRead>,
+    ) -> Result<Json<OutputEnvelope>, String> {
+        let started = Instant::now();
+        output(
+            self.execute(
+                "grafana_notification_templates",
+                &input.account_id,
+                started,
+                self.api.notification_templates(&input),
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        name = "grafana_notification_template_preview",
+        description = "Render an unsaved Grafana notification template against bounded synthetic Firing/Resolved alerts. Never saves or delivers a message.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn notification_template_preview(
+        &self,
+        Parameters(input): Parameters<TemplatePreview>,
+    ) -> Result<Json<OutputEnvelope>, String> {
+        let started = Instant::now();
+        output(
+            self.execute(
+                "grafana_notification_template_preview",
+                &input.account_id,
+                started,
+                self.api.preview_notification_template(&input),
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        name = "grafana_notification_templates_write",
+        description = "Create, update with exact resourceVersion, or delete a named Grafana 13 template group. Requires explicit confirmation and owner write permission.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn notification_templates_write(
+        &self,
+        Parameters(input): Parameters<TemplateWrite>,
+    ) -> Result<Json<OutputEnvelope>, String> {
+        let started = Instant::now();
+        output(
+            self.execute(
+                "grafana_notification_templates_write",
+                &input.account_id,
+                started,
+                self.api.notification_templates_write(&input),
+            )
+            .await,
+        )
+    }
+
+    #[tool(
+        name = "grafana_test_contact_point",
+        description = "Send one explicitly confirmed, clearly marked synthetic alert to one existing Grafana 13 receiver integration UID. Requires owner permission; no automatic retry or proof of final Telegram delivery.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn test_contact_point(
+        &self,
+        Parameters(input): Parameters<ReceiverTest>,
+    ) -> Result<Json<OutputEnvelope>, String> {
+        let started = Instant::now();
+        output(
+            self.execute(
+                "grafana_test_contact_point",
+                &input.account_id,
+                started,
+                self.api.test_contact_point(&input),
+            )
+            .await,
+        )
     }
 
     #[tool(
@@ -1607,7 +1878,8 @@ impl GrafanaHand {
                 "grafana_query_graphite",
                 &p.account_id,
                 started,
-                self.api.graphite_query(&p, false),
+                self.api
+                    .graphite_query(&p, crate::graphite::GraphiteProjection::Series),
             )
             .await;
         output(result)
@@ -1632,7 +1904,8 @@ impl GrafanaHand {
                 "grafana_query_graphite_density",
                 &p.account_id,
                 started,
-                self.api.graphite_query(&p, true),
+                self.api
+                    .graphite_query(&p, crate::graphite::GraphiteProjection::Density),
             )
             .await;
         output(result)
@@ -3350,7 +3623,6 @@ impl GrafanaHand {
         &self,
         Parameters(p): Parameters<crate::render::NotebookPdf>,
     ) -> Result<rmcp::model::CallToolResult, String> {
-        use base64::Engine;
         let started = Instant::now();
         let data = self
             .execute(
@@ -3360,15 +3632,7 @@ impl GrafanaHand {
                 self.api.notebook_pdf(&p),
             )
             .await;
-        let bytes = data.map_err(|e| e.to_string())?;
-        let resource = rmcp::model::ResourceContents::blob(
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-            format!("grafana-render://{}/notebook.pdf", Uuid::new_v4()),
-        )
-        .with_mime_type("application/pdf");
-        Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::resource(resource),
-        ]))
+        data.map(notebook_pdf_result).map_err(|e| e.to_string())
     }
     #[tool(
         name = "grafana_list_sql_databases",
@@ -3729,11 +3993,7 @@ impl GrafanaHand {
                 &p.account_id,
                 started,
                 async {
-                    if context
-                        .client_capabilities()
-                        .and_then(|c| c.extensions)
-                        .is_some_and(|e| e.contains_key("io.modelcontextprotocol/ui"))
-                    {
+                    if crate::consent::ConsentChallenges::supports_apps(&context) {
                         self.api.render_app(&p).await
                     } else {
                         Err(crate::grafana::invalid(
@@ -3743,12 +4003,7 @@ impl GrafanaHand {
                 },
             )
             .await;
-        let value = result.map_err(|e| e.to_string())?;
-        let mut response = rmcp::model::CallToolResult::structured(value);
-        response.content = vec![rmcp::model::ContentBlock::text(
-            "Query result delivered to the Grafana App. Rendering is performed by the host.",
-        )];
-        Ok(response)
+        result.map(rendered_app_result).map_err(|e| e.to_string())
     }
 }
 
@@ -3770,24 +4025,7 @@ impl ServerHandler for GrafanaHand {
         match self.policy_admission(&request, &context, tool).await {
             Ok(Some(pending)) => return Ok(pending),
             Ok(None) => {}
-            Err(message) => {
-                let account = request
-                    .arguments
-                    .as_ref()
-                    .and_then(|a| a.get("account_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                self.record_rejection(
-                    tool.name.as_ref(),
-                    account,
-                    started,
-                    HandError::Invalid(message.to_owned()),
-                );
-                return Ok(rmcp::model::CallToolResult::error(vec![
-                    rmcp::model::ContentBlock::text(message),
-                ])
-                .into());
-            }
+            Err(message) => return Ok(self.denied_tool_result(&request, tool, started, message)),
         }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         self.tool_router.call(call).await
@@ -3798,38 +4036,13 @@ impl ServerHandler for GrafanaHand {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
-        // Module visibility is independent of write permission. Only tools
-        // belonging to enabled modules enter the MCP client catalog; denied
-        // operations remain discoverable but fail closed on invocation.
-        let policy = self.policy.read().await.map_err(|_| {
-            rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
-        })?;
-        let mut result = rmcp::model::ListToolsResult {
-            tools: self
-                .tool_router
-                .list_all()
-                .into_iter()
-                .filter(|tool| policy.publishes_name(tool.name.as_ref()))
-                .collect(),
-            ..Default::default()
-        };
-        if crate::consent::ConsentChallenges::supports_apps(&context) {
-            let mut approvable = false;
-            for tool in &mut result.tools {
-                if policy.can_request_approval(tool.name.as_ref()) {
-                    approvable = true;
-                    // Preserve existing tool metadata, if it gains more fields.
-                    let metadata = tool.meta.get_or_insert_with(Default::default);
-                    metadata.0.extend(crate::approval::tool_meta().0);
-                }
-            }
-            if approvable {
-                result.tools.push(crate::approval::finish_tool());
-            }
-        }
+        // Visibility is module-scoped, not a write authorization grant.
+        let policy = self.policy.read().await.map_err(|_| policy_unavailable())?;
+        let apps = crate::consent::ConsentChallenges::supports_apps(&context);
+        let mut result = catalog_projection(self.tool_router.list_all(), &policy, apps);
         if context
             .protocol_version()
-            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28)
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28)
         {
             result.ttl_ms = Some(0);
             result.cache_scope = Some(rmcp::model::CacheScope::Private);
@@ -3862,41 +4075,12 @@ impl ServerHandler for GrafanaHand {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         if request.uri == crate::approval::URI {
-            if !crate::consent::ConsentChallenges::supports_apps(&context) {
-                return Err(rmcp::ErrorData::resource_not_found(
-                    "Grafana approval card requires MCP Apps support",
-                    None,
-                ));
-            }
-            let policy = self.policy.read().await.map_err(|_| {
-                rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
-            })?;
-            if !has_approvable_writes(&policy) {
-                return Err(rmcp::ErrorData::resource_not_found(
-                    "Grafana approval is disabled",
-                    None,
-                ));
-            }
-            return Ok(
-                rmcp::model::ReadResourceResult::new(vec![crate::approval::contents()]).into(),
-            );
+            return self.approval_card_resource(&context).await;
         }
-        if request.uri != crate::app::URI {
-            return Err(rmcp::ErrorData::resource_not_found(
-                "Unknown Grafana App resource",
-                None,
-            ));
+        if request.uri == crate::app::URI {
+            return self.grafana_app_resource().await;
         }
-        let policy = self.policy.read().await.map_err(|_| {
-            rmcp::ErrorData::internal_error("Grafana tool policy unavailable", None)
-        })?;
-        if !policy.allows_name("grafana_render_grafana_app") {
-            return Err(rmcp::ErrorData::resource_not_found(
-                "Grafana App is disabled",
-                None,
-            ));
-        }
-        Ok(rmcp::model::ReadResourceResult::new(vec![crate::app::contents()]).into())
+        Err(resource_unavailable("Unknown Grafana App resource"))
     }
 
     fn get_info(&self) -> ServerConfig {
@@ -3925,93 +4109,140 @@ fn router(server: GrafanaHand, settings: PrivateMcpSettings, environment: String
     )
 }
 
-pub async fn run() -> anyhow::Result<()> {
-    // Intentionally no fallback to guest privileges or a baked-in service token.
-    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = ProviderAccountStore::from_env(ProviderHand::Grafana).await?;
-    let owner_management = provider_accounts_router(directory.clone(), &token)?;
-    // Reuse provider HTTP connection pools only after every account lookup;
-    // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
-    let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
-    let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
-    let api = GrafanaApi::new(directory, cache_entries);
-    let telemetry_config = TelemetryConfig {
+fn telemetry_config() -> anyhow::Result<TelemetryConfig> {
+    let metric_interval = env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
+        .ok()
+        .map(|value| value.parse())
+        .transpose()?
+        .unwrap_or(30_000);
+    Ok(TelemetryConfig {
         endpoint: env::var("OTEL_ENDPOINT").unwrap_or_default(),
         bearer_token: env::var("OTEL_BEARER_TOKEN").unwrap_or_default(),
         environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
         service_name: env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "briareus-grafana".into()),
         scope: "grafana".into(),
         namespace: env::var("OTEL_NAMESPACE").unwrap_or_else(|_| "briareus".into()),
-        metric_interval: std::time::Duration::from_millis(
-            env::var("OTEL_METRIC_EXPORT_INTERVAL_MS")
-                .ok()
-                .map(|v| v.parse())
-                .transpose()?
-                .unwrap_or(30_000),
-        ),
-    };
+        metric_interval: std::time::Duration::from_millis(metric_interval),
+    })
+}
+
+async fn start_telemetry() -> anyhow::Result<Telemetry> {
+    let config = telemetry_config()?;
     // The official OTLP blocking HTTP exporter owns a nested runtime.
     // Initialize it off Tokio worker threads to avoid a blocking-runtime drop panic.
-    let telemetry =
-        tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
-    let policy = crate::policy_store::PolicyStore::from_env().await?;
-    let management = policy.router(&token)?;
-    let server = GrafanaHand::new(api, telemetry.clone(), policy)?;
+    Ok(tokio::task::spawn_blocking(move || Telemetry::start(config)).await??)
+}
 
-    let port = env::var("PORT")
-        .ok()
-        .map(|value| value.parse::<u16>())
-        .transpose()?
-        .unwrap_or(DEFAULT_PORT);
-    // A private loopback listener is the safe local default. An isolated
-    // container may opt into its private network interface explicitly.
-    let bind_host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let listen = SocketAddr::new(bind_host.parse::<IpAddr>()?, port);
+async fn prepare_provider_services(
+    token: &str,
+) -> anyhow::Result<(GrafanaApi<ProviderAccountStore>, Router)> {
+    let directory = ProviderAccountStore::from_env(ProviderHand::Grafana).await?;
+    let owner_management = provider_accounts_router(directory.clone(), token)?;
+    // Reuse provider HTTP connection pools only after every account lookup;
+    // zero disables pooling. Bounded to avoid uncontrolled per-account memory.
+    let configured_capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
+    let cache_entries = configured_http_cache_capacity(configured_capacity.as_deref())?;
+    Ok((GrafanaApi::new(directory, cache_entries), owner_management))
+}
+
+async fn prepare_application(
+    api: GrafanaApi<ProviderAccountStore>,
+    owner_management: Router,
+    token: &str,
+    telemetry: Telemetry,
+) -> anyhow::Result<Router> {
+    let policy = crate::policy_store::PolicyStore::from_env().await?;
+    let management = policy.router(token)?;
+    let server = GrafanaHand::new(api, telemetry, policy)?;
     let settings = PrivateMcpSettings::from_csv(
         env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
         env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
     );
-    let app = router(
+    Ok(router(
         server,
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
     )
     .merge(management)
-    .merge(owner_management);
-    let discovery_enabled = matches!(
-        env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
-        Ok("true")
-    );
-    let discovery = DiscoveryRegistry::new(
-        DiscoveryConfig {
-            enabled: discovery_enabled,
-            valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
-            username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
-            password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
-            namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
-            environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-        },
-        &ServiceIdentity::new("grafana", "Grafana", "observability")?,
+    .merge(owner_management))
+}
+
+fn listen_address() -> anyhow::Result<SocketAddr> {
+    // A private loopback listener is the safe local default. An isolated
+    // container may opt into its private network interface explicitly.
+    let port = env::var("PORT")
+        .ok()
+        .map(|value| value.parse::<u16>())
+        .transpose()?
+        .unwrap_or(DEFAULT_PORT);
+    let host = env::var("BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    Ok(SocketAddr::new(host.parse::<IpAddr>()?, port))
+}
+
+fn discovery_registry() -> anyhow::Result<Option<DiscoveryRegistry>> {
+    let config = DiscoveryConfig {
+        enabled: matches!(
+            env::var("RUST_MCP_DISCOVERY_ENABLED").as_deref(),
+            Ok("true")
+        ),
+        valkey_url: env::var("VALKEY_URL").unwrap_or_else(|_| "redis://valkey:6379/0".into()),
+        username: env::var("VALKEY_USERNAME").unwrap_or_else(|_| "default".into()),
+        password: env::var("VALKEY_PASSWORD").unwrap_or_default(),
+        namespace: env::var("VALKEY_NAMESPACE").unwrap_or_else(|_| "briareus:v1".into()),
+        environment: env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    };
+    let identity = ServiceIdentity::new("grafana", "Grafana", "observability")?;
+    Ok(DiscoveryRegistry::new(
+        config,
+        &identity,
         &Uuid::new_v4().simple().to_string(),
-    )?;
-    let (discovery_stop, receiver) = watch::channel(false);
-    let registration = if let Some(discovery) = discovery {
+    )?)
+}
+
+struct DiscoveryRuntime {
+    stop: watch::Sender<bool>,
+    registration: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn start_discovery() -> anyhow::Result<DiscoveryRuntime> {
+    let registry = discovery_registry()?;
+    let (stop, receiver) = watch::channel(false);
+    let registration = if let Some(registry) = registry {
         // Fail closed: never claim Gateway readiness before this actual lease exists.
-        discovery.announce().await?;
-        Some(Arc::new(discovery).launch(receiver))
+        registry.announce().await?;
+        Some(Arc::new(registry).launch(receiver))
     } else {
         None
     };
+    Ok(DiscoveryRuntime { stop, registration })
+}
+
+async fn stop_discovery(runtime: DiscoveryRuntime) {
+    let _ = runtime.stop.send(true);
+    if let Some(registration) = runtime.registration {
+        let _ = registration.await;
+    }
+}
+
+async fn stop_telemetry(telemetry: Telemetry) {
+    // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+}
+
+pub async fn run() -> anyhow::Result<()> {
+    // Intentionally no fallback to guest privileges or a baked-in service token.
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let (api, owner_management) = prepare_provider_services(&token).await?;
+    let telemetry = start_telemetry().await?;
+    let app = prepare_application(api, owner_management, &token, telemetry.clone()).await?;
+    let listen = listen_address()?;
+    let discovery = start_discovery().await?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    let _ = discovery_stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
-    }
-    // SDK shutdown contains blocking exporter waits. Do not block Tokio threads.
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    stop_discovery(discovery).await;
+    stop_telemetry(telemetry).await;
     Ok(())
 }
 
@@ -4036,62 +4267,76 @@ mod catalog_policy_contracts {
     use super::*;
     use briareus_grafana_policy::{Policy, PolicyUpdate};
 
-    #[test]
-    fn registered_tool_catalog_tracks_owner_policy_and_rejects_stale_callers() {
-        let tools = GrafanaHand::tool_router().list_all();
-        assert_eq!(tools.len(), 145);
-        let mut policy = Policy::core_read_only();
-        let published = |p: &Policy| {
-            tools
-                .iter()
-                .filter(|t| p.publishes_name(t.name.as_ref()))
-                .map(|t| t.name.as_ref())
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let initial = published(&policy);
-        assert_eq!(initial.len(), 31);
-        assert!(initial.contains("grafana_query_prometheus"));
-        assert!(!initial.contains("grafana_query_loki_logs"));
-        assert!(initial.contains("grafana_alerting_routing_write"));
-        assert!(!crate::policy::allows_call(
-            &policy,
-            tools
-                .iter()
-                .find(|t| t.name == "grafana_alerting_routing_write")
-                .unwrap(),
-            None
-        ));
-        let stale_tool = tools
+    fn published<'a>(
+        tools: &'a [rmcp::model::Tool],
+        policy: &Policy,
+    ) -> std::collections::BTreeSet<&'a str> {
+        tools
             .iter()
-            .find(|t| t.name == "grafana_query_prometheus")
-            .unwrap();
-        policy = PolicyUpdate {
+            .filter(|tool| policy.publishes_name(tool.name.as_ref()))
+            .map(|tool| tool.name.as_ref())
+            .collect()
+    }
+
+    fn disabled_prometheus() -> Policy {
+        let policy = Policy::core_read_only();
+        PolicyUpdate {
             disabled_tools: vec!["grafana_query_prometheus".to_owned()],
             ..PolicyUpdate::from(&policy)
         }
         .apply(&policy)
-        .unwrap();
-        assert!(published(&policy).contains("grafana_query_prometheus"));
-        assert!(published(&policy).contains("grafana_run_panel_query"));
+        .unwrap()
+    }
+
+    #[test]
+    fn registered_tool_catalog_tracks_owner_policy_and_rejects_stale_callers() {
+        let tools = GrafanaHand::tool_router().list_all();
+        assert_eq!(tools.len(), 149);
+        let policy = Policy::core_read_only();
+        let initial = published(&tools, &policy);
+        assert_eq!(initial.len(), 35);
+        assert!(initial.contains("grafana_query_prometheus"));
+        assert!(!initial.contains("grafana_query_loki_logs"));
+        assert!(initial.contains("grafana_alerting_routing_write"));
+        let write = tools
+            .iter()
+            .find(|tool| tool.name == "grafana_alerting_routing_write")
+            .unwrap();
+        assert!(!crate::policy::allows_call(&policy, write, None));
+    }
+
+    #[test]
+    fn cached_catalog_does_not_override_disabled_invocation() {
+        let tools = GrafanaHand::tool_router().list_all();
+        let policy = disabled_prometheus();
+        assert!(published(&tools, &policy).contains("grafana_query_prometheus"));
+        assert!(published(&tools, &policy).contains("grafana_run_panel_query"));
         assert!(!policy.allows_name("grafana_query_prometheus"));
         assert!(!policy.allows_name("grafana_run_panel_query"));
-        assert!(!crate::policy::allows_call(&policy, stale_tool, None));
-        assert!(
-            PolicyUpdate {
-                revision: 1,
-                default_write_permission: briareus_grafana_policy::WritePermission::Allow,
-                ..PolicyUpdate::from(&policy)
-            }
-            .apply(&policy)
-            .is_err()
-        );
-        policy = PolicyUpdate {
+        let stale = tools
+            .iter()
+            .find(|tool| tool.name == "grafana_query_prometheus")
+            .unwrap();
+        assert!(!crate::policy::allows_call(&policy, stale, None));
+    }
+
+    #[test]
+    fn current_revision_is_required_to_reenable_a_disabled_tool() {
+        let policy = disabled_prometheus();
+        let tools = GrafanaHand::tool_router().list_all();
+        let stale = PolicyUpdate {
+            revision: 1,
+            default_write_permission: briareus_grafana_policy::WritePermission::Allow,
+            ..PolicyUpdate::from(&policy)
+        };
+        assert!(stale.apply(&policy).is_err());
+        let enabled = PolicyUpdate {
             disabled_tools: vec![],
             ..PolicyUpdate::from(&policy)
         }
         .apply(&policy)
         .unwrap();
-        assert!(published(&policy).contains("grafana_query_prometheus"));
-        assert!(published(&policy).contains("grafana_run_panel_query"));
+        assert!(published(&tools, &enabled).contains("grafana_query_prometheus"));
+        assert!(published(&tools, &enabled).contains("grafana_run_panel_query"));
     }
 }

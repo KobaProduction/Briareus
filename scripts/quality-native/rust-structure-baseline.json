@@ -55,40 +55,16 @@
       "max_nesting": 1,
       "args": 1
     },
-    "services/control-panel/api/src/accounts.rs::Account::normalize#0": {
-      "lines": 100,
-      "branch_score": 30,
-      "max_nesting": 2,
-      "args": 4
-    },
-    "services/control-panel/api/src/accounts.rs::Accounts::update#0": {
-      "lines": 91,
-      "branch_score": 9,
-      "max_nesting": 2,
-      "args": 5
-    },
     "services/control-panel/api/src/admin.rs::verify_candidate#0": {
       "lines": 104,
       "branch_score": 26,
       "max_nesting": 3,
       "args": 3
     },
-    "services/control-panel/api/src/admin_settings.rs::update#0": {
-      "lines": 217,
-      "branch_score": 34,
-      "max_nesting": 3,
-      "args": 2
-    },
     "services/control-panel/api/src/files.rs::Files::stats#0": {
       "lines": 54,
       "branch_score": 23,
       "max_nesting": 4,
-      "args": 1
-    },
-    "services/control-panel/api/src/provider_verify.rs::verify#0": {
-      "lines": 132,
-      "branch_score": 34,
-      "max_nesting": 3,
       "args": 1
     },
     "services/control-panel/api/src/skills/mod.rs::SkillsClient::forward#0": {
@@ -102,162 +78,6 @@
       "branch_score": 5,
       "max_nesting": 1,
       "args": 1
-    },
-    "services/gateway/src/infrastructure/oidc_client.rs::GatewayOidcClient::complete#0": {
-      "lines": 103,
-      "branch_score": 15,
-      "max_nesting": 2,
-      "args": 4
-    },
-    "services/gateway/src/presentation/browser_sockets.rs::relay#0": {
-      "lines": 125,
-      "branch_score": 7,
-      "max_nesting": 2,
-      "args": 2
-    },
-    "services/gateway/src/presentation/mcp/mod.rs::McpGateway::handle#0": {
-      "lines": 195,
-      "branch_score": 23,
-      "max_nesting": 2,
-      "args": 5
-    },
-    "services/gateway/src/presentation/mcp/tests.rs::concurrent_wire_sessions_keep_all_48_tool_calls_isolated_and_revocable#0": {
-      "lines": 163,
-      "branch_score": 5,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/gateway/src/presentation/mcp/tests.rs::transparent_tools_resources_prompts_and_sessions_match_direct_hands#0": {
-      "lines": 165,
-      "branch_score": 6,
-      "max_nesting": 3,
-      "args": 0
-    },
-    "services/gateway/src/presentation/proxy.rs::Proxy::forward#0": {
-      "lines": 122,
-      "branch_score": 36,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/gateway/tests/native_control_panel_runtime.rs::gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_private_authority#0": {
-      "lines": 192,
-      "branch_score": 0,
-      "max_nesting": 0,
-      "args": 0
-    },
-    "services/gateway/tests/native_mcp_sessions.rs::authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_and_isolate_hands#0": {
-      "lines": 201,
-      "branch_score": 7,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/gateway/tests/native_mcp_sessions.rs::authenticated_gateway_calls_real_appium_without_running_control_panel#0": {
-      "lines": 276,
-      "branch_score": 11,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/observability/grafana/src/alerting.rs::GrafanaApi::alert_routing_read#0": {
-      "lines": 81,
-      "branch_score": 10,
-      "max_nesting": 2,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/cloud_extra.rs::azure_metric_model#0": {
-      "lines": 47,
-      "branch_score": 22,
-      "max_nesting": 2,
-      "args": 1
-    },
-    "services/hands/observability/grafana/src/dashboard.rs::GrafanaApi::edit_dashboard#0": {
-      "lines": 103,
-      "branch_score": 25,
-      "max_nesting": 3,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/dashboard.rs::path#0": {
-      "lines": 51,
-      "branch_score": 27,
-      "max_nesting": 5,
-      "args": 1
-    },
-    "services/hands/observability/grafana/src/datasource_config.rs::GrafanaApi::update_datasource#0": {
-      "lines": 86,
-      "branch_score": 14,
-      "max_nesting": 2,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/docs.rs::headings#0": {
-      "lines": 39,
-      "branch_score": 23,
-      "max_nesting": 4,
-      "args": 1
-    },
-    "services/hands/observability/grafana/src/loki_analysis.rs::GrafanaApi::loki_analysis#0": {
-      "lines": 136,
-      "branch_score": 26,
-      "max_nesting": 3,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/mcp.rs::run#0": {
-      "lines": 89,
-      "branch_score": 2,
-      "max_nesting": 1,
-      "args": 0
-    },
-    "services/hands/observability/grafana/src/navigation.rs::link#0": {
-      "lines": 85,
-      "branch_score": 27,
-      "max_nesting": 3,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/search_backends.rs::GrafanaApi::elasticsearch#0": {
-      "lines": 81,
-      "branch_score": 15,
-      "max_nesting": 2,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/tempo_extra.rs::aggregate#0": {
-      "lines": 80,
-      "branch_score": 27,
-      "max_nesting": 5,
-      "args": 2
-    },
-    "services/hands/observability/grafana/src/tempo_extra.rs::spanset#0": {
-      "lines": 53,
-      "branch_score": 26,
-      "max_nesting": 4,
-      "args": 1
-    },
-    "services/hands/observability/grafana/tests/native_wire.rs::grafana_all_legacy_read_owners_preserve_provider_wire_contracts#0": {
-      "lines": 297,
-      "branch_score": 7,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/observability/grafana/tests/native_wire.rs::grafana_all_legacy_write_owners_require_confirmation_and_validate_payloads#0": {
-      "lines": 180,
-      "branch_score": 4,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/serena/src/mcp.rs::run#0": {
-      "lines": 84,
-      "branch_score": 3,
-      "max_nesting": 1,
-      "args": 0
-    },
-    "services/hands/serena/tests/mcp_contracts.rs::real_upstream_symbols_references_and_edit#0": {
-      "lines": 176,
-      "branch_score": 6,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/hands/skills-manager/src/mcp.rs::tests::private_streamable_http_lists_and_calls_read_only_tools#0": {
-      "lines": 216,
-      "branch_score": 6,
-      "max_nesting": 2,
-      "args": 0
     },
     "shared/git/src/local_git.rs::LocalGit::checkout#0": {
       "lines": 95,

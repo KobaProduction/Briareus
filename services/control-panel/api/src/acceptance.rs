@@ -704,8 +704,8 @@ async fn verify_grafana_write_modes(f: &Fixture) -> serde_json::Value {
         .mutate(put.clone(), "/settings/grafana", ask, StatusCode::OK)
         .await;
     assert_eq!(interactive["default_write_permission"], "ask");
-    assert_eq!(interactive["published_tools"].as_array().unwrap().len(), 31);
-    assert_eq!(interactive["effective_tools"].as_array().unwrap().len(), 24);
+    assert_eq!(interactive["published_tools"].as_array().unwrap().len(), 35);
+    assert_eq!(interactive["effective_tools"].as_array().unwrap().len(), 26);
 
     let mut allow = grafana_update_from(&interactive);
     allow["default_write_permission"] = json!("allow");
@@ -725,7 +725,7 @@ async fn verify_grafana_write_modes(f: &Fixture) -> serde_json::Value {
     let overrides = f
         .mutate(put, "/settings/grafana", granular, StatusCode::OK)
         .await;
-    assert_eq!(overrides["published_tools"].as_array().unwrap().len(), 31);
+    assert_eq!(overrides["published_tools"].as_array().unwrap().len(), 35);
     assert!(
         overrides["effective_tools"]
             .as_array()
@@ -793,8 +793,8 @@ async fn verify_grafana_write_policy(f: &Fixture) {
 async fn verify_grafana_admin_policy(f: &Fixture) {
     let put = reqwest::Method::PUT;
     let initial = f.get("/settings/grafana").await;
-    assert_eq!(initial["available_tools"].as_array().unwrap().len(), 145);
-    assert_eq!(initial["effective_tools"].as_array().unwrap().len(), 24);
+    assert_eq!(initial["available_tools"].as_array().unwrap().len(), 149);
+    assert_eq!(initial["effective_tools"].as_array().unwrap().len(), 26);
     let mut disable = grafana_update_from(&initial);
     disable["enabled_categories"] = json!(["SQL"]);
     disable["disabled_tools"] = json!(["grafana_query_sql"]);

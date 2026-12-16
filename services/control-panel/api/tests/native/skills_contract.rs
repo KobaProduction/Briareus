@@ -46,11 +46,13 @@ pub async fn exercise(db: Database) {
     let chunk = second
         .read(
             "fixture-skills",
-            &original,
             &key,
-            "references/guide.md",
-            0,
-            100,
+            ReadRequest {
+                digest: &original,
+                path: "references/guide.md",
+                offset: 0,
+                limit: 100,
+            },
         )
         .await
         .unwrap();
@@ -93,7 +95,16 @@ pub async fn exercise(db: Database) {
     );
     assert_eq!(
         second
-            .read("fixture-skills", &original, &key, "SKILL.md", 0, 100)
+            .read(
+                "fixture-skills",
+                &key,
+                ReadRequest {
+                    digest: &original,
+                    path: "SKILL.md",
+                    offset: 0,
+                    limit: 100
+                }
+            )
             .await,
         Err(SkillError::Conflict)
     );

@@ -111,6 +111,173 @@ pub(crate) fn metadata(data: &Value) -> Result<Value, HandError> {
             .collect(),
     ))
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClientMode {
+    Standard,
+    Editable,
+    UncachedQuery,
+    Assistant,
+}
+
+impl ClientMode {
+    fn cache_key(self) -> &'static str {
+        match self {
+            Self::Standard => "grafana-bearer",
+            Self::Editable => "grafana-editable",
+            Self::UncachedQuery => "grafana-query-uncached",
+            Self::Assistant => "grafana-assistant",
+        }
+    }
+
+    fn headers(self) -> reqwest::header::HeaderMap {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let mut headers = HeaderMap::new();
+        match self {
+            Self::Editable => {
+                headers.insert("X-Disable-Provenance", HeaderValue::from_static("true"));
+            }
+            Self::UncachedQuery => {
+                headers.insert("X-Cache-Skip", HeaderValue::from_static("true"));
+            }
+            Self::Assistant => {
+                headers.insert("X-App-Source", HeaderValue::from_static("briareus"));
+            }
+            Self::Standard => {}
+        }
+        headers
+    }
+}
+
+fn verify_grafana_account(account: &briareus_hand_core::ResolvedAccount) -> Result<(), HandError> {
+    if account.provider != "grafana" || account.auth_type != "grafana_service_token" {
+        return Err(HandError::AccountUnavailable);
+    }
+    Ok(())
+}
+
+fn provider_http_client(
+    account: &briareus_hand_core::ResolvedAccount,
+    mode: ClientMode,
+) -> Result<JsonHttp, HandError> {
+    JsonHttp::with_headers(
+        &account.base_url,
+        ProviderRequestHeaders::new("Authorization", &format!("Bearer {}", account.credential))
+            .with_defaults(mode.headers()),
+        account.verify_tls,
+        account.ca_cert_pem.as_deref(),
+    )
+    .map(|client| client.with_provider_scope("grafana"))
+}
+
+fn oncall_endpoint(
+    account: &briareus_hand_core::ResolvedAccount,
+    settings: &Value,
+) -> Result<reqwest::Url, HandError> {
+    let candidate = settings["jsonData"]["onCallApiUrl"]
+        .as_str()
+        .ok_or(HandError::InvalidResponse)?;
+    crate::oncall::same_origin_endpoint(&account.base_url, candidate)
+}
+
+fn oncall_http_client(
+    account: &briareus_hand_core::ResolvedAccount,
+    endpoint: &reqwest::Url,
+) -> Result<JsonHttp, HandError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    let value = reqwest::header::HeaderValue::from_str(&account.base_url)
+        .map_err(|_| HandError::Configuration)?;
+    headers.insert("X-Grafana-URL", value);
+    JsonHttp::with_headers(
+        endpoint.as_str(),
+        ProviderRequestHeaders::new("Authorization", &account.credential).with_defaults(headers),
+        account.verify_tls,
+        account.ca_cert_pem.as_deref(),
+    )
+    .map(|client| client.with_provider_scope("grafana"))
+}
+
+fn validate_search(input: &Search) -> Result<(), HandError> {
+    if input.query.len() > 512
+        || input.page == 0
+        || !(1..=100).contains(&input.limit)
+        || input.tag.len() > 50
+        || input.tag.iter().any(|tag| tag.len() > 256)
+    {
+        return Err(invalid(
+            "search requires page >= 1, limit 1..100, bounded query and tags",
+        ));
+    }
+    if !input.folder_uid.is_empty() {
+        uid(&input.folder_uid)?;
+    }
+    Ok(())
+}
+
+fn search_params<'a>(
+    input: &'a Search,
+    page: &'a str,
+    limit: &'a str,
+) -> Vec<(&'static str, &'a str)> {
+    let mut params = vec![
+        ("type", "dash-db"),
+        ("query", input.query.as_str()),
+        ("page", page),
+        ("limit", limit),
+    ];
+    if !input.folder_uid.is_empty() {
+        params.push(("folderUIDs", &input.folder_uid));
+    }
+    if input.starred {
+        params.push(("starred", "true"));
+    }
+    params.extend(input.tag.iter().map(|tag| ("tag", tag.as_str())));
+    params
+}
+
+async fn validated_classic_dashboard_id(
+    client: &JsonHttp,
+    input: &DashboardWrite,
+    id: &str,
+) -> Result<Value, HandError> {
+    if crate::dashboard_native::native_v2(client, id)
+        .await?
+        .is_some()
+    {
+        return Err(invalid(
+            "refusing to overwrite a native v2 dashboard with classic JSON",
+        ));
+    }
+    let current = client
+        .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
+        .await?;
+    let saved = &current["dashboard"];
+    if saved.get("elements").is_some() || saved.get("layout").is_some() {
+        return Err(invalid("v2 dashboard updates are not yet supported"));
+    }
+    verify_dashboard_identity(saved, input, id)?;
+    Ok(saved["id"].clone())
+}
+
+fn verify_dashboard_identity(
+    saved: &Value,
+    input: &DashboardWrite,
+    id: &str,
+) -> Result<(), HandError> {
+    if saved["uid"].as_str() != Some(id)
+        || saved["version"] != input.dashboard["version"]
+        || saved["id"].as_u64().is_none_or(|value| value == 0)
+        || input
+            .dashboard
+            .get("id")
+            .is_some_and(|value| !value.is_null() && value != &saved["id"])
+    {
+        return Err(invalid(
+            "dashboard identity or version mismatch; reload the dashboard",
+        ));
+    }
+    Ok(())
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub fn new(directory: D, capacity: usize) -> Self {
         Self {
@@ -128,99 +295,55 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         &self,
         account_id: &str,
     ) -> Result<std::sync::Arc<JsonHttp>, HandError> {
-        self.client_for_write(account_id, false).await
+        self.client_variant(account_id, ClientMode::Standard).await
     }
     pub(crate) async fn client_for_write(
         &self,
         account_id: &str,
         disable_provenance: bool,
     ) -> Result<std::sync::Arc<JsonHttp>, HandError> {
-        self.client_variant(account_id, disable_provenance, false, false)
-            .await
+        let mode = if disable_provenance {
+            ClientMode::Editable
+        } else {
+            ClientMode::Standard
+        };
+        self.client_variant(account_id, mode).await
     }
     pub(crate) async fn uncached_client(
         &self,
         account_id: &str,
     ) -> Result<std::sync::Arc<JsonHttp>, HandError> {
-        self.client_variant(account_id, false, true, false).await
+        self.client_variant(account_id, ClientMode::UncachedQuery)
+            .await
     }
     pub(crate) async fn assistant_client(
         &self,
         account_id: &str,
     ) -> Result<std::sync::Arc<JsonHttp>, HandError> {
-        self.client_variant(account_id, false, false, true).await
+        self.client_variant(account_id, ClientMode::Assistant).await
     }
     async fn client_variant(
         &self,
         account_id: &str,
-        disable_provenance: bool,
-        skip_cache: bool,
-        assistant: bool,
+        mode: ClientMode,
     ) -> Result<std::sync::Arc<JsonHttp>, HandError> {
         let account = self.directory.resolve(account_id).await?;
-        if account.provider != "grafana" || account.auth_type != "grafana_service_token" {
-            return Err(HandError::AccountUnavailable);
-        }
-        let variant = if assistant {
-            "grafana-assistant"
-        } else if skip_cache {
-            "grafana-query-uncached"
-        } else if disable_provenance {
-            "grafana-editable"
-        } else {
-            "grafana-bearer"
-        };
-        self.clients.get_or_create_with(&account, variant, || {
-            let mut headers = reqwest::header::HeaderMap::new();
-            if disable_provenance {
-                headers.insert(
-                    "X-Disable-Provenance",
-                    reqwest::header::HeaderValue::from_static("true"),
-                );
-            }
-            if skip_cache {
-                headers.insert(
-                    "X-Cache-Skip",
-                    reqwest::header::HeaderValue::from_static("true"),
-                );
-            }
-            if assistant {
-                headers.insert(
-                    "X-App-Source",
-                    reqwest::header::HeaderValue::from_static("briareus"),
-                );
-            }
-            JsonHttp::with_headers(
-                &account.base_url,
-                ProviderRequestHeaders::new(
-                    "Authorization",
-                    &format!("Bearer {}", account.credential),
-                )
-                .with_defaults(headers),
-                account.verify_tls,
-                account.ca_cert_pem.as_deref(),
-            )
-            .map(|client| client.with_provider_scope("grafana"))
-        })
+        verify_grafana_account(&account)?;
+        self.clients
+            .get_or_create_with(&account, mode.cache_key(), || {
+                provider_http_client(&account, mode)
+            })
     }
 
     pub(crate) async fn oncall_client(&self, account_id: &str) -> Result<JsonHttp, HandError> {
-        // Resolve once: endpoint discovery and authenticated calls share the
-        // same immutable account snapshot, even during credential rotation.
-        let a = self.directory.resolve(account_id).await?;
-        if a.provider != "grafana" || a.auth_type != "grafana_service_token" {
-            return Err(HandError::AccountUnavailable);
-        }
-        let grafana = self.clients.get_or_create_with(&a, "grafana-bearer", || {
-            JsonHttp::new(
-                &a.base_url,
-                "Authorization",
-                &format!("Bearer {}", a.credential),
-                a.verify_tls,
-                a.ca_cert_pem.as_deref(),
-            )
-            .map(|client| client.with_provider_scope("grafana"))
-        })?;
+        // Discovery and subsequent calls share a single immutable credential snapshot.
+        let account = self.directory.resolve(account_id).await?;
+        verify_grafana_account(&account)?;
+        let grafana =
+            self.clients
+                .get_or_create_with(&account, ClientMode::Standard.cache_key(), || {
+                    provider_http_client(&account, ClientMode::Standard)
+                })?;
         let settings = grafana
             .json(
                 Method::GET,
@@ -229,25 +352,8 @@ impl<D: AccountDirectory> GrafanaApi<D> {
                 None,
             )
             .await?;
-        let endpoint = crate::oncall::same_origin_endpoint(
-            &a.base_url,
-            settings["jsonData"]["onCallApiUrl"]
-                .as_str()
-                .ok_or(HandError::InvalidResponse)?,
-        )?;
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            "X-Grafana-URL",
-            reqwest::header::HeaderValue::from_str(&a.base_url)
-                .map_err(|_| HandError::Configuration)?,
-        );
-        JsonHttp::with_headers(
-            endpoint.as_str(),
-            ProviderRequestHeaders::new("Authorization", &a.credential).with_defaults(headers),
-            a.verify_tls,
-            a.ca_cert_pem.as_deref(),
-        )
-        .map(|client| client.with_provider_scope("grafana"))
+        let endpoint = oncall_endpoint(&account, &settings)?;
+        oncall_http_client(&account, &endpoint)
     }
 
     pub async fn get(&self, account_id: &str, path: &[&str]) -> Result<Value, HandError> {
@@ -256,40 +362,21 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .json(Method::GET, path, &[], None)
             .await
     }
-    pub async fn search(&self, p: &Search) -> Result<Value, HandError> {
-        if p.query.len() > 512
-            || p.page == 0
-            || !(1..=100).contains(&p.limit)
-            || p.tag.len() > 50
-            || p.tag.iter().any(|v| v.len() > 256)
-        {
-            return Err(invalid(
-                "search requires page >= 1, limit 1..100, bounded query and tags",
-            ));
-        }
-        let page = p.page.to_string();
-        let limit = p.limit.to_string();
-        let mut query = vec![
-            ("type", "dash-db"),
-            ("query", p.query.as_str()),
-            ("page", page.as_str()),
-            ("limit", limit.as_str()),
-        ];
-        if !p.folder_uid.is_empty() {
-            uid(&p.folder_uid)?;
-            query.push(("folderUIDs", &p.folder_uid));
-        }
-        if p.starred {
-            query.push(("starred", "true"));
-        }
-        query.extend(p.tag.iter().map(|t| ("tag", t.as_str())));
+    pub async fn search(&self, input: &Search) -> Result<Value, HandError> {
+        validate_search(input)?;
+        let page = input.page.to_string();
+        let limit = input.limit.to_string();
+        let params = search_params(input, &page, &limit);
         let data = self
-            .client(&p.account_id)
+            .client(&input.account_id)
             .await?
-            .json(Method::GET, &["api", "search"], &query, None)
+            .json(Method::GET, &["api", "search"], &params, None)
             .await?;
         let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        Ok(json!({"dashboards":rows,"total":rows.len(),"hasMore":rows.len()==p.limit as usize}))
+        Ok(json!({
+            "dashboards": rows, "total": rows.len(),
+            "hasMore": rows.len() == input.limit as usize,
+        }))
     }
     pub async fn dashboard(&self, account_id: &str, id: &str) -> Result<Value, HandError> {
         uid(id)?;
@@ -307,14 +394,8 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         // Use the same resolved account for type verification and query. No arbitrary
         // datasource URLs, query model, raw SQL, proxy route or method from callers.
         let client = self.client(&p.account_id).await?;
-        let source = client
-            .json(
-                Method::GET,
-                &["api", "datasources", "uid", &p.datasource_uid],
-                &[],
-                None,
-            )
-            .await?;
+        let path = ["api", "datasources", "uid", p.datasource_uid.as_str()];
+        let source = client.json(Method::GET, &path, &[], None).await?;
         if source["type"].as_str() != Some(kind) {
             return Err(invalid("datasource type does not match query tool"));
         }
@@ -332,39 +413,13 @@ impl<D: AccountDirectory> GrafanaApi<D> {
     }
     pub(crate) async fn save_with_client(
         &self,
-        p: &DashboardWrite,
+        input: &DashboardWrite,
         client: &JsonHttp,
     ) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        let mut payload = dashboard_payload(p)?;
-        if let Some(id) = p.dashboard["uid"].as_str() {
-            if crate::dashboard_native::native_v2(client, id)
-                .await?
-                .is_some()
-            {
-                return Err(invalid(
-                    "refusing to overwrite a native v2 dashboard with classic JSON",
-                ));
-            }
-            let current = client
-                .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
-                .await?;
-            let saved = &current["dashboard"];
-            if saved.get("elements").is_some() || saved.get("layout").is_some() {
-                return Err(invalid("v2 dashboard updates are not yet supported"));
-            }
-            if saved["uid"].as_str() != Some(id)
-                || saved["version"] != p.dashboard["version"]
-                || saved["id"].as_u64().is_none_or(|v| v == 0)
-                || p.dashboard
-                    .get("id")
-                    .is_some_and(|v| !v.is_null() && v != &saved["id"])
-            {
-                return Err(invalid(
-                    "dashboard identity or version mismatch; reload the dashboard",
-                ));
-            }
-            payload["dashboard"]["id"] = saved["id"].clone();
+        self.authorize_write(input.confirm)?;
+        let mut payload = dashboard_payload(input)?;
+        if let Some(id) = input.dashboard["uid"].as_str() {
+            payload["dashboard"]["id"] = validated_classic_dashboard_id(client, input, id).await?;
         }
         client
             .json(
@@ -393,6 +448,19 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .await
     }
 }
+pub(crate) fn frame_fields_and_values(frame: &Value) -> Result<(&[Value], &[Value]), HandError> {
+    let fields = frame["schema"]["fields"]
+        .as_array()
+        .ok_or(HandError::InvalidResponse)?;
+    let values = frame["data"]["values"]
+        .as_array()
+        .ok_or(HandError::InvalidResponse)?;
+    if fields.len() != values.len() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok((fields, values))
+}
+
 pub(crate) fn validate_query_result(result: Value) -> Result<Value, HandError> {
     let query = result["results"]["A"]
         .as_object()
@@ -403,117 +471,151 @@ pub(crate) fn validate_query_result(result: Value) -> Result<Value, HandError> {
     {
         return Err(HandError::InvalidResponse);
     }
-    if let Some(status) = query
-        .get("status")
-        .and_then(Value::as_u64)
-        .filter(|s| *s >= 400)
-    {
+    let status = query.get("status").and_then(Value::as_u64);
+    if let Some(status) = status.filter(|s| *s >= 400) {
         return Err(HandError::UpstreamStatus(
             u16::try_from(status).unwrap_or(502),
         ));
     }
     Ok(result)
 }
-fn query_payload(p: &MetricQuery, kind: &str) -> Result<Value, HandError> {
-    uid(&p.datasource_uid)?;
-    let delta = p
+fn validated_query_window(input: &MetricQuery, kind: &str) -> Result<i64, HandError> {
+    uid(&input.datasource_uid)?;
+    let delta = input
         .end_ms
-        .checked_sub(p.start_ms)
+        .checked_sub(input.start_ms)
         .ok_or_else(|| invalid("invalid time range"))?;
-    if p.start_ms <= 0
+    if input.start_ms <= 0
         || !(1..=31 * 24 * 3600 * 1000).contains(&delta)
-        || !(1..=1000).contains(&p.max_points)
-        || p.expression.trim().is_empty()
-        || p.expression.len() > 16384
+        || !(1..=1000).contains(&input.max_points)
+        || input.expression.trim().is_empty()
+        || input.expression.len() > 16384
         || !matches!(kind, "prometheus" | "loki")
     {
         return Err(invalid(
             "positive time window up to 31 days, max_points 1..1000 and expression <= 16384 bytes required",
         ));
     }
-    let step = p.step_ms.unwrap_or_else(|| {
-        ((delta + i64::from(p.max_points) - 1) / i64::from(p.max_points.saturating_sub(1).max(1)))
-            .max(1000)
+    Ok(delta)
+}
+
+fn validated_query_step(input: &MetricQuery, kind: &str, delta: i64) -> Result<i64, HandError> {
+    let count = i64::from(input.max_points);
+    let step = input.step_ms.unwrap_or_else(|| {
+        ((delta + count - 1) / i64::from(input.max_points.saturating_sub(1).max(1))).max(1000)
     });
-    if step <= 0 || (!p.instant && kind == "prometheus" && delta / step >= i64::from(p.max_points))
-    {
+    if step <= 0 || (!input.instant && kind == "prometheus" && delta / step >= count) {
         return Err(invalid("query step would exceed point limit"));
     }
-    let mut query = json!({"refId":"A","datasource":{"uid":p.datasource_uid,"type":kind},"expr":p.expression,"intervalMs":step,"maxDataPoints":p.max_points});
+    Ok(step)
+}
+
+fn datasource_query(input: &MetricQuery, kind: &str, step: i64) -> Value {
+    let mut query = json!({
+        "refId": "A", "datasource": {"uid": input.datasource_uid, "type": kind},
+        "expr": input.expression, "intervalMs": step, "maxDataPoints": input.max_points,
+    });
     if kind == "prometheus" {
-        query["instant"] = json!(p.instant);
-        query["range"] = json!(!p.instant);
+        query["instant"] = json!(input.instant);
+        query["range"] = json!(!input.instant);
         query["format"] = json!("time_series");
     } else {
-        query["queryType"] = json!(if p.instant { "instant" } else { "range" });
-        query["maxLines"] = json!(p.max_points);
-        query["direction"] = json!(p.direction.as_deref().unwrap_or("backward"));
+        query["queryType"] = json!(if input.instant { "instant" } else { "range" });
+        query["maxLines"] = json!(input.max_points);
+        query["direction"] = json!(input.direction.as_deref().unwrap_or("backward"));
     }
-    Ok(json!({"from":p.start_ms.to_string(),"to":p.end_ms.to_string(),"queries":[query]}))
+    query
 }
-fn dashboard_payload(p: &DashboardWrite) -> Result<Value, HandError> {
-    let mut dashboard = p
-        .dashboard
-        .as_object()
-        .ok_or_else(|| invalid("dashboard must be an object"))?
-        .clone();
-    if dashboard
-        .get("title")
-        .and_then(Value::as_str)
-        .is_none_or(|t| t.trim().is_empty() || t.len() > 256)
-        || p.message.len() > 512
-        || serde_json::to_vec(&p.dashboard)
-            .map_err(|_| HandError::InvalidResponse)?
-            .len()
-            > 1024 * 1024
+
+fn query_payload(input: &MetricQuery, kind: &str) -> Result<Value, HandError> {
+    let delta = validated_query_window(input, kind)?;
+    let step = validated_query_step(input, kind, delta)?;
+    Ok(json!({
+        "from": input.start_ms.to_string(), "to": input.end_ms.to_string(),
+        "queries": [datasource_query(input, kind, step)],
+    }))
+}
+fn validate_dashboard_body(input: &DashboardWrite) -> Result<(), HandError> {
+    let title = input.dashboard.get("title").and_then(Value::as_str);
+    let bytes = serde_json::to_vec(&input.dashboard)
+        .map_err(|_| HandError::InvalidResponse)?
+        .len();
+    if title.is_none_or(|value| value.trim().is_empty() || value.len() > 256)
+        || input.message.len() > 512
+        || bytes > 1024 * 1024
     {
         return Err(invalid(
             "dashboard title, message <= 512 bytes and model <= 1 MiB required",
         ));
     }
-    if !p.folder_uid.is_empty() {
-        uid(&p.folder_uid)?;
+    if !input.folder_uid.is_empty() {
+        uid(&input.folder_uid)?;
     }
+    Ok(())
+}
+
+fn validate_dashboard_update(
+    dashboard: &serde_json::Map<String, Value>,
+    id: &str,
+) -> Result<(), HandError> {
+    uid(id)?;
+    if dashboard
+        .get("version")
+        .and_then(Value::as_u64)
+        .is_none_or(|value| value == 0)
+    {
+        return Err(invalid(
+            "dashboard update requires current positive version",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_new_dashboard(dashboard: &mut serde_json::Map<String, Value>) -> Result<(), HandError> {
+    if dashboard
+        .get("id")
+        .is_some_and(|value| !value.is_null() && value.as_u64() != Some(0))
+        || dashboard
+            .get("version")
+            .is_some_and(|value| value.as_u64() != Some(0))
+    {
+        return Err(invalid(
+            "new dashboard must not have existing ID or version",
+        ));
+    }
+    dashboard.insert("id".into(), Value::Null);
+    dashboard.insert("uid".into(), Value::Null);
+    Ok(())
+}
+
+fn prepare_dashboard_identity(
+    dashboard: &mut serde_json::Map<String, Value>,
+) -> Result<(), HandError> {
     match dashboard.get("uid") {
-        Some(Value::String(id)) => {
-            uid(id)?;
-            if dashboard
-                .get("version")
-                .and_then(Value::as_u64)
-                .is_none_or(|v| v == 0)
-            {
-                return Err(invalid(
-                    "dashboard update requires current positive version",
-                ));
-            }
-        }
-        None | Some(Value::Null) => {
-            if dashboard
-                .get("id")
-                .is_some_and(|v| !v.is_null() && v.as_u64() != Some(0))
-                || dashboard
-                    .get("version")
-                    .is_some_and(|v| v.as_u64() != Some(0))
-            {
-                return Err(invalid(
-                    "new dashboard must not have existing ID or version",
-                ));
-            }
-            dashboard.insert("id".into(), Value::Null);
-            dashboard.insert("uid".into(), Value::Null);
-        }
-        _ => return Err(invalid("invalid dashboard UID")),
+        Some(Value::String(id)) => validate_dashboard_update(dashboard, id),
+        None | Some(Value::Null) => prepare_new_dashboard(dashboard),
+        _ => Err(invalid("invalid dashboard UID")),
     }
-    Ok(
-        json!({"dashboard":dashboard,"folderUid":p.folder_uid,"message":p.message,"overwrite":false}),
-    )
+}
+
+fn dashboard_payload(input: &DashboardWrite) -> Result<Value, HandError> {
+    let mut dashboard = input
+        .dashboard
+        .as_object()
+        .ok_or_else(|| invalid("dashboard must be an object"))?
+        .clone();
+    validate_dashboard_body(input)?;
+    prepare_dashboard_identity(&mut dashboard)?;
+    Ok(json!({
+        "dashboard": dashboard, "folderUid": input.folder_uid,
+        "message": input.message, "overwrite": false,
+    }))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn bounded_query_and_fixed_type() {
-        let mut p = MetricQuery {
+    fn metric_query_fixture() -> MetricQuery {
+        MetricQuery {
             account_id: "a".into(),
             datasource_uid: "prom".into(),
             expression: "up".into(),
@@ -523,7 +625,12 @@ mod tests {
             instant: false,
             step_ms: None,
             direction: None,
-        };
+        }
+    }
+
+    #[test]
+    fn bounded_query_and_fixed_type() {
+        let mut p = metric_query_fixture();
         let payload = query_payload(&p, "prometheus").unwrap();
         assert_eq!(payload["queries"][0]["datasource"]["uid"], "prom");
         assert_eq!(payload["queries"][0]["range"], true);
@@ -560,5 +667,65 @@ mod tests {
             .unwrap(),
             json!({"uid":"x","type":"prometheus"})
         );
+    }
+
+    #[test]
+    fn client_modes_isolate_cache_keys_and_request_headers() {
+        let modes = [
+            ClientMode::Standard,
+            ClientMode::Editable,
+            ClientMode::UncachedQuery,
+            ClientMode::Assistant,
+        ];
+        let distinct: std::collections::BTreeSet<_> =
+            modes.iter().map(|mode| mode.cache_key()).collect();
+        assert_eq!(distinct.len(), modes.len());
+    }
+
+    #[test]
+    fn client_mode_headers_are_request_scoped() {
+        assert!(ClientMode::Standard.headers().is_empty());
+        assert!(
+            ClientMode::Editable
+                .headers()
+                .contains_key("X-Disable-Provenance")
+        );
+        assert!(
+            ClientMode::UncachedQuery
+                .headers()
+                .contains_key("X-Cache-Skip")
+        );
+        assert!(ClientMode::Assistant.headers().contains_key("X-App-Source"));
+    }
+
+    #[test]
+    fn search_params_preserve_provider_tags_and_scoped_folder() {
+        let input = Search {
+            account_id: "account".into(),
+            query: "cpu".into(),
+            page: 2,
+            limit: 5,
+            folder_uid: "team-01".into(),
+            tag: vec!["production".into(), "latency".into()],
+            starred: true,
+        };
+        validate_search(&input).unwrap();
+        let pairs = search_params(&input, "2", "5");
+        assert_eq!(pairs.iter().filter(|(key, _)| *key == "tag").count(), 2);
+        assert!(pairs.contains(&("folderUIDs", "team-01")));
+        assert!(pairs.contains(&("starred", "true")));
+    }
+
+    #[test]
+    fn new_dashboard_refuses_existing_ids_and_versions() {
+        let mut input = DashboardWrite {
+            dashboard: json!({"title":"Latency","id":13}),
+            folder_uid: String::new(),
+            message: String::new(),
+            confirm: true,
+        };
+        assert!(dashboard_payload(&input).is_err());
+        input.dashboard = json!({"title":"Latency","version":2});
+        assert!(dashboard_payload(&input).is_err());
     }
 }

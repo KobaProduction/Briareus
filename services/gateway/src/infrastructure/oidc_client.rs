@@ -15,11 +15,11 @@ use openidconnect::{
     StandardErrorResponse, TokenResponse,
     core::{
         CoreAuthDisplay, CoreAuthPrompt, CoreAuthenticationFlow, CoreClaimName, CoreClaimType,
-        CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreGrantType,
-        CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreResponseMode,
-        CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
-        CoreSubjectIdentifierType, CoreTokenIntrospectionResponse, CoreTokenResponse,
-        CoreTokenType,
+        CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreGrantType, CoreIdToken,
+        CoreIdTokenClaims, CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm,
+        CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType, CoreRevocableToken,
+        CoreRevocationErrorResponse, CoreSubjectIdentifierType, CoreTokenIntrospectionResponse,
+        CoreTokenResponse, CoreTokenType,
     },
 };
 use std::{
@@ -69,6 +69,112 @@ type IdentityProviderMetadata = ProviderMetadata<
     CoreResponseType,
     CoreSubjectIdentifierType,
 >;
+
+type GatewayIdTokenVerifier<'a> =
+    openidconnect::IdTokenVerifier<'a, super::provider_key::ProviderKey>;
+
+struct AuthorizationExchange {
+    response: CoreTokenResponse,
+    nonce: Nonce,
+}
+
+struct VerifiedIdentity {
+    subject: String,
+    locale: Option<String>,
+}
+
+fn validate_id_token_algorithm(id_token: &CoreIdToken) -> Result<(), ExchangeFailure> {
+    let algorithm = id_token
+        .signing_alg()
+        .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?;
+    if !matches!(
+        algorithm,
+        CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256
+            | CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384
+            | CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512
+            | CoreJwsSigningAlgorithm::EcdsaP256Sha256
+            | CoreJwsSigningAlgorithm::EcdsaP384Sha384
+            | CoreJwsSigningAlgorithm::EcdsaP521Sha512
+            | CoreJwsSigningAlgorithm::EdDsa
+    ) {
+        return Err(ExchangeFailure::IdTokenAlgorithm);
+    }
+    Ok(())
+}
+
+fn classify_id_token_claims_error(
+    error: openidconnect::ClaimsVerificationError,
+) -> ExchangeFailure {
+    use openidconnect::ClaimsVerificationError as Error;
+    match error {
+        Error::InvalidAudience(_) => ExchangeFailure::IdTokenAudience,
+        Error::InvalidIssuer(_) => ExchangeFailure::IdTokenIssuer,
+        Error::InvalidNonce(_) => ExchangeFailure::IdTokenNonce,
+        Error::Expired(_) => ExchangeFailure::IdTokenExpired,
+        Error::SignatureVerification(_) => ExchangeFailure::IdTokenSignature,
+        _ => ExchangeFailure::IdTokenClaims,
+    }
+}
+
+fn validate_id_token_authority(
+    claims: &CoreIdTokenClaims,
+    client_id: &str,
+    project_audience: Option<&str>,
+) -> Result<(), ExchangeFailure> {
+    let azp = claims.authorized_party().map(|value| value.as_str());
+    if azp.is_some_and(|value| value != client_id) {
+        return Err(ExchangeFailure::IdTokenAuthorizedParty);
+    }
+    if let Some(project) = project_audience {
+        if azp != Some(client_id) || !claims.audiences().iter().any(|aud| aud.as_str() == project) {
+            return Err(ExchangeFailure::IdTokenProjectBinding);
+        }
+        if claims.access_token_hash().is_none() {
+            return Err(ExchangeFailure::IdTokenAccessHashMissing);
+        }
+    }
+    Ok(())
+}
+
+fn verify_access_token_hash(
+    response: &CoreTokenResponse,
+    id_token: &CoreIdToken,
+    verifier: &GatewayIdTokenVerifier<'_>,
+    claims: &CoreIdTokenClaims,
+) -> Result<(), ExchangeFailure> {
+    let Some(expected) = claims.access_token_hash() else {
+        return Ok(());
+    };
+    let algorithm = id_token
+        .signing_alg()
+        .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?;
+    let key = id_token
+        .signing_key(verifier)
+        .map_err(|_| ExchangeFailure::IdTokenSignature)?;
+    let actual = AccessTokenHash::from_token(response.access_token(), algorithm, key)
+        .map_err(|_| ExchangeFailure::IdTokenAccessHash)?;
+    if &actual != expected {
+        return Err(ExchangeFailure::IdTokenAccessHash);
+    }
+    Ok(())
+}
+
+fn verified_identity(claims: &CoreIdTokenClaims) -> VerifiedIdentity {
+    VerifiedIdentity {
+        subject: claims.subject().as_str().to_owned(),
+        locale: id_token_locale(claims),
+    }
+}
+
+fn id_token_locale(claims: &CoreIdTokenClaims) -> Option<String> {
+    claims
+        .locale()
+        .and_then(|tag| match tag.as_str().split(['-', '_']).next() {
+            Some("ru") => Some("ru".into()),
+            Some("en") => Some("en".into()),
+            _ => None,
+        })
+}
 
 #[derive(Clone)]
 struct ProviderHttp {
@@ -358,6 +464,55 @@ impl GatewayOidcClient {
         Ok(principal)
     }
 
+    fn id_token_verifier<'a>(&self, client: &'a DiscoveredClient) -> GatewayIdTokenVerifier<'a> {
+        let verifier = client.id_token_verifier();
+        if self.project_audience.is_some() {
+            verifier.set_other_audience_verifier_fn(|aud| {
+                !aud.is_empty() && aud.len() <= MAX_CALLBACK_FIELD
+            })
+        } else {
+            verifier
+        }
+    }
+
+    async fn exchange_authorization_code(
+        &self,
+        pending: PendingLogin,
+        code: &str,
+    ) -> Result<AuthorizationExchange, ExchangeFailure> {
+        let PendingLogin {
+            nonce, verifier, ..
+        } = pending;
+        let response = self
+            .client
+            .exchange_code(AuthorizationCode::new(code.to_owned()))
+            .map_err(|_| ExchangeFailure::ProviderUnavailable)?
+            .set_pkce_verifier(verifier)
+            .request_async(&self.http)
+            .await
+            .map_err(|_| ExchangeFailure::CodeExchange)?;
+        Ok(AuthorizationExchange { response, nonce })
+    }
+
+    async fn verify_identity_token(
+        &self,
+        response: &CoreTokenResponse,
+        nonce: &Nonce,
+    ) -> Result<VerifiedIdentity, ExchangeFailure> {
+        let id_token = response.id_token().ok_or(ExchangeFailure::IdTokenMissing)?;
+        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id)
+            .await
+            .map_err(|_| ExchangeFailure::ProviderUnavailable)?;
+        let verifier = self.id_token_verifier(&fresh_client);
+        validate_id_token_algorithm(id_token)?;
+        let claims = id_token
+            .claims(&verifier, nonce)
+            .map_err(classify_id_token_claims_error)?;
+        validate_id_token_authority(claims, &self.client_id, self.project_audience.as_deref())?;
+        verify_access_token_hash(response, id_token, &verifier, claims)?;
+        Ok(verified_identity(claims))
+    }
+
     pub async fn complete(
         &self,
         pending: PendingLogin,
@@ -365,105 +520,18 @@ impl GatewayOidcClient {
         code: &str,
     ) -> Result<UserTokens, ExchangeFailure> {
         pending.check(state, code)?;
-        let response = self
-            .client
-            .exchange_code(AuthorizationCode::new(code.to_owned()))
-            .map_err(|_| ExchangeFailure::ProviderUnavailable)?
-            .set_pkce_verifier(pending.verifier)
-            .request_async(&self.http)
-            .await
-            .map_err(|_| ExchangeFailure::CodeExchange)?;
-        let id_token = response.id_token().ok_or(ExchangeFailure::IdTokenMissing)?;
-        // A callback can arrive after provider signing-key rotation. Refresh
-        // trusted metadata/JWKS without replaying the authorization code.
-        let (fresh_client, _) = discover_public_client(&self.issuer, &self.client_id)
-            .await
-            .map_err(|_| ExchangeFailure::ProviderUnavailable)?;
-        let id_verifier = fresh_client.id_token_verifier();
-        // ZITADEL includes every client in its project plus the project ID
-        // in ID-token audiences. Trust that issuer-specific expansion only
-        // for tokens obtained from this server's code exchange; the signed
-        // client (azp), project, nonce and independent access-token proof
-        // below are still mandatory. Generic OIDC keeps the SDK's strict
-        // single-client audience policy.
-        let id_verifier = if self.project_audience.is_some() {
-            id_verifier.set_other_audience_verifier_fn(|aud| !aud.is_empty() && aud.len() <= 4096)
-        } else {
-            id_verifier
-        };
-        let signing_algorithm = id_token
-            .signing_alg()
-            .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?;
-        if !matches!(
-            signing_algorithm,
-            openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256
-                | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha384
-                | openidconnect::core::CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha512
-                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP256Sha256
-                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP384Sha384
-                | openidconnect::core::CoreJwsSigningAlgorithm::EcdsaP521Sha512
-                | openidconnect::core::CoreJwsSigningAlgorithm::EdDsa
-        ) {
-            return Err(ExchangeFailure::IdTokenAlgorithm);
-        }
-        let claims = id_token
-            .claims(&id_verifier, &pending.nonce)
-            .map_err(|error| {
-                use openidconnect::ClaimsVerificationError as Error;
-                match error {
-                    Error::InvalidAudience(_) => ExchangeFailure::IdTokenAudience,
-                    Error::InvalidIssuer(_) => ExchangeFailure::IdTokenIssuer,
-                    Error::InvalidNonce(_) => ExchangeFailure::IdTokenNonce,
-                    Error::Expired(_) => ExchangeFailure::IdTokenExpired,
-                    Error::SignatureVerification(_) => ExchangeFailure::IdTokenSignature,
-                    _ => ExchangeFailure::IdTokenClaims,
-                }
-            })?;
-        let azp = claims.authorized_party().map(|value| value.as_str());
-        // The SDK currently does not validate azp itself. A token issued
-        // to another application in the same project cannot start a session.
-        if azp.is_some_and(|value| value != self.client_id) {
-            return Err(ExchangeFailure::IdTokenAuthorizedParty);
-        }
-        if let Some(project) = self.project_audience.as_deref() {
-            if azp != Some(self.client_id.as_str())
-                || !claims.audiences().iter().any(|aud| aud.as_str() == project)
-            {
-                return Err(ExchangeFailure::IdTokenProjectBinding);
-            }
-            if claims.access_token_hash().is_none() {
-                return Err(ExchangeFailure::IdTokenAccessHashMissing);
-            }
-        }
-        if let Some(expected) = claims.access_token_hash() {
-            let actual = AccessTokenHash::from_token(
-                response.access_token(),
-                id_token
-                    .signing_alg()
-                    .map_err(|_| ExchangeFailure::IdTokenAlgorithm)?,
-                id_token
-                    .signing_key(&id_verifier)
-                    .map_err(|_| ExchangeFailure::IdTokenSignature)?,
-            )
-            .map_err(|_| ExchangeFailure::IdTokenAccessHash)?;
-            if &actual != expected {
-                return Err(ExchangeFailure::IdTokenAccessHash);
-            }
-        }
+        let exchange = self.exchange_authorization_code(pending, code).await?;
+        let identity = self
+            .verify_identity_token(&exchange.response, &exchange.nonce)
+            .await?;
         let principal = self
-            .verified_access(&response, claims.subject().as_str())
+            .verified_access(&exchange.response, &identity.subject)
             .await?;
         Ok(UserTokens {
-            access: response.access_token().secret().to_owned(),
-            refresh: response.refresh_token().cloned(),
+            access: exchange.response.access_token().secret().to_owned(),
+            refresh: exchange.response.refresh_token().cloned(),
             principal,
-            locale: claims
-                .locale()
-                .and_then(|tag| match tag.as_str().split(['-', '_']).next() {
-                    Some("ru") => Some("ru".into()),
-                    Some("en") => Some("en".into()),
-                    _ => None,
-                }),
+            locale: identity.locale,
         })
     }
 

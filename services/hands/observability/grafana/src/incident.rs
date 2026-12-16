@@ -147,18 +147,17 @@ fn project(v: &Value, keys: &[&str]) -> Value {
             .collect(),
     )
 }
+const INCIDENT_FIELD_PROJECTION: &[&str] = &[
+    "uuid",
+    "name",
+    "type",
+    "description",
+    "required",
+    "archived",
+];
+
 fn field_projection(f: &Value) -> Value {
-    let mut v = project(
-        f,
-        &[
-            "uuid",
-            "name",
-            "type",
-            "description",
-            "required",
-            "archived",
-        ],
-    );
+    let mut v = project(f, INCIDENT_FIELD_PROJECTION);
     v["options"] = json!(
         f["selectoptions"]
             .as_array()
@@ -209,59 +208,106 @@ fn encode(f: &Value, values: &[String]) -> Result<String, HandError> {
         Ok(values[0].clone())
     }
 }
-async fn prepare(c: &JsonHttp, inputs: &[FieldInput]) -> Result<Vec<(String, String)>, HandError> {
-    if inputs.is_empty() {
-        return Ok(Vec::new());
+fn validate_custom_field_input(input: &FieldInput) -> Result<(), HandError> {
+    required(&input.field, 512)?;
+    if input.values.len() > 50 || input.values.iter().any(|value| value.len() > 8192) {
+        return Err(invalid("custom field values exceed limits"));
     }
+    Ok(())
+}
+
+fn find_custom_field<'a>(definitions: &'a [Value], name: &str) -> Result<&'a Value, HandError> {
+    definitions
+        .iter()
+        .find(|field| field["uuid"].as_str() == Some(name))
+        .or_else(|| {
+            definitions.iter().find(|field| {
+                ["name", "slug"].iter().any(|key| {
+                    field[*key]
+                        .as_str()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(name))
+                })
+            })
+        })
+        .ok_or_else(|| invalid("unknown incident custom field"))
+}
+
+fn custom_field_id(field: &Value) -> Result<String, HandError> {
+    if field["archived"] == true || field["immutable"] == true {
+        return Err(invalid("archived or immutable incident field"));
+    }
+    field["uuid"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(HandError::InvalidResponse)
+}
+
+fn filter_incident_assignments(incident: &mut serde_json::Map<String, Value>) {
+    if let Some(assignments) = incident
+        .get_mut("incidentMembership")
+        .and_then(|value| value.get_mut("assignments"))
+        .and_then(Value::as_array_mut)
+    {
+        assignments.retain(|assignment| {
+            assignment["roleID"].as_i64().unwrap_or(0) != 0
+                || assignment["user"]["userID"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+        });
+    }
+}
+
+fn validate_custom_field_batch(inputs: &[FieldInput]) -> Result<(), HandError> {
     if inputs.len() > 50 {
         return Err(invalid("too many incident custom fields"));
     }
-    let defs = definitions(c).await?;
-    let mut result = Vec::new();
-    let mut seen = BTreeSet::new();
-    for x in inputs {
-        required(&x.field, 512)?;
-        if x.values.len() > 50 || x.values.iter().any(|s| s.len() > 8192) {
-            return Err(invalid("custom field values exceed limits"));
-        }
-        let f = defs
-            .iter()
-            .find(|f| f["uuid"].as_str() == Some(&x.field))
-            .or_else(|| {
-                defs.iter().find(|f| {
-                    ["name", "slug"].iter().any(|k| {
-                        f[*k]
-                            .as_str()
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&x.field))
-                    })
-                })
-            })
-            .ok_or_else(|| invalid("unknown incident custom field"))?;
-        if f["archived"] == true || f["immutable"] == true {
-            return Err(invalid("archived or immutable incident field"));
-        }
-        let id = f["uuid"]
-            .as_str()
-            .ok_or(HandError::InvalidResponse)?
-            .to_owned();
-        if !seen.insert(id.clone()) {
-            return Err(invalid("duplicate incident custom field"));
-        }
-        result.push((id, encode(f, &x.values)?));
+    for input in inputs {
+        validate_custom_field_input(input)?;
     }
-    Ok(result)
+    Ok(())
 }
+
+fn prepare_custom_field(
+    input: &FieldInput,
+    definitions: &[Value],
+    seen: &mut BTreeSet<String>,
+) -> Result<(String, String), HandError> {
+    let field = find_custom_field(definitions, &input.field)?;
+    let id = custom_field_id(field)?;
+    if !seen.insert(id.clone()) {
+        return Err(invalid("duplicate incident custom field"));
+    }
+    Ok((id, encode(field, &input.values)?))
+}
+
+async fn prepare(
+    client: &JsonHttp,
+    inputs: &[FieldInput],
+) -> Result<Vec<(String, String)>, HandError> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate_custom_field_batch(inputs)?;
+    let definitions = definitions(client).await?;
+    let mut seen = BTreeSet::new();
+    inputs
+        .iter()
+        .map(|input| prepare_custom_field(input, &definitions, &mut seen))
+        .collect()
+}
+fn incident_option_label(f: &Value, id: &str) -> String {
+    f["selectoptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|o| o["uuid"].as_str() == Some(id))
+        .and_then(|o| o["label"].as_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
 fn decode(f: &Value, raw: &str) -> Value {
-    let label = |id: &str| {
-        f["selectoptions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|o| o["uuid"].as_str() == Some(id))
-            .and_then(|o| o["label"].as_str())
-            .unwrap_or(id)
-            .to_owned()
-    };
+    let label = |id: &str| incident_option_label(f, id);
     if raw.is_empty() {
         return Value::Null;
     }
@@ -276,30 +322,21 @@ fn decode(f: &Value, raw: &str) -> Value {
 fn resolved(f: &Value, raw: &str) -> Value {
     json!({"uuid":f["uuid"],"name":f["name"],"type":f["type"],"value":decode(f,raw)})
 }
-fn incident(v: &Value) -> Result<Value, HandError> {
-    let mut inc = v["incident"]
+fn incident(value: &Value) -> Result<Value, HandError> {
+    let mut incident = value["incident"]
         .as_object()
         .cloned()
         .ok_or(HandError::InvalidResponse)?;
-    if inc
+    if incident
         .get("incidentID")
         .and_then(Value::as_str)
         .is_none_or(str::is_empty)
     {
         return Err(HandError::InvalidResponse);
     }
-    inc.remove("fieldValues");
-    if let Some(assignments) = inc
-        .get_mut("incidentMembership")
-        .and_then(|v| v.get_mut("assignments"))
-        .and_then(Value::as_array_mut)
-    {
-        assignments.retain(|a| {
-            a["roleID"].as_i64().unwrap_or(0) != 0
-                || a["user"]["userID"].as_str().is_some_and(|s| !s.is_empty())
-        });
-    }
-    Ok(Value::Object(inc))
+    incident.remove("fieldValues");
+    filter_incident_assignments(&mut incident);
+    Ok(Value::Object(incident))
 }
 async fn values(c: &JsonHttp, id: &str) -> Result<Value, HandError> {
     let v = rpc(
@@ -334,72 +371,351 @@ async fn records(
     }
     Ok(())
 }
+fn validate_incident_labels(labels: &[Label]) -> Result<(), HandError> {
+    if labels.len() > 50
+        || labels.iter().any(|label| {
+            label.label.trim().is_empty()
+                || label.label.len() > 256
+                || label.key.len() > 128
+                || label.description.len() > 1024
+                || label.color_hex.len() > 16
+        })
+    {
+        return Err(invalid("incident labels or attachment exceed limits"));
+    }
+    Ok(())
+}
+
+fn validate_attachment_url(value: &str) -> Result<(), HandError> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| invalid("invalid attachment URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid(
+            "attachment must be an HTTP(S) URL without credentials",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_incident_create(input: &IncidentCreate) -> Result<(), HandError> {
+    required(&input.title, 512)?;
+    required(&input.severity, 128)?;
+    required(&input.room_prefix, 128)?;
+    if !input.status.is_empty() {
+        incident_status(&input.status)?;
+    }
+    validate_incident_labels(&input.labels)?;
+    if input.attach_caption.len() > 512 || input.attach_url.len() > 2048 {
+        return Err(invalid("incident labels or attachment exceed limits"));
+    }
+    validate_attachment_url(&input.attach_url)
+}
+
+fn validate_incident_update(input: &IncidentUpdate) -> Result<(), HandError> {
+    required(&input.incident_id, 256)?;
+    if let Some(status) = &input.status {
+        incident_status(status)?;
+    }
+    if let Some(title) = &input.title {
+        required(title, 512)?;
+    }
+    if let Some(severity) = &input.severity {
+        required(severity, 128)?;
+    }
+    if input.title.is_none()
+        && input.status.is_none()
+        && input.severity.is_none()
+        && input.custom_fields.is_empty()
+    {
+        return Err(invalid("provide an incident field to update"));
+    }
+    Ok(())
+}
+
+fn incident_create_payload(input: &IncidentCreate) -> Value {
+    json!({
+        "title":input.title, "severity":input.severity,
+        "roomPrefix":input.room_prefix, "isDrill":input.is_drill,
+        "status":input.status, "attachCaption":input.attach_caption,
+        "attachURL":input.attach_url, "labels":input.labels,
+    })
+}
+
+async fn finish_created_incident(
+    client: &JsonHttp,
+    id: &str,
+    fields: Vec<(String, String)>,
+    mut incident: Value,
+) -> Value {
+    if fields.is_empty() {
+        return incident;
+    }
+    let mut applied = vec!["create".into()];
+    if records(client, id, fields, &mut applied).await.is_err() {
+        return incomplete(id, applied);
+    }
+    match values(client, id).await {
+        Ok(fields) => incident["customFields"] = fields,
+        Err(_) => return incomplete(id, applied),
+    }
+    incident
+}
+
+struct ScalarIncidentUpdate<'a> {
+    key: &'static str,
+    method: &'static str,
+    value: Option<&'a str>,
+}
+
+async fn apply_scalar_incident_field(
+    client: &JsonHttp,
+    input: &IncidentUpdate,
+    update: &ScalarIncidentUpdate<'_>,
+) -> Result<Option<Value>, HandError> {
+    let Some(value) = update.value else {
+        return Ok(None);
+    };
+    let mut body = json!({"incidentID":input.incident_id});
+    body[update.key] = json!(value);
+    let updated = incident(&rpc(client, update.method, body).await?)?;
+    Ok(Some(updated))
+}
+
+fn scalar_incident_updates(input: &IncidentUpdate) -> [ScalarIncidentUpdate<'_>; 3] {
+    [
+        ScalarIncidentUpdate {
+            key: "status",
+            method: "IncidentsService.UpdateStatus",
+            value: input.status.as_deref(),
+        },
+        ScalarIncidentUpdate {
+            key: "severity",
+            method: "IncidentsService.UpdateSeverity",
+            value: input.severity.as_deref(),
+        },
+        ScalarIncidentUpdate {
+            key: "title",
+            method: "IncidentsService.UpdateTitle",
+            value: input.title.as_deref(),
+        },
+    ]
+}
+
+async fn update_scalar_incident_fields(
+    client: &JsonHttp,
+    input: &IncidentUpdate,
+    applied: &mut Vec<String>,
+) -> Result<Option<Value>, HandError> {
+    let mut latest = None;
+    for update in scalar_incident_updates(input) {
+        if let Some(updated) = apply_scalar_incident_field(client, input, &update).await? {
+            applied.push(update.key.to_owned());
+            latest = Some(updated);
+        }
+    }
+    Ok(latest)
+}
+
+async fn resolve_updated_incident(
+    client: &JsonHttp,
+    id: &str,
+    latest: Option<Value>,
+) -> Result<Value, HandError> {
+    match latest {
+        Some(incident) => Ok(incident),
+        None => incident(
+            &rpc(
+                client,
+                "IncidentsService.GetIncident",
+                json!({"incidentID":id}),
+            )
+            .await?,
+        ),
+    }
+}
+
+async fn refresh_incident_custom_fields(
+    client: &JsonHttp,
+    id: &str,
+    mut incident: Value,
+    requested: bool,
+) -> Result<Value, HandError> {
+    if requested {
+        incident["customFields"] = values(client, id).await?;
+    }
+    Ok(incident)
+}
+
+async fn apply_incident_update_fields(
+    client: &JsonHttp,
+    input: &IncidentUpdate,
+    fields: Vec<(String, String)>,
+    applied: &mut Vec<String>,
+) -> Result<Option<Value>, Vec<String>> {
+    let latest = update_scalar_incident_fields(client, input, applied)
+        .await
+        .map_err(|_| applied.clone())?;
+    if records(client, &input.incident_id, fields, applied)
+        .await
+        .is_err()
+    {
+        return Err(applied.clone());
+    }
+    Ok(latest)
+}
+
+async fn finish_incident_update(
+    client: &JsonHttp,
+    input: &IncidentUpdate,
+    latest: Option<Value>,
+    applied: Vec<String>,
+) -> Result<Value, Vec<String>> {
+    let current = resolve_updated_incident(client, &input.incident_id, latest)
+        .await
+        .map_err(|_| applied.clone())?;
+    refresh_incident_custom_fields(
+        client,
+        &input.incident_id,
+        current,
+        !input.custom_fields.is_empty(),
+    )
+    .await
+    .map_err(|_| applied)
+}
+
+async fn apply_incident_update(
+    client: &JsonHttp,
+    input: &IncidentUpdate,
+    fields: Vec<(String, String)>,
+) -> Result<Value, Vec<String>> {
+    let mut applied = Vec::new();
+    let latest = apply_incident_update_fields(client, input, fields, &mut applied).await?;
+    finish_incident_update(client, input, latest, applied).await
+}
+
 fn incomplete(id: &str, applied: Vec<String>) -> Value {
     json!({"incidentID":id,"applied":applied,"complete":false,"warning":"One or more follow-up calls failed. Re-read the incident before retrying; do not retry create."})
 }
 impl<D: AccountDirectory> GrafanaApi<D> {
-    pub async fn list_incidents(&self, p: &IncidentList) -> Result<Value, HandError> {
-        let limit = p.limit.unwrap_or(10);
+    fn incident_filters(input: &IncidentList) -> Result<Vec<String>, HandError> {
+        let mut filters = Vec::new();
+        if !input.drill {
+            filters.push("isdrill:false".to_owned());
+        }
+        if let Some(status) = &input.status {
+            incident_status(status)?;
+            filters.push(format!("status:{status}"));
+        }
+        Ok(filters)
+    }
+
+    fn incident_field_map(definitions: &[Value]) -> BTreeMap<&str, &Value> {
+        definitions
+            .iter()
+            .filter_map(|field| field["uuid"].as_str().map(|id| (id, field)))
+            .collect()
+    }
+
+    fn incident_preview_custom_fields(
+        preview: &Value,
+        fields: &BTreeMap<&str, &Value>,
+    ) -> Option<Value> {
+        if fields.is_empty() {
+            return None;
+        }
+        Some(json!(
+            preview["fieldValues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| {
+                    fields
+                        .get(value["fieldUUID"].as_str()?)
+                        .map(|field| resolved(field, value["value"].as_str().unwrap_or("")))
+                })
+                .collect::<Vec<_>>()
+        ))
+    }
+
+    fn incident_preview(preview: &Value, fields: &BTreeMap<&str, &Value>) -> Value {
+        let mut row = project(
+            preview,
+            &[
+                "title",
+                "status",
+                "createdTime",
+                "modifiedTime",
+                "incidentStart",
+                "isDrill",
+            ],
+        );
+        row["incidentId"] = preview["incidentID"].clone();
+        row["severity"] = preview["severityLabel"].clone();
+        if let Some(custom_fields) = Self::incident_preview_custom_fields(preview, fields) {
+            row["customFields"] = custom_fields;
+        }
+        row
+    }
+
+    fn incident_list_response(
+        response: &Value,
+        limit: u32,
+        fields: &BTreeMap<&str, &Value>,
+    ) -> Result<Value, HandError> {
+        let rows = response["incidentPreviews"]
+            .as_array()
+            .ok_or(HandError::InvalidResponse)?;
+        let incidents = rows
+            .iter()
+            .take(limit as usize)
+            .map(|preview| Self::incident_preview(preview, fields))
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "incidents":incidents,
+            "hasMore":response["cursor"]["hasMore"] == true || rows.len() > limit as usize,
+        }))
+    }
+
+    async fn query_incident_previews(
+        client: &JsonHttp,
+        filters: &[String],
+        limit: u32,
+        include_custom_fields: bool,
+    ) -> Result<Value, HandError> {
+        rpc(
+            client,
+            "IncidentsService.QueryIncidentPreviews",
+            json!({
+                "query":{"queryString":filters.join(" "),"orderDirection":"DESC","limit":limit},
+                "includeCustomFieldValues":include_custom_fields,
+            }),
+        )
+        .await
+    }
+
+    pub async fn list_incidents(&self, input: &IncidentList) -> Result<Value, HandError> {
+        let limit = input.limit.unwrap_or(10);
         if !(1..=100).contains(&limit) {
             return Err(invalid("limit must be 1..100"));
         }
-        let mut filters = Vec::new();
-        if !p.drill {
-            filters.push("isdrill:false".to_owned());
-        }
-        if let Some(s) = &p.status {
-            incident_status(s)?;
-            filters.push(format!("status:{s}"));
-        }
-        let c = self.client(&p.account_id).await?;
-        let defs = if p.include_custom_fields {
-            definitions(&c).await?
+        let filters = Self::incident_filters(input)?;
+        let client = self.client(&input.account_id).await?;
+        let definitions = if input.include_custom_fields {
+            definitions(&client).await?
         } else {
             Vec::new()
         };
-        let map: BTreeMap<_, _> = defs
-            .iter()
-            .filter_map(|f| f["uuid"].as_str().map(|id| (id, f)))
-            .collect();
-        let data=rpc(&c,"IncidentsService.QueryIncidentPreviews",json!({"query":{"queryString":filters.join(" "),"orderDirection":"DESC","limit":limit},"includeCustomFieldValues":p.include_custom_fields})).await?;
-        let rows = data["incidentPreviews"]
-            .as_array()
-            .ok_or(HandError::InvalidResponse)?;
-        let incidents: Vec<_> = rows
-            .iter()
-            .take(limit as usize)
-            .map(|p| {
-                let mut row = project(
-                    p,
-                    &[
-                        "title",
-                        "status",
-                        "createdTime",
-                        "modifiedTime",
-                        "incidentStart",
-                        "isDrill",
-                    ],
-                );
-                row["incidentId"] = p["incidentID"].clone();
-                row["severity"] = p["severityLabel"].clone();
-                if !map.is_empty() {
-                    row["customFields"] = json!(
-                        p["fieldValues"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| map
-                                .get(v["fieldUUID"].as_str()?)
-                                .map(|f| resolved(f, v["value"].as_str().unwrap_or(""))))
-                            .collect::<Vec<_>>()
-                    );
-                }
-                row
-            })
-            .collect();
-        Ok(
-            json!({"incidents":incidents,"hasMore":data["cursor"]["hasMore"]==true||rows.len()>limit as usize}),
-        )
+        let fields = Self::incident_field_map(&definitions);
+        let response =
+            Self::query_incident_previews(&client, &filters, limit, input.include_custom_fields)
+                .await?;
+        Self::incident_list_response(&response, limit, &fields)
     }
     pub async fn get_incident(&self, p: &IncidentGet) -> Result<Value, HandError> {
         required(&p.id, 256)?;
@@ -424,126 +740,33 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             json!({"fields":definitions(&c).await?.iter().filter(|f|p.include_archived||f["archived"]!=true).map(field_projection).collect::<Vec<_>>()}),
         )
     }
-    pub async fn create_incident(&self, p: &IncidentCreate) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        required(&p.title, 512)?;
-        required(&p.severity, 128)?;
-        required(&p.room_prefix, 128)?;
-        if !p.status.is_empty() {
-            incident_status(&p.status)?;
-        }
-        if p.labels.len() > 50
-            || p.labels.iter().any(|l| {
-                l.label.trim().is_empty()
-                    || l.label.len() > 256
-                    || l.key.len() > 128
-                    || l.description.len() > 1024
-                    || l.color_hex.len() > 16
-            })
-            || p.attach_caption.len() > 512
-            || p.attach_url.len() > 2048
-        {
-            return Err(invalid("incident labels or attachment exceed limits"));
-        }
-        if !p.attach_url.is_empty() {
-            let u = reqwest::Url::parse(&p.attach_url)
-                .map_err(|_| invalid("invalid attachment URL"))?;
-            if !matches!(u.scheme(), "http" | "https")
-                || u.host_str().is_none()
-                || !u.username().is_empty()
-                || u.password().is_some()
-            {
-                return Err(invalid(
-                    "attachment must be an HTTP(S) URL without credentials",
-                ));
-            }
-        }
-        let c = self.client(&p.account_id).await?;
-        let fields = prepare(&c, &p.custom_fields).await?;
-        let mut inc=incident(&rpc(&c,"IncidentsService.CreateIncident",json!({"title":p.title,"severity":p.severity,"roomPrefix":p.room_prefix,"isDrill":p.is_drill,"status":p.status,"attachCaption":p.attach_caption,"attachURL":p.attach_url,"labels":p.labels})).await?)?;
-        let id = inc["incidentID"]
+    pub async fn create_incident(&self, input: &IncidentCreate) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        validate_incident_create(input)?;
+        let client = self.client(&input.account_id).await?;
+        let fields = prepare(&client, &input.custom_fields).await?;
+        let response = rpc(
+            &client,
+            "IncidentsService.CreateIncident",
+            incident_create_payload(input),
+        )
+        .await?;
+        let created = incident(&response)?;
+        let id = created["incidentID"]
             .as_str()
             .ok_or(HandError::InvalidResponse)?
             .to_owned();
-        if !fields.is_empty() {
-            let mut applied = vec!["create".into()];
-            if records(&c, &id, fields, &mut applied).await.is_err() {
-                return Ok(incomplete(&id, applied));
-            }
-            match values(&c, &id).await {
-                Ok(v) => inc["customFields"] = v,
-                Err(_) => return Ok(incomplete(&id, applied)),
-            }
-        }
-        Ok(inc)
+        Ok(finish_created_incident(&client, &id, fields, created).await)
     }
-    pub async fn update_incident(&self, p: &IncidentUpdate) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        required(&p.incident_id, 256)?;
-        if let Some(s) = &p.status {
-            incident_status(s)?;
+    pub async fn update_incident(&self, input: &IncidentUpdate) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        validate_incident_update(input)?;
+        let client = self.client(&input.account_id).await?;
+        let fields = prepare(&client, &input.custom_fields).await?;
+        match apply_incident_update(&client, input, fields).await {
+            Ok(updated) => Ok(updated),
+            Err(applied) => Ok(incomplete(&input.incident_id, applied)),
         }
-        if let Some(s) = &p.title {
-            required(s, 512)?;
-        }
-        if let Some(s) = &p.severity {
-            required(s, 128)?;
-        }
-        if p.title.is_none()
-            && p.status.is_none()
-            && p.severity.is_none()
-            && p.custom_fields.is_empty()
-        {
-            return Err(invalid("provide an incident field to update"));
-        }
-        let c = self.client(&p.account_id).await?;
-        let fields = prepare(&c, &p.custom_fields).await?;
-        let mut applied = Vec::new();
-        let mut latest = None;
-        for (key, method, value) in [
-            ("status", "IncidentsService.UpdateStatus", &p.status),
-            ("severity", "IncidentsService.UpdateSeverity", &p.severity),
-            ("title", "IncidentsService.UpdateTitle", &p.title),
-        ] {
-            if let Some(value) = value {
-                let mut body = json!({"incidentID":p.incident_id});
-                body[key] = json!(value);
-                match rpc(&c, method, body).await.and_then(|v| incident(&v)) {
-                    Ok(v) => {
-                        applied.push(key.to_owned());
-                        latest = Some(v);
-                    }
-                    Err(_) => return Ok(incomplete(&p.incident_id, applied)),
-                }
-            }
-        }
-        if records(&c, &p.incident_id, fields, &mut applied)
-            .await
-            .is_err()
-        {
-            return Ok(incomplete(&p.incident_id, applied));
-        }
-        let mut inc = match latest {
-            Some(v) => v,
-            None => match rpc(
-                &c,
-                "IncidentsService.GetIncident",
-                json!({"incidentID":p.incident_id}),
-            )
-            .await
-            .and_then(|v| incident(&v))
-            {
-                Ok(v) => v,
-                Err(_) => return Ok(incomplete(&p.incident_id, applied)),
-            },
-        };
-        if !p.custom_fields.is_empty() {
-            match values(&c, &p.incident_id).await {
-                Ok(v) => inc["customFields"] = v,
-                Err(_) => return Ok(incomplete(&p.incident_id, applied)),
-            }
-        }
-        Ok(inc)
     }
     pub async fn add_activity_to_incident(&self, p: &IncidentActivity) -> Result<Value, HandError> {
         self.authorize_write(p.confirm)?;
@@ -572,5 +795,23 @@ mod tests {
         assert_eq!(encode(&f, &["A".into()]).unwrap(), r#"["x"]"#);
         assert_eq!(decode(&f, r#"["x"]"#), json!(["A"]));
         assert!(encode(&f, &["bad".into()]).is_err());
+    }
+
+    fn incident_update() -> IncidentUpdate {
+        IncidentUpdate {
+            account_id: "grafana".into(),
+            incident_id: "incident-1".into(),
+            status: Some("active".into()),
+            severity: Some("major".into()),
+            title: Some("Updated".into()),
+            custom_fields: Vec::new(),
+            confirm: true,
+        }
+    }
+
+    #[test]
+    fn scalar_update_order_is_stable() {
+        let keys = scalar_incident_updates(&incident_update()).map(|update| update.key);
+        assert_eq!(keys, ["status", "severity", "title"]);
     }
 }

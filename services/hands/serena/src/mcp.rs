@@ -469,13 +469,11 @@ impl ServerHandler for Hand {
             .map_err(|_| ErrorData::internal_error("Serena operation failed", None))?
     }
 }
-pub async fn run() -> Result<()> {
-    let manager = Arc::new(Manager::new(Settings::from_env()?)?);
-    let environment = config::read("DEPLOYMENT_ENVIRONMENT", "");
-    let tc = TelemetryConfig {
+fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
+    Ok(TelemetryConfig {
         endpoint: config::read("OTEL_ENDPOINT", ""),
         bearer_token: config::read("OTEL_BEARER_TOKEN", ""),
-        environment: environment.clone(),
+        environment: environment.to_owned(),
         service_name: config::read("OTEL_SERVICE_NAME", "briareus-serena"),
         scope: "serena".into(),
         namespace: config::read("OTEL_NAMESPACE", "briareus"),
@@ -485,41 +483,68 @@ pub async fn run() -> Result<()> {
             1,
             u64::MAX,
         )?),
-    };
-    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(tc)).await??;
-    let identity = ServiceIdentity::new("serena", "Serena", "server")?;
-    let discovery = DiscoveryRegistry::new(
+    })
+}
+
+async fn start_telemetry(environment: &str) -> Result<Telemetry> {
+    let settings = telemetry_config(environment)?;
+    Ok(tokio::task::spawn_blocking(move || Telemetry::start(settings)).await??)
+}
+
+fn discovery_registry(
+    environment: &str,
+    identity: &ServiceIdentity,
+) -> Result<Option<DiscoveryRegistry>> {
+    Ok(DiscoveryRegistry::new(
         DiscoveryConfig {
             enabled: config::flag("RUST_MCP_DISCOVERY_ENABLED", false)?,
             valkey_url: config::read("VALKEY_URL", "redis://valkey:6379/0"),
             username: config::read("VALKEY_USERNAME", "default"),
             password: config::read("VALKEY_PASSWORD", ""),
             namespace: config::read("VALKEY_NAMESPACE", "briareus:v1"),
-            environment: environment.clone(),
-        },
-        &identity,
-        &uuid::Uuid::new_v4().simple().to_string(),
-    )?;
-    let settings = PrivateMcpSettings::from_csv(
-        std::env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
-        std::env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    let app = private_mcp_router(
-        Hand {
-            manager: manager.clone(),
-            telemetry: telemetry.clone(),
+            environment: environment.to_owned(),
         },
         identity,
-        environment,
-        settings,
-    );
-    let listen: SocketAddr = format!(
+        &uuid::Uuid::new_v4().simple().to_string(),
+    )?)
+}
+
+fn private_mcp_settings() -> PrivateMcpSettings {
+    PrivateMcpSettings::from_csv(
+        std::env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
+        std::env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
+    )
+}
+
+fn listen_address() -> Result<SocketAddr> {
+    Ok(format!(
         "{}:{}",
         config::read("BIND_HOST", "127.0.0.1"),
         config::number("PORT", 8000, 1, 65535)?
     )
-    .parse()?;
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    .parse()?)
+}
+
+fn build_router(
+    manager: Arc<Manager>,
+    telemetry: Telemetry,
+    identity: ServiceIdentity,
+    environment: String,
+) -> axum::Router {
+    private_mcp_router(
+        Hand { manager, telemetry },
+        identity,
+        environment,
+        private_mcp_settings(),
+    )
+}
+
+struct DiscoveryRuntime {
+    stop: watch::Sender<bool>,
+    registration: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn announce_discovery(discovery: Option<DiscoveryRegistry>) -> Result<DiscoveryRuntime> {
     let (stop, receiver) = watch::channel(false);
     let registration = if let Some(discovery) = discovery {
         discovery.announce().await?;
@@ -527,15 +552,44 @@ pub async fn run() -> Result<()> {
     } else {
         None
     };
-    let reaper = tokio::spawn({
-        let manager = manager.clone();
-        async move {
-            loop {
-                tokio::time::sleep(manager.settings.sweep).await;
-                manager.reap().await;
-            }
+    Ok(DiscoveryRuntime { stop, registration })
+}
+
+async fn stop_discovery(runtime: DiscoveryRuntime) {
+    let _ = runtime.stop.send(true);
+    if let Some(registration) = runtime.registration {
+        let _ = registration.await;
+    }
+}
+
+fn start_project_reaper(manager: Arc<Manager>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(manager.settings.sweep).await;
+            manager.reap().await;
         }
-    });
+    })
+}
+
+async fn stop_project_reaper(reaper: tokio::task::JoinHandle<()>) {
+    reaper.abort();
+    let _ = reaper.await;
+}
+
+async fn stop_telemetry(telemetry: Telemetry) {
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+}
+
+pub async fn run() -> Result<()> {
+    let manager = Arc::new(Manager::new(Settings::from_env()?)?);
+    let environment = config::read("DEPLOYMENT_ENVIRONMENT", "");
+    let telemetry = start_telemetry(&environment).await?;
+    let identity = ServiceIdentity::new("serena", "Serena", "server")?;
+    let discovery = discovery_registry(&environment, &identity)?;
+    let app = build_router(manager.clone(), telemetry.clone(), identity, environment);
+    let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
+    let discovery = announce_discovery(discovery).await?;
+    let reaper = start_project_reaper(manager.clone());
     let shutdown_manager = manager.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -543,14 +597,10 @@ pub async fn run() -> Result<()> {
             shutdown_manager.begin_shutdown();
         })
         .await?;
-    reaper.abort();
-    let _ = reaper.await;
+    stop_project_reaper(reaper).await;
     manager.close().await;
-    let _ = stop.send(true);
-    if let Some(registration) = registration {
-        let _ = registration.await;
-    }
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    stop_discovery(discovery).await;
+    stop_telemetry(telemetry).await;
     Ok(())
 }
 async fn shutdown_signal() {

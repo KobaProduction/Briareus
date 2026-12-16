@@ -108,87 +108,162 @@ fn kql(s: &str, n: u32) -> Result<String, HandError> {
     }
     Ok(format!("{q}\n| take {}", n + 1))
 }
-pub(crate) fn rows(v: &Value, limit: u32) -> Result<Value, HandError> {
-    let frames = v["results"]["A"]["frames"]
+struct FrameRows<'a> {
+    names: Vec<&'a str>,
+    columns: Vec<&'a Vec<Value>>,
+    count: usize,
+}
+
+fn frame_field_names(fields: &[Value]) -> Result<Vec<&str>, HandError> {
+    fields
+        .iter()
+        .map(|field| field["name"].as_str().ok_or(HandError::InvalidResponse))
+        .collect()
+}
+
+fn frame_value_columns(values: &[Value]) -> Result<Vec<&Vec<Value>>, HandError> {
+    values
+        .iter()
+        .map(|value| value.as_array().ok_or(HandError::InvalidResponse))
+        .collect()
+}
+
+fn rectangular_column_count(columns: &[&Vec<Value>]) -> Result<usize, HandError> {
+    let count = columns.first().map_or(0, |column| column.len());
+    if columns.iter().any(|column| column.len() != count) {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(count)
+}
+
+fn frame_rows(frame: &Value) -> Result<FrameRows<'_>, HandError> {
+    let (fields, values) = crate::grafana::frame_fields_and_values(frame)?;
+    let names = frame_field_names(fields)?;
+    let columns = frame_value_columns(values)?;
+    let count = rectangular_column_count(&columns)?;
+    Ok(FrameRows {
+        names,
+        columns,
+        count,
+    })
+}
+
+fn append_frame_rows(
+    frame: FrameRows<'_>,
+    columns: &mut Vec<String>,
+    rows: &mut Vec<Value>,
+    total: &mut usize,
+    limit: u32,
+) {
+    for name in &frame.names {
+        if !columns.iter().any(|column| column == name) {
+            columns.push((*name).to_owned());
+        }
+    }
+    *total = total.saturating_add(frame.count);
+    for index in 0..frame.count.min((limit as usize).saturating_sub(rows.len())) {
+        let row = frame
+            .names
+            .iter()
+            .zip(&frame.columns)
+            .map(|(name, values)| ((*name).to_owned(), values[index].clone()))
+            .collect::<serde_json::Map<_, _>>();
+        rows.push(Value::Object(row));
+    }
+}
+
+fn valid_xray_trace_id(value: &str) -> bool {
+    if value.len() == 32 {
+        return value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    value
+        .strip_prefix("1-")
+        .and_then(|tail| tail.split_once('-'))
+        .is_some_and(|(version, trace)| {
+            version.len() == 8
+                && trace.len() == 24
+                && version
+                    .bytes()
+                    .chain(trace.bytes())
+                    .all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
+fn quickwit_index<'a>(
+    datasource: &'a Value,
+    requested: Option<&str>,
+) -> Result<&'a str, HandError> {
+    if datasource["type"] != QUICKWIT {
+        return Err(invalid("datasource type does not match Quickwit"));
+    }
+    let index = datasource["jsonData"]["index"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("configured index unavailable"))?;
+    if requested.is_some_and(|requested| requested != index) {
+        return Err(invalid("explicit index must match configured index"));
+    }
+    Ok(index)
+}
+
+fn quickwit_query_model(input: &QuickwitQuery, limit: u32) -> Value {
+    json!({
+        "query":input.query,
+        "metrics":[{"id":"1","type":"raw_document","settings":{"size":limit.to_string()}}],
+        "bucketAggs":[],
+    })
+}
+
+pub(crate) fn rows(response: &Value, limit: u32) -> Result<Value, HandError> {
+    let frames = response["results"]["A"]["frames"]
         .as_array()
         .ok_or(HandError::InvalidResponse)?;
     let mut columns = Vec::new();
-    let mut result = Vec::new();
+    let mut rows = Vec::new();
     let mut total = 0usize;
     for frame in frames {
-        let fields = frame["schema"]["fields"]
-            .as_array()
-            .ok_or(HandError::InvalidResponse)?;
-        let vals = frame["data"]["values"]
-            .as_array()
-            .ok_or(HandError::InvalidResponse)?;
-        if fields.len() != vals.len() {
-            return Err(HandError::InvalidResponse);
-        }
-        let names = fields
-            .iter()
-            .map(|f| f["name"].as_str().ok_or(HandError::InvalidResponse))
-            .collect::<Result<Vec<_>, _>>()?;
-        for name in &names {
-            if !columns.contains(name) {
-                columns.push(*name);
-            }
-        }
-        let cols = vals
-            .iter()
-            .map(|v| v.as_array().ok_or(HandError::InvalidResponse))
-            .collect::<Result<Vec<_>, _>>()?;
-        let n = cols.first().map_or(0, |v| v.len());
-        if cols.iter().any(|v| v.len() != n) {
-            return Err(HandError::InvalidResponse);
-        }
-        total = total.saturating_add(n);
-        for i in 0..n.min((limit as usize).saturating_sub(result.len())) {
-            let row = names
-                .iter()
-                .zip(&cols)
-                .map(|(name, col)| (name.to_string(), col[i].clone()))
-                .collect::<serde_json::Map<_, _>>();
-            result.push(Value::Object(row));
-        }
+        let frame = frame_rows(frame)?;
+        append_frame_rows(frame, &mut columns, &mut rows, &mut total, limit);
     }
-    Ok(
-        json!({"columns":columns,"rows":result,"rowCount":result.len(),"limit":limit,"truncated":total>limit as usize}),
-    )
+    Ok(json!({
+        "columns":columns, "rows":rows, "rowCount":rows.len(),
+        "limit":limit, "truncated":total > limit as usize,
+    }))
 }
-fn azure_metric_model(p: &AzureMetrics) -> Result<Value, HandError> {
-    let parts = p.resource_id.split('/').collect::<Vec<_>>();
-    if parts.len() < 9
-        || parts.len() % 2 == 0
-        || !parts[0].is_empty()
-        || !parts[1].eq_ignore_ascii_case("subscriptions")
-        || !parts[3].eq_ignore_ascii_case("resourceGroups")
-        || !parts[5].eq_ignore_ascii_case("providers")
-        || parts[1..].iter().any(|v| {
-            v.is_empty()
-                || v.trim() != *v
-                || matches!(*v, "." | "..")
-                || v.contains(['\\', '%', '?', '#'])
-                || v.chars().any(char::is_control)
-        })
-    {
+struct ArmResourceId {
+    subscription: String,
+    resource_group: String,
+    namespace: String,
+    resource_name: String,
+}
+
+fn arm_path_shape(parts: &[&str]) -> bool {
+    parts.len() >= 9
+        && parts.len() % 2 == 1
+        && parts[0].is_empty()
+        && parts[1].eq_ignore_ascii_case("subscriptions")
+        && parts[3].eq_ignore_ascii_case("resourceGroups")
+        && parts[5].eq_ignore_ascii_case("providers")
+}
+
+fn safe_arm_segments(parts: &[&str]) -> bool {
+    parts[1..].iter().all(|part| {
+        !part.is_empty()
+            && part.trim() == *part
+            && !matches!(*part, "." | "..")
+            && !part.contains(['\\', '%', '?', '#'])
+            && !part.chars().any(char::is_control)
+    })
+}
+
+fn validate_arm_segments(parts: &[&str]) -> Result<(), HandError> {
+    if !arm_path_shape(parts) || !safe_arm_segments(parts) {
         return Err(invalid("invalid ARM resource ID"));
     }
-    if !matches!(
-        p.aggregation.as_str(),
-        "Average" | "Total" | "Minimum" | "Maximum" | "Count"
-    ) || p.metric_name.trim().is_empty()
-        || p.metric_name.len() > 256
-        || p.metric_name.contains(',')
-        || !p.time_grain.starts_with('P')
-        || p.time_grain.len() > 32
-        || !p
-            .time_grain
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'P' | b'T' | b'D' | b'H' | b'M' | b'S'))
-    {
-        return Err(invalid("invalid Azure metric, aggregation or grain"));
-    }
+    Ok(())
+}
+
+fn arm_hierarchy(parts: &[&str]) -> Result<(String, String), HandError> {
     let mut namespace = vec![parts[6]];
     let mut names = Vec::new();
     for pair in parts[7..].chunks_exact(2) {
@@ -198,11 +273,113 @@ fn azure_metric_model(p: &AzureMetrics) -> Result<Value, HandError> {
         namespace.push(pair[0]);
         names.push(pair[1]);
     }
-    let ns = namespace.join("/");
-    Ok(
-        json!({"queryType":"Azure Monitor","subscription":parts[2],"azureMonitor":{"resources":[{"subscription":parts[2],"resourceGroup":parts[4],"resourceName":names.join("/"),"metricNamespace":ns}],"metricNamespace":ns,"metricName":p.metric_name,"aggregation":p.aggregation,"timeGrain":p.time_grain}}),
-    )
+    Ok((namespace.join("/"), names.join("/")))
 }
+
+fn parse_arm_resource_id(input: &str) -> Result<ArmResourceId, HandError> {
+    let parts = input.split('/').collect::<Vec<_>>();
+    validate_arm_segments(&parts)?;
+    let (namespace, resource_name) = arm_hierarchy(&parts)?;
+    Ok(ArmResourceId {
+        subscription: parts[2].into(),
+        resource_group: parts[4].into(),
+        namespace,
+        resource_name,
+    })
+}
+
+fn validate_azure_metric(input: &AzureMetrics) -> Result<(), HandError> {
+    let aggregation = matches!(
+        input.aggregation.as_str(),
+        "Average" | "Total" | "Minimum" | "Maximum" | "Count"
+    );
+    let metric_name = !input.metric_name.trim().is_empty()
+        && input.metric_name.len() <= 256
+        && !input.metric_name.contains(',');
+    let grain = input.time_grain.starts_with('P')
+        && input.time_grain.len() <= 32
+        && input.time_grain.bytes().all(|byte| {
+            byte.is_ascii_digit() || matches!(byte, b'P' | b'T' | b'D' | b'H' | b'M' | b'S')
+        });
+    if !aggregation || !metric_name || !grain {
+        return Err(invalid("invalid Azure metric, aggregation or grain"));
+    }
+    Ok(())
+}
+
+fn azure_metric_model(input: &AzureMetrics) -> Result<Value, HandError> {
+    let resource = parse_arm_resource_id(&input.resource_id)?;
+    validate_azure_metric(input)?;
+    Ok(json!({
+        "queryType":"Azure Monitor",
+        "subscription":resource.subscription,
+        "azureMonitor":{
+            "resources":[{
+                "subscription":resource.subscription,
+                "resourceGroup":resource.resource_group,
+                "resourceName":resource.resource_name,
+                "metricNamespace":resource.namespace
+            }],
+            "metricNamespace":resource.namespace,
+            "metricName":input.metric_name,
+            "aggregation":input.aggregation,
+            "timeGrain":input.time_grain
+        }
+    }))
+}
+fn xray_search_model(input: &XRaySearch) -> Result<Value, HandError> {
+    if input.filter_expression.len() > 8192
+        || input
+            .region
+            .as_ref()
+            .is_some_and(|region| region.len() > 128)
+    {
+        return Err(invalid("invalid X-Ray filter or region"));
+    }
+    let mut model = json!({
+        "queryMode":"X-Ray", "queryType":"getTraceSummaries",
+        "query":input.filter_expression,
+    });
+    if let Some(region) = &input.region {
+        model["region"] = json!(region);
+    }
+    Ok(model)
+}
+
+fn xray_get_model(input: &XRayGet) -> Result<Value, HandError> {
+    let id = input.trace_id.trim();
+    if !valid_xray_trace_id(id)
+        || input
+            .region
+            .as_ref()
+            .is_some_and(|region| region.len() > 128)
+    {
+        return Err(invalid("invalid X-Ray trace ID or region"));
+    }
+    let mut model = json!({"queryMode":"X-Ray","queryType":"getTrace","query":id});
+    if let Some(region) = &input.region {
+        model["region"] = json!(region);
+    }
+    Ok(model)
+}
+
+fn quickwit_query_window(input: &QuickwitQuery) -> Result<(u32, (i64, i64)), HandError> {
+    uid(&input.datasource_uid)?;
+    let limit = limited(input.limit, 10, 100)?;
+    if input.query.trim().is_empty()
+        || input.query.len() > 16384
+        || input.query.trim_start().starts_with('{')
+    {
+        return Err(invalid(
+            "only configured-index Lucene queries are supported",
+        ));
+    }
+    Ok((
+        limit,
+        range(input.start_time.as_deref(), input.end_time.as_deref())?,
+    ))
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn azure_logs(&self, p: &AzureLogs) -> Result<Value, HandError> {
         let n = limited(p.limit, 100, 1000)?;
@@ -245,82 +422,98 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         )
         .await
     }
-    pub async fn xray_search(&self, p: &XRaySearch) -> Result<Value, HandError> {
-        let n = limited(p.limit, 20, 100)?;
-        if p.filter_expression.len() > 8192 || p.region.as_ref().is_some_and(|r| r.len() > 128) {
-            return Err(invalid("invalid X-Ray filter or region"));
-        }
-        let mut model = json!({"queryMode":"X-Ray","queryType":"getTraceSummaries","query":p.filter_expression});
-        if let Some(region) = &p.region {
-            model["region"] = json!(region);
-        }
-        let c = typed_client(self, &p.account_id, &p.datasource_uid, XRAY).await?;
-        rows(
-            &query(
-                &c,
-                &p.datasource_uid,
-                XRAY,
-                range(p.start.as_deref(), p.end.as_deref())?,
-                model,
-            )
-            .await?,
-            n,
+    pub async fn xray_search(&self, input: &XRaySearch) -> Result<Value, HandError> {
+        let limit = limited(input.limit, 20, 100)?;
+        let model = xray_search_model(input)?;
+        let client = typed_client(self, &input.account_id, &input.datasource_uid, XRAY).await?;
+        let time = range(input.start.as_deref(), input.end.as_deref())?;
+        let response = query(&client, &input.datasource_uid, XRAY, time, model).await?;
+        rows(&response, limit)
+    }
+    pub async fn xray_get(&self, input: &XRayGet) -> Result<Value, HandError> {
+        let model = xray_get_model(input)?;
+        let client = typed_client(self, &input.account_id, &input.datasource_uid, XRAY).await?;
+        query(
+            &client,
+            &input.datasource_uid,
+            XRAY,
+            range(None, None)?,
+            model,
         )
+        .await
     }
-    pub async fn xray_get(&self, p: &XRayGet) -> Result<Value, HandError> {
-        let id = p.trace_id.trim();
-        let valid = if id.len() == 32 {
-            id.bytes().all(|b| b.is_ascii_hexdigit())
-        } else if let Some(t) = id.strip_prefix("1-") {
-            t.split_once('-').is_some_and(|(a, b)| {
-                a.len() == 8
-                    && b.len() == 24
-                    && a.bytes().chain(b.bytes()).all(|b| b.is_ascii_hexdigit())
-            })
-        } else {
-            false
-        };
-        if !valid || p.region.as_ref().is_some_and(|r| r.len() > 128) {
-            return Err(invalid("invalid X-Ray trace ID or region"));
-        }
-        let mut model = json!({"queryMode":"X-Ray","queryType":"getTrace","query":id});
-        if let Some(region) = &p.region {
-            model["region"] = json!(region);
-        }
-        let c = typed_client(self, &p.account_id, &p.datasource_uid, XRAY).await?;
-        query(&c, &p.datasource_uid, XRAY, range(None, None)?, model).await
-    }
-    pub async fn quickwit(&self, p: &QuickwitQuery) -> Result<Value, HandError> {
-        uid(&p.datasource_uid)?;
-        let n = limited(p.limit, 10, 100)?;
-        if p.query.trim().is_empty()
-            || p.query.len() > 16384
-            || p.query.trim_start().starts_with('{')
-        {
-            return Err(invalid(
-                "only configured-index Lucene queries are supported",
-            ));
-        }
-        let c = self.client(&p.account_id).await?;
-        let ds = c
+    pub async fn quickwit(&self, input: &QuickwitQuery) -> Result<Value, HandError> {
+        let (limit, time) = quickwit_query_window(input)?;
+        let client = self.client(&input.account_id).await?;
+        let datasource = client
             .json(
                 Method::GET,
-                &["api", "datasources", "uid", &p.datasource_uid],
+                &["api", "datasources", "uid", &input.datasource_uid],
                 &[],
                 None,
             )
             .await?;
-        if ds["type"] != QUICKWIT {
-            return Err(invalid("datasource type does not match Quickwit"));
+        quickwit_index(&datasource, input.index.as_deref())?;
+        let model = quickwit_query_model(input, limit);
+        let response = query(&client, &input.datasource_uid, QUICKWIT, time, model).await?;
+        rows(&response, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn azure_metrics(resource_id: &str) -> AzureMetrics {
+        AzureMetrics {
+            account_id: "fixture".into(),
+            datasource_uid: "azure".into(),
+            resource_id: resource_id.into(),
+            metric_name: "CPU".into(),
+            aggregation: "Average".into(),
+            time_grain: "PT1M".into(),
+            start: None,
+            end: None,
         }
-        let index = ds["jsonData"]["index"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| invalid("configured index unavailable"))?;
-        if p.index.as_deref().is_some_and(|v| v != index) {
-            return Err(invalid("explicit index must match configured index"));
-        }
-        let result=query(&c,&p.datasource_uid,QUICKWIT,range(p.start_time.as_deref(),p.end_time.as_deref())?,json!({"query":p.query,"metrics":[{"id":"1","type":"raw_document","settings":{"size":n.to_string()}}],"bucketAggs":[]})).await?;
-        rows(&result, n)
+    }
+
+    #[test]
+    fn azure_metric_model_preserves_nested_resource_namespace() {
+        let input = azure_metrics(
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vnet/subnets/default",
+        );
+        let model = azure_metric_model(&input).unwrap();
+        assert_eq!(
+            model["azureMonitor"]["metricNamespace"],
+            "Microsoft.Network/virtualNetworks/subnets"
+        );
+        assert_eq!(
+            model["azureMonitor"]["resources"][0]["resourceName"],
+            "vnet/default"
+        );
+    }
+
+    #[test]
+    fn azure_metric_model_rejects_traversal_and_extension_resources() {
+        let traversal = azure_metrics(
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/../vm",
+        );
+        assert!(azure_metric_model(&traversal).is_err());
+        let extension = azure_metrics(
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm/providers/Microsoft.Authorization/roleAssignments/id",
+        );
+        assert!(azure_metric_model(&extension).is_err());
+    }
+
+    #[test]
+    fn azure_metric_model_rejects_unsupported_aggregation_and_grain() {
+        let mut input = azure_metrics(
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+        );
+        input.aggregation = "Sum".into();
+        assert!(azure_metric_model(&input).is_err());
+        input.aggregation = "Average".into();
+        input.time_grain = "P1W".into();
+        assert!(azure_metric_model(&input).is_err());
     }
 }

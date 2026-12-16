@@ -296,8 +296,17 @@ async fn review_read(
     Query(q): Query<ReadQuery>,
 ) -> std::result::Result<Json<ReadChunk>, ApiError> {
     Ok(Json(
-        s.review_read(&source, &q.revision, &q.key(), &q.path, q.offset, q.limit)
-            .await?,
+        s.review_read(
+            &source,
+            &q.key(),
+            ReadRequest {
+                digest: &q.revision,
+                path: &q.path,
+                offset: q.offset,
+                limit: q.limit,
+            },
+        )
+        .await?,
     ))
 }
 async fn enabled_sources(
@@ -340,8 +349,17 @@ async fn read(
     Query(q): Query<ReadQuery>,
 ) -> std::result::Result<Json<ReadChunk>, ApiError> {
     Ok(Json(
-        s.read(&source, &q.revision, &q.key(), &q.path, q.offset, q.limit)
-            .await?,
+        s.read(
+            &source,
+            &q.key(),
+            ReadRequest {
+                digest: &q.revision,
+                path: &q.path,
+                offset: q.offset,
+                limit: q.limit,
+            },
+        )
+        .await?,
     ))
 }
 

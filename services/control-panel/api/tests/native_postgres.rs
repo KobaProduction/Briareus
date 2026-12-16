@@ -628,7 +628,16 @@ async fn assert_current_skill_text(
     key: &briareus_skills_registry::SkillKey,
 ) {
     let read = store
-        .read("fixture", &revision, key, "SKILL.md", 0, 200)
+        .read(
+            "fixture",
+            key,
+            briareus_skills_registry::ReadRequest {
+                digest: &revision,
+                path: "SKILL.md",
+                offset: 0,
+                limit: 200,
+            },
+        )
         .await
         .unwrap();
     assert!(read.data.contains("Current instructions."));

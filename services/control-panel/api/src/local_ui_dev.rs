@@ -477,7 +477,7 @@ mod tests {
         let p = Policy::core_read_only();
         persist_policy(&path, &p).unwrap();
         assert_eq!(load_policy(&path).unwrap().revision, 1);
-        assert_eq!(load_policy(&path).unwrap().published_tools().len(), 31);
+        assert_eq!(load_policy(&path).unwrap().published_tools().len(), 35);
         let mut p = p;
         p.revision = 2;
         persist_policy(&path, &p).unwrap();
@@ -551,7 +551,7 @@ mod tests {
             .unwrap();
         let current: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(current["revision"], 1);
-        assert_eq!(current["published_tools"].as_array().unwrap().len(), 31);
+        assert_eq!(current["published_tools"].as_array().unwrap().len(), 35);
         let updated = serde_json::json!({
             "revision":1,"enabled_categories":current["enabled_categories"],
             "default_write_permission":"ask",

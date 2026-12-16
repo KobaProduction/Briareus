@@ -339,135 +339,204 @@ async fn github_app_identity(http: &reqwest::Client, app: &Value) -> Option<Comm
     github_bot_identity(app, &bot)
 }
 
-pub async fn verify(a: &ResolvedAccount) -> Result<Value, VerifyError> {
-    let p = &a.account;
+fn verification_http_client(
+    account: &crate::accounts::AccountPublic,
+) -> Result<reqwest::Client, VerifyError> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .user_agent("briareus-control-panel-api");
-    if !p.verify_tls {
+    if !account.verify_tls {
         builder = builder.danger_accept_invalid_certs(true);
-    } else if let Some(pem) = &p.ca_cert_pem {
+    } else if let Some(pem) = &account.ca_cert_pem {
         let certificates =
             reqwest::Certificate::from_pem_bundle(pem.replace("\\n", "\n").as_bytes())
                 .map_err(|_| VerifyErrorKind::InvalidCa)?;
         if certificates.is_empty() {
             return Err(VerifyErrorKind::InvalidCa.into());
         }
-        for cert in certificates {
-            builder = builder.add_root_certificate(cert);
+        for certificate in certificates {
+            builder = builder.add_root_certificate(certificate);
         }
     }
-    let http = builder.build().map_err(transport_error)?;
-    let path = match p.provider {
-        Provider::Github if p.auth_type == AuthType::GithubApp => "/app",
+    builder.build().map_err(transport_error)
+}
+
+fn verification_path(account: &crate::accounts::AccountPublic) -> &'static str {
+    match account.provider {
+        Provider::Github if account.auth_type == AuthType::GithubApp => "/app",
         Provider::Github => "/user",
-        Provider::Gitlab if p.auth_type == AuthType::JobToken => "/api/v4/job",
+        Provider::Gitlab if account.auth_type == AuthType::JobToken => "/api/v4/job",
         Provider::Gitlab => "/api/v4/user",
         Provider::Grafana => "/api/search?limit=1",
         Provider::Signoz => "/api/v1/service_accounts/me",
         Provider::Coolify => "/api/v1/teams/current",
-    };
-    let mut request = http
-        .get(format!("{}{path}", p.base_url.trim_end_matches('/')))
-        .header("Accept", "application/json");
-    match p.auth_type {
-        AuthType::GithubApp => {
-            let app = p
-                .external_id
-                .as_deref()
-                .filter(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
-                .ok_or(VerifyErrorKind::InvalidAppId)?;
-            let now = chrono::Utc::now().timestamp();
-            let pem = zeroize::Zeroizing::new(a.credential.replace("\\n", "\n"));
-            let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes())
-                .map_err(|_| VerifyErrorKind::InvalidPrivateKey)?;
-            let jwt = zeroize::Zeroizing::new(
-                jsonwebtoken::encode(
-                    &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
-                    &json!({"iat":now-60,"exp":now+540,"iss":app}),
-                    &key,
-                )
-                .map_err(|_| VerifyErrorKind::InvalidPrivateKey)?,
-            );
-            request = request.bearer_auth(&*jwt);
-        }
-        AuthType::PrivateToken => request = request.header("PRIVATE-TOKEN", &**a.credential),
-        AuthType::JobToken => request = request.header("JOB-TOKEN", &**a.credential),
-        AuthType::SignozApiKey => request = request.header("SIGNOZ-API-KEY", &**a.credential),
-        _ => request = request.bearer_auth(&*a.credential),
     }
-    if p.provider == Provider::Github {
+}
+
+fn github_app_jwt(
+    account: &crate::accounts::AccountPublic,
+    credential: &str,
+) -> Result<zeroize::Zeroizing<String>, VerifyError> {
+    let app = account
+        .external_id
+        .as_deref()
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or(VerifyErrorKind::InvalidAppId)?;
+    let now = chrono::Utc::now().timestamp();
+    let pem = zeroize::Zeroizing::new(credential.replace("\\n", "\n"));
+    let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes())
+        .map_err(|_| VerifyErrorKind::InvalidPrivateKey)?;
+    Ok(zeroize::Zeroizing::new(
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
+            &json!({"iat":now-60,"exp":now+540,"iss":app}),
+            &key,
+        )
+        .map_err(|_| VerifyErrorKind::InvalidPrivateKey)?,
+    ))
+}
+
+fn verification_request(
+    http: &reqwest::Client,
+    account: &crate::accounts::AccountPublic,
+    credential: &str,
+) -> Result<reqwest::RequestBuilder, VerifyError> {
+    let path = verification_path(account);
+    let mut request = http
+        .get(format!("{}{path}", account.base_url.trim_end_matches('/')))
+        .header("Accept", "application/json");
+    request = match account.auth_type {
+        AuthType::GithubApp => {
+            let jwt = github_app_jwt(account, credential)?;
+            request.bearer_auth(&*jwt)
+        }
+        AuthType::PrivateToken => request.header("PRIVATE-TOKEN", credential),
+        AuthType::JobToken => request.header("JOB-TOKEN", credential),
+        AuthType::SignozApiKey => request.header("SIGNOZ-API-KEY", credential),
+        _ => request.bearer_auth(credential),
+    };
+    if account.provider == Provider::Github {
         request = request
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2026-03-10");
     }
-    let v = bounded_json(request, p.auth_type).await?;
-    let default_commit_identity = match (p.provider, p.auth_type) {
-        (Provider::Github, AuthType::GithubApp) => github_app_identity(&http, &v).await,
-        (Provider::Github, _) => github_user_identity(&v),
+    Ok(request)
+}
+
+async fn default_commit_identity(
+    http: &reqwest::Client,
+    account: &crate::accounts::AccountPublic,
+    response: &Value,
+) -> Option<CommitIdentity> {
+    match (account.provider, account.auth_type) {
+        (Provider::Github, AuthType::GithubApp) => github_app_identity(http, response).await,
+        (Provider::Github, _) => github_user_identity(response),
         (Provider::Gitlab, AuthType::JobToken) => None,
-        (Provider::Gitlab, _) => gitlab_user_identity(&v),
+        (Provider::Gitlab, _) => gitlab_user_identity(response),
         _ => None,
+    }
+}
+
+fn github_verification_result(
+    account: &crate::accounts::AccountPublic,
+    response: Value,
+) -> Result<Value, VerifyError> {
+    let identity: GitHubIdentity =
+        serde_json::from_value(response).map_err(|_| VerifyErrorKind::InvalidResponse)?;
+    let login = if account.auth_type == AuthType::GithubApp {
+        &identity.slug
+    } else {
+        &identity.login
     };
-    let mut result = match p.provider {
-        Provider::Github => {
-            let v: GitHubIdentity =
-                serde_json::from_value(v).map_err(|_| VerifyErrorKind::InvalidResponse)?;
-            let identity = if p.auth_type == AuthType::GithubApp {
-                &v.slug
-            } else {
-                &v.login
-            };
-            if identity
-                .as_ref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return Err(VerifyErrorKind::InvalidResponse.into());
-            }
-            json!({"ok":true,"provider":"github","account":p.alias,"auth_type":p.auth_type,"app_id":p.external_id,"login":v.login,"slug":v.slug,"name":v.name})
+    if login.as_ref().is_none_or(|value| value.trim().is_empty()) {
+        return Err(VerifyErrorKind::InvalidResponse.into());
+    }
+    Ok(json!({
+        "ok":true,"provider":"github","account":account.alias,
+        "auth_type":account.auth_type,"app_id":account.external_id,
+        "login":identity.login,"slug":identity.slug,"name":identity.name
+    }))
+}
+
+fn gitlab_job_verification_result(
+    account: &crate::accounts::AccountPublic,
+    response: Value,
+) -> Result<Value, VerifyError> {
+    let job: GitLabJobIdentity =
+        serde_json::from_value(response).map_err(|_| VerifyErrorKind::InvalidResponse)?;
+    if job.id == 0
+        || job.status.is_empty()
+        || job.status.len() > 32
+        || !job
+            .status
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    {
+        return Err(VerifyErrorKind::InvalidResponse.into());
+    }
+    Ok(json!({
+        "ok":true,"provider":"gitlab","account":account.alias,
+        "auth_type":account.auth_type,"base_url":account.base_url,
+        "access_mode":"ci_job_token","job_id":job.id,"job_status":job.status
+    }))
+}
+
+fn gitlab_user_verification_result(
+    account: &crate::accounts::AccountPublic,
+    response: Value,
+) -> Result<Value, VerifyError> {
+    let identity: GitLabIdentity =
+        serde_json::from_value(response).map_err(|_| VerifyErrorKind::InvalidResponse)?;
+    if identity
+        .username
+        .as_ref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(VerifyErrorKind::InvalidResponse.into());
+    }
+    Ok(json!({
+        "ok":true,"provider":"gitlab","account":account.alias,
+        "user_id":identity.id,"username":identity.username,"name":identity.name,
+        "base_url":account.base_url
+    }))
+}
+
+fn provider_verification_result(
+    account: &crate::accounts::AccountPublic,
+    response: Value,
+) -> Result<Value, VerifyError> {
+    match account.provider {
+        Provider::Github => github_verification_result(account, response),
+        Provider::Gitlab if account.auth_type == AuthType::JobToken => {
+            gitlab_job_verification_result(account, response)
         }
-        Provider::Gitlab if p.auth_type == AuthType::JobToken => {
-            let job: GitLabJobIdentity =
-                serde_json::from_value(v).map_err(|_| VerifyErrorKind::InvalidResponse)?;
-            if job.id == 0
-                || job.status.is_empty()
-                || job.status.len() > 32
-                || !job
-                    .status
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c == b'_')
-            {
-                return Err(VerifyErrorKind::InvalidResponse.into());
-            }
-            json!({"ok":true,"provider":"gitlab","account":p.alias,"auth_type":p.auth_type,
-                "base_url":p.base_url,"access_mode":"ci_job_token","job_id":job.id,"job_status":job.status})
-        }
-        Provider::Gitlab => {
-            let v: GitLabIdentity =
-                serde_json::from_value(v).map_err(|_| VerifyErrorKind::InvalidResponse)?;
-            if v.username
-                .as_ref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                return Err(VerifyErrorKind::InvalidResponse.into());
-            }
-            json!({"ok":true,"provider":"gitlab","account":p.alias,"user_id":v.id,"username":v.username,"name":v.name,"base_url":p.base_url})
-        }
-        Provider::Grafana if v.is_array() => {
-            json!({"ok":true,"provider":"grafana","account":p.alias,"base_url":p.base_url})
-        }
-        Provider::Signoz if v.is_object() => {
-            json!({"ok":true,"provider":"signoz","account":p.alias,"base_url":p.base_url,"service_account":v})
-        }
-        Provider::Coolify if v.is_object() => {
-            json!({"ok":true,"provider":"coolify","account":p.alias,"base_url":p.base_url,"team":v})
-        }
-        _ => return Err(VerifyErrorKind::InvalidResponse.into()),
-    };
-    if p.provider.supports_commit_identity() {
-        result["default_commit_identity"] = json!(default_commit_identity);
+        Provider::Gitlab => gitlab_user_verification_result(account, response),
+        Provider::Grafana if response.is_array() => Ok(json!({
+            "ok":true,"provider":"grafana","account":account.alias,"base_url":account.base_url
+        })),
+        Provider::Signoz if response.is_object() => Ok(json!({
+            "ok":true,"provider":"signoz","account":account.alias,
+            "base_url":account.base_url,"service_account":response
+        })),
+        Provider::Coolify if response.is_object() => Ok(json!({
+            "ok":true,"provider":"coolify","account":account.alias,
+            "base_url":account.base_url,"team":response
+        })),
+        _ => Err(VerifyErrorKind::InvalidResponse.into()),
+    }
+}
+
+pub async fn verify(account: &ResolvedAccount) -> Result<Value, VerifyError> {
+    let identity = &account.account;
+    let http = verification_http_client(identity)?;
+    let request = verification_request(&http, identity, &account.credential)?;
+    let response = bounded_json(request, identity.auth_type).await?;
+    let default_identity = default_commit_identity(&http, identity, &response).await;
+    let mut result = provider_verification_result(identity, response)?;
+    if identity.provider.supports_commit_identity() {
+        result["default_commit_identity"] = json!(default_identity);
     }
     Ok(result)
 }

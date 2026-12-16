@@ -48,28 +48,34 @@ fn convertible_row(i: usize, row: &Value) -> bool {
     spec["hideHeader"] != true
         || (i == 0 && spec["title"].as_str().unwrap_or("").is_empty() && spec["repeat"].is_null())
 }
-fn lossy(spec: &Value) -> bool {
-    let layout = &spec["layout"];
-    let convertible = layout.is_null()
+fn convertible_layout(layout: &Value) -> bool {
+    layout.is_null()
         || (!conditional(layout)
             && match layout["kind"].as_str() {
                 Some("GridLayout") => true,
                 Some("RowsLayout") => layout["spec"]["rows"].as_array().is_some_and(|rows| {
-                    rows.iter().enumerate().all(|(i, r)| convertible_row(i, r))
+                    rows.iter()
+                        .enumerate()
+                        .all(|(index, row)| convertible_row(index, row))
                 }),
                 _ => false,
-            });
-    let prefs = &spec["preferences"];
-    let default_prefs = prefs.is_null()
-        || prefs.as_object().is_some_and(|p| {
-            p.keys().all(|k| k == "layout")
-                && (prefs["layout"].is_null()
-                    || (prefs["layout"]["kind"] == "GridLayout"
-                        && prefs["layout"]["spec"]["items"]
+            })
+}
+
+fn default_preferences(preferences: &Value) -> bool {
+    preferences.is_null()
+        || preferences.as_object().is_some_and(|prefs| {
+            prefs.keys().all(|key| key == "layout")
+                && (preferences["layout"].is_null()
+                    || (preferences["layout"]["kind"] == "GridLayout"
+                        && preferences["layout"]["spec"]["items"]
                             .as_array()
                             .is_none_or(Vec::is_empty)))
-        });
-    !convertible || !default_prefs
+        })
+}
+
+fn lossy(spec: &Value) -> bool {
+    !convertible_layout(&spec["layout"]) || !default_preferences(&spec["preferences"])
 }
 pub(crate) struct NativeDashboard {
     pub(crate) namespace: String,
@@ -131,121 +137,231 @@ async fn get(client: &JsonHttp, ns: &str, version: &str, id: &str) -> Result<Val
     }
     Ok(v)
 }
+enum NativeVersion {
+    Stored(String),
+    Converted(String),
+}
+
+impl NativeVersion {
+    fn name(&self) -> &str {
+        match self {
+            Self::Stored(version) | Self::Converted(version) => version,
+        }
+    }
+
+    fn requires_conversion_check(&self) -> bool {
+        matches!(self, Self::Converted(_))
+    }
+
+    fn into_name(self) -> String {
+        match self {
+            Self::Stored(version) | Self::Converted(version) => version,
+        }
+    }
+}
+
+fn best_native_version(versions: &[String]) -> Option<&str> {
+    versions
+        .iter()
+        .filter(|version| rank(version).is_some())
+        .max_by_key(|version| rank(version))
+        .map(String::as_str)
+}
+
+async fn selected_native_version(
+    client: &JsonHttp,
+    namespace: &str,
+    id: &str,
+    served: &[String],
+    best: &str,
+) -> Result<NativeVersion, HandError> {
+    if !served.iter().any(|version| version == "v1beta1") {
+        return Ok(NativeVersion::Stored(best.to_owned()));
+    }
+    let classic = get(client, namespace, "v1beta1", id).await?;
+    let stored = classic["status"]["conversion"]["storedVersion"]
+        .as_str()
+        .unwrap_or("");
+    if !stored.starts_with("v2") {
+        return Ok(NativeVersion::Converted(best.to_owned()));
+    }
+    if rank(stored).is_none() || !served.iter().any(|version| version == stored) {
+        return Err(invalid("stored dashboard API version is unavailable"));
+    }
+    Ok(NativeVersion::Stored(stored.to_owned()))
+}
+
 pub(crate) async fn native_v2(
     client: &JsonHttp,
     id: &str,
 ) -> Result<Option<NativeDashboard>, HandError> {
     uid(id)?;
     let served = versions(client).await?;
-    let Some(best) = served
-        .iter()
-        .filter(|v| rank(v).is_some())
-        .max_by_key(|v| rank(v))
-    else {
+    let Some(best) = best_native_version(&served) else {
         return Ok(None);
     };
     let ns = namespace(client).await?;
-    let (version, stored) = if served.iter().any(|v| v == "v1beta1") {
-        let classic = get(client, &ns, "v1beta1", id).await?;
-        let stored = classic["status"]["conversion"]["storedVersion"]
-            .as_str()
-            .unwrap_or("");
-        if stored.starts_with("v2") {
-            if rank(stored).is_none() || !served.iter().any(|v| v == stored) {
-                return Err(invalid("stored dashboard API version is unavailable"));
-            }
-            (stored.to_owned(), true)
-        } else {
-            (best.clone(), false)
-        }
-    } else {
-        (best.clone(), true)
-    };
-    let object = get(client, &ns, &version, id).await?;
+    let selected = selected_native_version(client, &ns, id, &served, best).await?;
+    let stored = !selected.requires_conversion_check();
+    let object = get(client, &ns, selected.name(), id).await?;
     if !stored && !lossy(&object["spec"]) {
         return Ok(None);
     }
     Ok(Some(NativeDashboard {
         namespace: ns,
-        version,
+        version: selected.into_name(),
         object,
     }))
 }
-/// Full v2 writes use the selected namespace and native resource version.
-pub(crate) async fn save_v2(
-    client: &JsonHttp,
+pub(crate) struct NativeDashboardSave<'a> {
+    pub dashboard: &'a Value,
+    pub uid: Option<&'a str>,
+    pub expected_resource_version: Option<&'a str>,
+    pub overwrite: bool,
+    pub folder_uid: Option<&'a str>,
+    pub message: &'a str,
+}
+
+fn prepare_dashboard_spec(
     input: &Value,
-    id: Option<&str>,
-    expected: Option<&str>,
-    overwrite: bool,
-    folder: Option<&str>,
-    message: &str,
-) -> Result<Value, HandError> {
+    requested_uid: Option<&str>,
+) -> Result<(Value, Option<String>), HandError> {
     let mut spec = input.clone();
     let map = spec
         .as_object_mut()
         .ok_or_else(|| invalid("dashboard object required"))?;
-    let embedded_id = map.remove("uid");
-    let embedded_id = embedded_id.as_ref().and_then(Value::as_str);
-    if id.zip(embedded_id).is_some_and(|(a, b)| a != b) {
+    let embedded = map
+        .remove("uid")
+        .and_then(|value| value.as_str().map(str::to_owned));
+    let id = resolve_dashboard_uid(requested_uid, embedded)?;
+    fill_defaults(&mut spec)?;
+    Ok((spec, id))
+}
+
+fn resolve_dashboard_uid(
+    requested_uid: Option<&str>,
+    embedded: Option<String>,
+) -> Result<Option<String>, HandError> {
+    if requested_uid
+        .zip(embedded.as_deref())
+        .is_some_and(|(a, b)| a != b)
+    {
         return Err(invalid("dashboard UID mismatch"));
     }
-    let id = id.or(embedded_id);
-    if let Some(id) = id {
+    let id = requested_uid.map(str::to_owned).or(embedded);
+    if let Some(id) = &id {
         uid(id)?;
     }
-    fill_defaults(&mut spec)?;
-    if overwrite {
-        let id = id.ok_or_else(|| invalid("replacement requires UID"))?;
-        let expected = expected
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| invalid("replacement requires expectedResourceVersion"))?;
-        let mut native = native_v2(client, id)
-            .await?
-            .ok_or_else(|| invalid("cannot replace classic dashboard with v2"))?;
-        if native.object["metadata"]["resourceVersion"].as_str() != Some(expected) {
-            return Err(invalid(
-                "dashboard resourceVersion mismatch; reload dashboard",
-            ));
-        }
-        native.object["spec"] = spec;
-        return native.update(client, folder, message).await;
-    }
-    if expected.is_some() {
-        return Err(invalid(
-            "expectedResourceVersion applies only to replacement",
-        ));
-    }
-    let served = versions(client).await?;
-    let version = served
-        .iter()
-        .filter(|v| rank(v).is_some())
-        .max_by_key(|v| rank(v))
-        .ok_or_else(|| invalid("Grafana does not serve Dashboard API v2"))?;
-    let ns = namespace(client).await?;
-    let mut obj = json!({"apiVersion":format!("{GROUP}/{version}"),"kind":"Dashboard","metadata":{"namespace":ns},"spec":spec});
+    Ok(id)
+}
+
+fn create_dashboard_resource(
+    version: &str,
+    namespace: &str,
+    spec: Value,
+    id: Option<&str>,
+    request: &NativeDashboardSave<'_>,
+) -> Result<Value, HandError> {
+    let mut object = json!({
+        "apiVersion":format!("{GROUP}/{version}"), "kind":"Dashboard",
+        "metadata":{"namespace":namespace}, "spec":spec,
+    });
     if let Some(id) = id {
-        obj["metadata"]["name"] = json!(id);
+        object["metadata"]["name"] = json!(id);
     }
-    annotations(&mut obj, folder, message)?;
-    // POST is create-only: an existing UID must yield conflict, never an update.
-    let result = client
-        .json(
-            Method::POST,
-            &["apis", GROUP, version, "namespaces", &ns, "dashboards"],
-            &[],
-            Some(&obj),
-        )
-        .await?;
+    annotations(&mut object, request.folder_uid, request.message)?;
+    Ok(object)
+}
+
+fn validate_created_dashboard(
+    result: &Value,
+    requested_id: Option<&str>,
+) -> Result<Value, HandError> {
     let actual = result["metadata"]["name"]
         .as_str()
         .ok_or(HandError::InvalidResponse)?;
     uid(actual)?;
-    if id.is_some_and(|id| id != actual) {
+    if requested_id.is_some_and(|id| id != actual) {
         return Err(HandError::InvalidResponse);
     }
-    saved_response(&result, actual)
+    saved_response(result, actual)
 }
+
+fn expected_resource_version<'a>(request: &NativeDashboardSave<'a>) -> Result<&'a str, HandError> {
+    request
+        .expected_resource_version
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("replacement requires expectedResourceVersion"))
+}
+
+async fn create_v2(
+    client: &JsonHttp,
+    spec: Value,
+    id: Option<&str>,
+    request: &NativeDashboardSave<'_>,
+) -> Result<Value, HandError> {
+    let served = versions(client).await?;
+    let version = best_native_version(&served)
+        .ok_or_else(|| invalid("Grafana does not serve Dashboard API v2"))?;
+    let ns = namespace(client).await?;
+    let object = create_dashboard_resource(version, &ns, spec, id, request)?;
+    let path = ["apis", GROUP, version, "namespaces", &ns, "dashboards"];
+    let result = client.json(Method::POST, &path, &[], Some(&object)).await?;
+    validate_created_dashboard(&result, id)
+}
+
+async fn replace_v2(
+    client: &JsonHttp,
+    spec: Value,
+    id: &str,
+    request: &NativeDashboardSave<'_>,
+) -> Result<Value, HandError> {
+    let expected = expected_resource_version(request)?;
+    let mut native = native_v2(client, id)
+        .await?
+        .ok_or_else(|| invalid("cannot replace classic dashboard with v2"))?;
+    if native.object["metadata"]["resourceVersion"].as_str() != Some(expected) {
+        return Err(invalid(
+            "dashboard resourceVersion mismatch; reload dashboard",
+        ));
+    }
+    native.object["spec"] = spec;
+    native
+        .update(client, request.folder_uid, request.message)
+        .await
+}
+
+/// Full v2 writes use the selected namespace and native resource version.
+pub(crate) async fn save_v2(
+    client: &JsonHttp,
+    request: &NativeDashboardSave<'_>,
+) -> Result<Value, HandError> {
+    let (spec, id) = prepare_dashboard_spec(request.dashboard, request.uid)?;
+    if request.overwrite {
+        let id = id
+            .as_deref()
+            .ok_or_else(|| invalid("replacement requires UID"))?;
+        return replace_v2(client, spec, id, request).await;
+    }
+    if request.expected_resource_version.is_some() {
+        return Err(invalid(
+            "expectedResourceVersion applies only to replacement",
+        ));
+    }
+    create_v2(client, spec, id.as_deref(), request).await
+}
+fn dashboard_annotation_map(
+    obj: &mut Value,
+) -> Result<&mut serde_json::Map<String, Value>, HandError> {
+    obj["metadata"]
+        .as_object_mut()
+        .ok_or(HandError::InvalidResponse)?
+        .entry("annotations")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(HandError::InvalidResponse)
+}
+
 fn annotations(obj: &mut Value, folder: Option<&str>, message: &str) -> Result<(), HandError> {
     if message.len() > 512 {
         return Err(invalid("dashboard message too long"));
@@ -253,13 +369,7 @@ fn annotations(obj: &mut Value, folder: Option<&str>, message: &str) -> Result<(
     if let Some(folder) = folder.filter(|s| !s.is_empty()) {
         uid(folder)?;
     }
-    let ann = obj["metadata"]
-        .as_object_mut()
-        .ok_or(HandError::InvalidResponse)?
-        .entry("annotations")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or(HandError::InvalidResponse)?;
+    let ann = dashboard_annotation_map(obj)?;
     if let Some(folder) = folder {
         ann.insert("grafana.app/folder".into(), json!(folder));
     }
@@ -279,15 +389,19 @@ fn saved_response(v: &Value, id: &str) -> Result<Value, HandError> {
 
 impl NativeDashboard {
     pub(crate) fn response(&self) -> Value {
-        let m = &self.object["metadata"];
-        json!({"dashboard":self.object["spec"],"isV2":true,"apiVersion":self.version,"meta":{"folderUid":m["annotations"]["grafana.app/folder"],"version":m["generation"],"resourceVersion":m["resourceVersion"],"created":m["creationTimestamp"]}})
+        let metadata = &self.object["metadata"];
+        json!({
+            "dashboard":self.object["spec"], "isV2":true, "apiVersion":self.version,
+            "meta":{
+                "folderUid":metadata["annotations"]["grafana.app/folder"],
+                "version":metadata["generation"],
+                "resourceVersion":metadata["resourceVersion"],
+                "created":metadata["creationTimestamp"],
+            },
+        })
     }
-    pub(crate) async fn update(
-        mut self,
-        client: &JsonHttp,
-        folder: Option<&str>,
-        message: &str,
-    ) -> Result<Value, HandError> {
+
+    fn prepare_update(&mut self, folder: Option<&str>, message: &str) -> Result<String, HandError> {
         if self.object["metadata"]["resourceVersion"]
             .as_str()
             .is_none_or(str::is_empty)
@@ -296,28 +410,39 @@ impl NativeDashboard {
         }
         fill_defaults(&mut self.object["spec"])?;
         annotations(&mut self.object, folder, message)?;
-        let id = self.object["metadata"]["name"]
+        self.object["metadata"]["name"]
             .as_str()
-            .ok_or(HandError::InvalidResponse)?;
-        let v = client
-            .json(
-                Method::PUT,
-                &[
-                    "apis",
-                    GROUP,
-                    &self.version,
-                    "namespaces",
-                    &self.namespace,
-                    "dashboards",
-                    id,
-                ],
-                &[],
-                Some(&self.object),
-            )
+            .map(str::to_owned)
+            .ok_or(HandError::InvalidResponse)
+    }
+
+    fn update_path<'a>(&'a self, id: &'a str) -> Vec<&'a str> {
+        vec![
+            "apis",
+            GROUP,
+            &self.version,
+            "namespaces",
+            &self.namespace,
+            "dashboards",
+            id,
+        ]
+    }
+
+    pub(crate) async fn update(
+        mut self,
+        client: &JsonHttp,
+        folder: Option<&str>,
+        message: &str,
+    ) -> Result<Value, HandError> {
+        let id = self.prepare_update(folder, message)?;
+        let path = self.update_path(&id);
+        let saved = client
+            .json(Method::PUT, &path, &[], Some(&self.object))
             .await?;
-        saved_response(&v, id)
+        saved_response(&saved, &id)
     }
 }
+
 fn fill(v: &mut Value, keys: &[&str]) -> Result<(), HandError> {
     let m = v.as_object_mut().ok_or(HandError::InvalidResponse)?;
     for key in keys {
@@ -327,32 +452,50 @@ fn fill(v: &mut Value, keys: &[&str]) -> Result<(), HandError> {
     }
     Ok(())
 }
-fn fill_defaults(spec: &mut Value) -> Result<(), HandError> {
+fn validate_dashboard_spec(spec: &Value) -> Result<(), HandError> {
     if spec["title"]
         .as_str()
-        .is_none_or(|v| v.trim().is_empty() || v.len() > 256)
+        .is_none_or(|title| title.trim().is_empty() || title.len() > 256)
         || !spec["layout"].is_object()
         || !spec["elements"].is_object()
     {
         return Err(invalid("v2 title, layout and elements are required"));
     }
-    fill(spec, &["links", "tags", "variables"])?;
-    for element in spec["elements"]
+    Ok(())
+}
+
+fn fill_panel_defaults(element: &mut Value) -> Result<(), HandError> {
+    fill(&mut element["spec"], &["links"])?;
+    if element["spec"]["data"]["spec"].is_object() {
+        fill(&mut element["spec"]["data"]["spec"], &["transformations"])?;
+    }
+    Ok(())
+}
+
+fn fill_element_defaults(spec: &mut Value) -> Result<(), HandError> {
+    let elements = spec["elements"]
         .as_object_mut()
-        .ok_or(HandError::InvalidResponse)?
-        .values_mut()
-    {
+        .ok_or(HandError::InvalidResponse)?;
+    for element in elements.values_mut() {
         if element["kind"] == "Panel" {
-            fill(&mut element["spec"], &["links"])?;
-            if element["spec"]["data"]["spec"].is_object() {
-                fill(&mut element["spec"]["data"]["spec"], &["transformations"])?;
-            }
+            fill_panel_defaults(element)?;
         }
     }
+    Ok(())
+}
+
+fn validate_dashboard_size(spec: &Value) -> Result<(), HandError> {
     if spec.to_string().len() > 1024 * 1024 {
         return Err(invalid("dashboard exceeds 1 MiB"));
     }
     Ok(())
+}
+
+fn fill_defaults(spec: &mut Value) -> Result<(), HandError> {
+    validate_dashboard_spec(spec)?;
+    fill(spec, &["links", "tags", "variables"])?;
+    fill_element_defaults(spec)?;
+    validate_dashboard_size(spec)
 }
 fn elements(spec: &Value) -> Result<Vec<(&str, &Value)>, HandError> {
     let map = spec["elements"]
@@ -370,63 +513,148 @@ fn elements(spec: &Value) -> Result<Vec<(&str, &Value)>, HandError> {
     });
     Ok(rows)
 }
-pub(crate) fn summary(data: &Value, id: &str) -> Result<Value, HandError> {
-    let spec = &data["dashboard"];
-    let mut panels = Vec::new();
-    for (name, element) in elements(spec)? {
-        let p = &element["spec"];
-        if !p.is_object() {
-            return Err(HandError::InvalidResponse);
-        }
-        let kind = element["kind"].as_str().ok_or(HandError::InvalidResponse)?;
-        panels.push(json!({"id":p["id"],"title":p["title"],"description":p["description"],
-            "type":if kind=="Panel"{&p["vizConfig"]["group"]}else{&element["kind"]},
-            "queryCount":if kind=="Panel"{json!(p["data"]["spec"]["queries"].as_array().map_or(0,Vec::len))}else{Value::Null},
-            "element":name}));
+fn element_visual_type<'a>(element: &'a Value, spec: &'a Value, kind: &str) -> &'a Value {
+    if kind == "Panel" {
+        &spec["vizConfig"]["group"]
+    } else {
+        &element["kind"]
     }
-    let variables=spec["variables"].as_array().into_iter().flatten().map(|v|json!({
-        "name":v["spec"]["name"],"label":v["spec"]["label"],"type":v["kind"].as_str().unwrap_or("").trim_end_matches("Variable").to_lowercase()
-    })).collect::<Vec<_>>();
+}
+
+fn element_query_count(spec: &Value, kind: &str) -> Value {
+    if kind == "Panel" {
+        json!(
+            spec["data"]["spec"]["queries"]
+                .as_array()
+                .map_or(0, Vec::len)
+        )
+    } else {
+        Value::Null
+    }
+}
+
+fn dashboard_element_summary(name: &str, element: &Value) -> Result<Value, HandError> {
+    let spec = &element["spec"];
+    if !spec.is_object() {
+        return Err(HandError::InvalidResponse);
+    }
+    let kind = element["kind"].as_str().ok_or(HandError::InvalidResponse)?;
+    Ok(json!({
+        "id":spec["id"], "title":spec["title"], "description":spec["description"],
+        "type":element_visual_type(element, spec, kind),
+        "queryCount":element_query_count(spec, kind), "element":name,
+    }))
+}
+
+fn dashboard_variables(spec: &Value) -> Vec<Value> {
+    spec["variables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|variable| {
+            json!({
+                "name":variable["spec"]["name"], "label":variable["spec"]["label"],
+                "type":variable["kind"].as_str().unwrap_or("")
+                    .trim_end_matches("Variable").to_lowercase(),
+            })
+        })
+        .collect()
+}
+
+fn dashboard_time_settings(spec: &Value) -> Value {
+    json!({
+        "timeRange":{"from":spec["timeSettings"]["from"],"to":spec["timeSettings"]["to"]},
+        "refresh":spec["timeSettings"]["autoRefresh"],
+    })
+}
+
+fn dashboard_panel_summaries(spec: &Value) -> Result<Vec<Value>, HandError> {
+    elements(spec)?
+        .into_iter()
+        .map(|(name, element)| dashboard_element_summary(name, element))
+        .collect()
+}
+
+fn query_expression(body: &Value) -> Result<&str, HandError> {
+    if !body.is_object() {
+        return Err(HandError::InvalidResponse);
+    }
     Ok(
-        json!({"uid":id,"title":spec["title"],"description":spec["description"],"tags":spec["tags"],
-        "panelCount":panels.len(),"panels":panels,"variables":variables,"isV2":true,"meta":data["meta"],
-        "timeRange":{"from":spec["timeSettings"]["from"],"to":spec["timeSettings"]["to"]},"refresh":spec["timeSettings"]["autoRefresh"]}),
+        ["expr", "query", "rawSql", "target", "queryText", "rawQuery"]
+            .iter()
+            .find_map(|key| body[*key].as_str())
+            .unwrap_or(""),
     )
 }
+
+fn native_panel_query(panel: &Value, query: &Value) -> Result<Value, HandError> {
+    let model = &query["spec"]["query"];
+    let body = &model["spec"];
+    let expression = query_expression(body)?;
+    Ok(json!({
+        "title":panel["title"], "panelId":panel["id"], "query":expression,
+        "datasource":{"uid":model["datasource"]["name"],"type":model["group"]},
+        "refId":query["spec"]["refId"], "legendFormat":body["legendFormat"],
+        "target":body,
+    }))
+}
+
+fn native_panel_queries(panel: &Value) -> Result<Vec<Value>, HandError> {
+    panel["data"]["spec"]["queries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|query| native_panel_query(panel, query))
+        .collect()
+}
+
+fn element_queries(element: &Value) -> Result<Option<Vec<Value>>, HandError> {
+    let panel = &element["spec"];
+    match element["kind"].as_str() {
+        Some("LibraryPanel") => Ok(Some(vec![json!({
+            "title":panel["title"], "panelId":panel["id"],
+            "warning":"library panel query resolution not yet supported",
+        })])),
+        Some("Panel") => Ok(Some(native_panel_queries(panel)?)),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn summary(data: &Value, id: &str) -> Result<Value, HandError> {
+    let spec = &data["dashboard"];
+    let panels = dashboard_panel_summaries(spec)?;
+    let mut result = json!({
+        "uid":id, "title":spec["title"], "description":spec["description"],
+        "tags":spec["tags"], "panelCount":panels.len(), "panels":panels,
+        "variables":dashboard_variables(spec), "isV2":true, "meta":data["meta"],
+    });
+    let time = dashboard_time_settings(spec);
+    result["timeRange"] = time["timeRange"].clone();
+    result["refresh"] = time["refresh"].clone();
+    Ok(result)
+}
+fn append_matching_element(
+    element: &Value,
+    panel_id: Option<i64>,
+    found: &mut bool,
+    queries: &mut Vec<Value>,
+) -> Result<(), HandError> {
+    let panel = &element["spec"];
+    if panel_id.is_some_and(|id| panel["id"].as_i64() != Some(id)) {
+        return Ok(());
+    }
+    if let Some(mut rows) = element_queries(element)? {
+        *found = true;
+        queries.append(&mut rows);
+    }
+    Ok(())
+}
+
 pub(crate) fn panel_queries(data: &Value, panel_id: Option<i64>) -> Result<Value, HandError> {
     let mut queries = Vec::new();
     let mut found = false;
     for (_, element) in elements(&data["dashboard"])? {
-        let p = &element["spec"];
-        if panel_id.is_some_and(|id| p["id"].as_i64() != Some(id)) {
-            continue;
-        }
-        match element["kind"].as_str() {
-            Some("LibraryPanel") => {
-                found = true;
-                queries.push(json!({"title":p["title"],"panelId":p["id"],"warning":"library panel query resolution not yet supported"}));
-            }
-            Some("Panel") => {
-                found = true;
-                for pq in p["data"]["spec"]["queries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    let q = &pq["spec"]["query"];
-                    let body = &q["spec"];
-                    if !body.is_object() {
-                        return Err(HandError::InvalidResponse);
-                    }
-                    let expr = ["expr", "query", "rawSql", "target", "queryText", "rawQuery"]
-                        .iter()
-                        .find_map(|k| body[*k].as_str())
-                        .unwrap_or("");
-                    queries.push(json!({"title":p["title"],"panelId":p["id"],"query":expr,"datasource":{"uid":q["datasource"]["name"],"type":q["group"]},"refId":pq["spec"]["refId"],"legendFormat":body["legendFormat"],"target":body}));
-                }
-            }
-            _ => {}
-        }
+        append_matching_element(element, panel_id, &mut found, &mut queries)?;
     }
     if panel_id.is_some() && !found {
         return Err(invalid("panel not found"));

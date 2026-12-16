@@ -215,6 +215,310 @@ fn dashboard_panels(value: &Value) -> Result<Vec<(String, Value)>, HandError> {
     panels(&value["panels"], "$.panels", &mut result, 0)?;
     Ok(result)
 }
+fn current_dashboard_version(mut dashboard: Value) -> Value {
+    dashboard["isV2"] = json!(dashboard["dashboard"].get("elements").is_some());
+    dashboard
+}
+
+fn saved_dashboard_version(response: &Value) -> Result<Value, HandError> {
+    let dashboard = response
+        .get("data")
+        .filter(|value| value.is_object())
+        .ok_or(HandError::InvalidResponse)?;
+    Ok(json!({
+        "dashboard": dashboard,
+        "isV2": dashboard.get("elements").is_some(),
+        "meta": fields(response, &["version", "createdBy", "created"]),
+    }))
+}
+
+fn version_history(response: &Value) -> Result<Value, HandError> {
+    let versions = response
+        .as_array()
+        .or_else(|| response["versions"].as_array())
+        .ok_or(HandError::InvalidResponse)?;
+    Ok(json!(
+        versions
+            .iter()
+            .map(|version| fields(version, &["version", "createdBy", "created", "message"],))
+            .collect::<Vec<_>>()
+    ))
+}
+
+fn classic_panel_summary(path: &str, panel: &Value) -> Value {
+    let mut result = fields(panel, &["id", "title", "type", "description"]);
+    result["path"] = json!(path);
+    result["queryCount"] = json!(panel["targets"].as_array().map_or(0, Vec::len));
+    result
+}
+
+fn classic_dashboard_variables(dashboard: &Value) -> Vec<Value> {
+    dashboard["templating"]["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|value| fields(value, &["name", "type", "label"]))
+        .collect()
+}
+
+fn classic_dashboard_summary(dashboard: &Value) -> Result<Value, HandError> {
+    let panels: Vec<_> = dashboard_panels(dashboard)?
+        .iter()
+        .map(|(path, panel)| classic_panel_summary(path, panel))
+        .collect();
+    let mut result = fields(
+        dashboard,
+        &["uid", "title", "description", "tags", "refresh"],
+    );
+    result["panelCount"] = json!(panels.len());
+    result["panels"] = json!(panels);
+    result["timeRange"] = dashboard["time"].clone();
+    result["variables"] = json!(classic_dashboard_variables(dashboard));
+    Ok(result)
+}
+
+fn panel_target(panel: &Value, target: &Value) -> Value {
+    let query = target["expr"]
+        .as_str()
+        .or_else(|| target["query"].as_str())
+        .or_else(|| target["rawSql"].as_str())
+        .unwrap_or("");
+    json!({
+        "title": panel["title"], "query": query,
+        "datasource": target.get("datasource").unwrap_or(&panel["datasource"]),
+        "refId": target["refId"], "legendFormat": target["legendFormat"],
+        "target": target,
+    })
+}
+
+fn classic_panel_queries(dashboard: &Value, panel_id: Option<i64>) -> Result<Value, HandError> {
+    let mut queries = Vec::new();
+    for (_, panel) in dashboard_panels(dashboard)? {
+        if panel_id.is_some_and(|id| panel["id"].as_i64() != Some(id)) {
+            continue;
+        }
+        for target in panel["targets"].as_array().into_iter().flatten() {
+            queries.push(panel_target(&panel, target));
+        }
+    }
+    Ok(json!(queries))
+}
+
+impl AnnotationSearch {
+    fn validate(&self) -> Result<(), HandError> {
+        limit(self.limit)?;
+        if self.tags.len() > 50 || self.tags.iter().any(|tag| tag.len() > 256) {
+            return Err(invalid("too many or oversized tags"));
+        }
+        for id in [&self.dashboard_uid, &self.alert_uid].into_iter().flatten() {
+            uid(id)?;
+        }
+        if self
+            .from
+            .zip(self.to)
+            .is_some_and(|(start, end)| start > end)
+        {
+            return Err(invalid("invalid annotation time range"));
+        }
+        Ok(())
+    }
+
+    fn query(&self) -> Vec<(&'static str, String)> {
+        let mut query = vec![("limit", self.limit.to_string())];
+        for (key, value) in [
+            ("from", self.from),
+            ("to", self.to),
+            ("panelId", self.panel_id),
+            ("userId", self.user_id),
+        ] {
+            if let Some(value) = value {
+                query.push((key, value.to_string()));
+            }
+        }
+        self.append_filters(&mut query);
+        query
+    }
+
+    fn append_filters(&self, query: &mut Vec<(&'static str, String)>) {
+        for (key, value) in [
+            ("dashboardUid", &self.dashboard_uid),
+            ("alertUid", &self.alert_uid),
+            ("type", &self.kind),
+        ] {
+            if let Some(value) = value {
+                query.push((key, value.clone()));
+            }
+        }
+        if let Some(value) = self.match_any {
+            query.push(("matchAny", value.to_string()));
+        }
+        query.extend(self.tags.iter().map(|tag| ("tags", tag.clone())));
+    }
+}
+
+const SNAPSHOT_FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "key",
+    "orgId",
+    "userId",
+    "external",
+    "externalUrl",
+    "expires",
+    "created",
+    "updated",
+];
+
+fn snapshot_listing(response: &Value) -> Result<Value, HandError> {
+    let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+    Ok(json!(
+        rows.iter()
+            .map(|row| fields(row, SNAPSHOT_FIELDS))
+            .collect::<Vec<_>>()
+    ))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DatasourceKind {
+    Prometheus,
+    Loki,
+    Graphite,
+    Tempo,
+}
+
+impl DatasourceKind {
+    fn provider_type(self) -> &'static str {
+        match self {
+            Self::Prometheus => "prometheus",
+            Self::Loki => "loki",
+            Self::Graphite => "graphite",
+            Self::Tempo => "tempo",
+        }
+    }
+
+    fn resources_first(self) -> bool {
+        matches!(self, Self::Prometheus)
+    }
+
+    fn resource_suffix<'a>(self, route: &'a [&'a str]) -> Result<&'a [&'a str], HandError> {
+        if self == Self::Loki {
+            route.get(3..).ok_or_else(|| invalid("invalid Loki route"))
+        } else {
+            Ok(route)
+        }
+    }
+
+    fn supports_fallback(self) -> bool {
+        !matches!(self, Self::Tempo)
+    }
+}
+
+/// Read-only provider request bound to an authorized datasource type and fixed route.
+pub(crate) struct DatasourceRead<'a> {
+    pub kind: DatasourceKind,
+    pub route: &'a [&'a str],
+    pub query: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> DatasourceRead<'a> {
+    pub(crate) fn new(
+        kind: DatasourceKind,
+        route: &'a [&'a str],
+        query: &'a [(&'a str, &'a str)],
+    ) -> Self {
+        Self { kind, route, query }
+    }
+}
+
+struct DatasourceRoutes<'a> {
+    primary: Vec<&'a str>,
+    fallback: Option<Vec<&'a str>>,
+}
+
+impl<'a> DatasourceRoutes<'a> {
+    fn new(id: &'a str, kind: DatasourceKind, route: &'a [&'a str]) -> Result<Self, HandError> {
+        let mut resources = vec!["api", "datasources", "uid", id, "resources"];
+        resources.extend_from_slice(kind.resource_suffix(route)?);
+        let mut proxy = vec!["api", "datasources", "proxy", "uid", id];
+        proxy.extend_from_slice(route);
+        if kind.resources_first() {
+            return Ok(Self {
+                primary: resources,
+                fallback: Some(proxy),
+            });
+        }
+        Ok(Self {
+            primary: proxy,
+            fallback: kind.supports_fallback().then_some(resources),
+        })
+    }
+
+    async fn get(
+        &self,
+        client: &briareus_hand_core::JsonHttp,
+        query: &[(&str, &str)],
+    ) -> Result<Value, HandError> {
+        match client.json(Method::GET, &self.primary, query, None).await {
+            Err(HandError::UpstreamStatus(code @ (404 | 405))) => {
+                let Some(fallback) = &self.fallback else {
+                    return Err(HandError::UpstreamStatus(code));
+                };
+                client.json(Method::GET, fallback, query, None).await
+            }
+            result => result,
+        }
+    }
+}
+
+impl TempoSearch {
+    fn query(&self) -> Result<Vec<(&'static str, String)>, HandError> {
+        limit(self.limit)?;
+        if self.query.trim().is_empty()
+            || self.query.len() > 16384
+            || self.spss.is_some_and(|count| count > 100)
+        {
+            return Err(invalid("invalid TraceQL query or span limit"));
+        }
+        let (start, end) = bounds(&self.start, &self.end)?;
+        let mut query = vec![
+            ("q", self.query.clone()),
+            ("start", start.to_string()),
+            ("end", end.to_string()),
+            ("limit", self.limit.to_string()),
+        ];
+        if let Some(spss) = self.spss {
+            query.push(("spss", spss.to_string()));
+        }
+        Ok(query)
+    }
+}
+
+impl TempoTrace {
+    fn window(&self) -> Result<(i64, i64), HandError> {
+        if self.trace_id.len() != 32 || !self.trace_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(invalid("trace ID must be 32 hexadecimal characters"));
+        }
+        match (&self.start, &self.end) {
+            (None, None) => Ok((0, 0)),
+            (Some(start), Some(end)) => bounds(start, end),
+            _ => Err(invalid("provide both start and end")),
+        }
+    }
+
+    fn query(&self, from: i64, to: i64) -> Value {
+        json!({
+            "from": (from * 1000).to_string(), "to": (to * 1000).to_string(),
+            "queries": [{
+                "refId": "A", "datasource": {
+                    "uid": self.datasource_uid, "type": "tempo",
+                },
+                "queryType": "traceId", "query": self.trace_id,
+            }],
+        })
+    }
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     async fn read_query(
         &self,
@@ -227,36 +531,19 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .json(Method::GET, path, query, None)
             .await
     }
-    pub async fn dashboard_version(&self, p: &DashboardVersion) -> Result<Value, HandError> {
-        uid(&p.uid)?;
-        let Some(version) = p.version else {
-            let mut value = self.dashboard(&p.account_id, &p.uid).await?;
-            value["isV2"] = json!(value["dashboard"].get("elements").is_some());
-            return Ok(value);
+    pub async fn dashboard_version(&self, input: &DashboardVersion) -> Result<Value, HandError> {
+        uid(&input.uid)?;
+        let Some(version) = input.version else {
+            return Ok(current_dashboard_version(
+                self.dashboard(&input.account_id, &input.uid).await?,
+            ));
         };
         if version == 0 {
             return Err(invalid("version must be positive"));
         }
-        let value = self
-            .get(
-                &p.account_id,
-                &[
-                    "api",
-                    "dashboards",
-                    "uid",
-                    &p.uid,
-                    "versions",
-                    &version.to_string(),
-                ],
-            )
-            .await?;
-        let data = value
-            .get("data")
-            .filter(|v| v.is_object())
-            .ok_or(HandError::InvalidResponse)?;
-        Ok(
-            json!({"dashboard":data,"isV2":data.get("elements").is_some(),"meta":fields(&value,&["version","createdBy","created"])}),
-        )
+        let version = version.to_string();
+        let route = ["api", "dashboards", "uid", &input.uid, "versions", &version];
+        saved_dashboard_version(&self.get(&input.account_id, &route).await?)
     }
     pub async fn search_folders(&self, p: &FolderSearch) -> Result<Value, HandError> {
         if p.query.len() > 512 {
@@ -278,133 +565,48 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             json!({"dashboards":rows.iter().map(|r|fields(r,&["uid","title","url","type","folderUid","folderTitle","tags"])).collect::<Vec<_>>(),"total":rows.len()}),
         )
     }
-    pub async fn versions(&self, p: &Versions) -> Result<Value, HandError> {
-        uid(&p.uid)?;
-        limit(p.limit)?;
-        let data = self
+    pub async fn versions(&self, input: &Versions) -> Result<Value, HandError> {
+        uid(&input.uid)?;
+        limit(input.limit)?;
+        let response = self
             .read_query(
-                &p.account_id,
-                &["api", "dashboards", "uid", &p.uid, "versions"],
+                &input.account_id,
+                &["api", "dashboards", "uid", &input.uid, "versions"],
                 &[
-                    ("limit", &p.limit.to_string()),
-                    ("start", &p.start.to_string()),
+                    ("limit", &input.limit.to_string()),
+                    ("start", &input.start.to_string()),
                 ],
             )
             .await?;
-        let rows = data
-            .as_array()
-            .or_else(|| data["versions"].as_array())
-            .ok_or(HandError::InvalidResponse)?;
-        Ok(json!(
-            rows.iter()
-                .map(|v| fields(v, &["version", "createdBy", "created", "message"]))
-                .collect::<Vec<_>>()
-        ))
+        version_history(&response)
     }
     pub async fn dashboard_summary(&self, account: &str, id: &str) -> Result<Value, HandError> {
-        let data = self.dashboard(account, id).await?;
-        let dashboard = &data["dashboard"];
+        let response = self.dashboard(account, id).await?;
+        let dashboard = &response["dashboard"];
         if !dashboard.is_object() {
             return Err(HandError::InvalidResponse);
         }
-        if data["isV2"] == true {
-            return crate::dashboard_native::summary(&data, id);
+        if response["isV2"] == true {
+            return crate::dashboard_native::summary(&response, id);
         }
-        let list = dashboard_panels(dashboard)?;
-        let summaries = list
+        classic_dashboard_summary(dashboard)
+    }
+    pub async fn panel_queries(&self, input: &PanelQueries) -> Result<Value, HandError> {
+        let response = self.dashboard(&input.account_id, &input.uid).await?;
+        if response["isV2"] == true {
+            return crate::dashboard_native::panel_queries(&response, input.panel_id);
+        }
+        classic_panel_queries(&response["dashboard"], input.panel_id)
+    }
+    pub async fn annotations(&self, input: &AnnotationSearch) -> Result<Value, HandError> {
+        input.validate()?;
+        let query = input.query();
+        let pairs = query
             .iter()
-            .map(|(path, p)| {
-                let mut value = fields(p, &["id", "title", "type", "description"]);
-                value["path"] = json!(path);
-                value["queryCount"] = json!(p["targets"].as_array().map_or(0, Vec::len));
-                value
-            })
+            .map(|(key, value)| (*key, value.as_str()))
             .collect::<Vec<_>>();
-        let mut result = fields(
-            dashboard,
-            &["uid", "title", "description", "tags", "refresh"],
-        );
-        result["panelCount"] = json!(summaries.len());
-        result["panels"] = json!(summaries);
-        result["timeRange"] = dashboard["time"].clone();
-        result["variables"] = json!(
-            dashboard["templating"]["list"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| fields(v, &["name", "type", "label"]))
-                .collect::<Vec<_>>()
-        );
-        Ok(result)
-    }
-    pub async fn panel_queries(&self, p: &PanelQueries) -> Result<Value, HandError> {
-        let data = self.dashboard(&p.account_id, &p.uid).await?;
-        if data["isV2"] == true {
-            return crate::dashboard_native::panel_queries(&data, p.panel_id);
-        }
-        let list = dashboard_panels(&data["dashboard"])?;
-        let mut queries = Vec::new();
-        for (_, panel) in list {
-            if p.panel_id
-                .is_some_and(|id| panel["id"].as_i64() != Some(id))
-            {
-                continue;
-            }
-            for target in panel["targets"].as_array().into_iter().flatten() {
-                let query = target["expr"]
-                    .as_str()
-                    .or_else(|| target["query"].as_str())
-                    .or_else(|| target["rawSql"].as_str())
-                    .unwrap_or("");
-                queries.push(json!({"title":panel["title"],"query":query,"datasource":target.get("datasource").unwrap_or(&panel["datasource"]),"refId":target["refId"],"legendFormat":target["legendFormat"],"target":target}));
-            }
-        }
-        Ok(json!(queries))
-    }
-    pub async fn annotations(&self, p: &AnnotationSearch) -> Result<Value, HandError> {
-        limit(p.limit)?;
-        if p.tags.len() > 50 || p.tags.iter().any(|t| t.len() > 256) {
-            return Err(invalid("too many or oversized tags"));
-        }
-        if let Some(id) = &p.dashboard_uid {
-            uid(id)?;
-        }
-        if let Some(id) = &p.alert_uid {
-            uid(id)?;
-        }
-        if p.from.zip(p.to).is_some_and(|(a, b)| a > b) {
-            return Err(invalid("invalid annotation time range"));
-        }
-        let mut q = vec![("limit", p.limit.to_string())];
-        for (key, value) in [
-            ("from", p.from),
-            ("to", p.to),
-            ("panelId", p.panel_id),
-            ("userId", p.user_id),
-        ] {
-            if let Some(v) = value {
-                q.push((key, v.to_string()));
-            }
-        }
-        for (key, value) in [
-            ("dashboardUid", &p.dashboard_uid),
-            ("alertUid", &p.alert_uid),
-            ("type", &p.kind),
-        ] {
-            if let Some(v) = value {
-                q.push((key, v.clone()));
-            }
-        }
-        if let Some(v) = p.match_any {
-            q.push(("matchAny", v.to_string()));
-        }
-        q.extend(p.tags.iter().map(|tag| ("tags", tag.clone())));
-        self.read_query(
-            &p.account_id,
-            &["api", "annotations"],
-            &q.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>(),
-        )
-        .await
+        self.read_query(&input.account_id, &["api", "annotations"], &pairs)
+            .await
     }
     pub async fn annotation_tags(&self, p: &AnnotationTags) -> Result<Value, HandError> {
         limit(p.limit)?;
@@ -415,85 +617,48 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         )
         .await
     }
-    pub async fn snapshots(&self, p: &Snapshots) -> Result<Value, HandError> {
-        limit(p.limit)?;
-        let data = self
+    pub async fn snapshots(&self, input: &Snapshots) -> Result<Value, HandError> {
+        limit(input.limit)?;
+        let response = self
             .read_query(
-                &p.account_id,
+                &input.account_id,
                 &["api", "dashboard", "snapshots"],
-                &[("query", &p.query), ("limit", &p.limit.to_string())],
+                &[("query", &input.query), ("limit", &input.limit.to_string())],
             )
             .await?;
-        let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        Ok(json!(
-            rows.iter()
-                .map(|v| fields(
-                    v,
-                    &[
-                        "id",
-                        "name",
-                        "key",
-                        "orgId",
-                        "userId",
-                        "external",
-                        "externalUrl",
-                        "expires",
-                        "created",
-                        "updated"
-                    ]
-                ))
-                .collect::<Vec<_>>()
-        ))
+        snapshot_listing(&response)
     }
     pub async fn snapshot(&self, p: &SnapshotKey) -> Result<Value, HandError> {
         segment(&p.key)?;
         self.get(&p.account_id, &["api", "snapshots", &p.key]).await
     }
-    // Upstream resources-first transport and safe read-only fallback.
-    pub(crate) async fn datasource_read(
+    async fn verified_datasource(
         &self,
         account: &str,
         id: &str,
-        kind: &str,
-        route: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<Value, HandError> {
+        kind: DatasourceKind,
+    ) -> Result<std::sync::Arc<briareus_hand_core::JsonHttp>, HandError> {
         uid(id)?;
         let client = self.client(account).await?;
         let source = client
             .json(Method::GET, &["api", "datasources", "uid", id], &[], None)
             .await?;
-        if source["type"].as_str() != Some(kind) {
+        if source["type"].as_str() != Some(kind.provider_type()) {
             return Err(invalid("datasource type does not match tool"));
         }
-        let mut resources = vec!["api", "datasources", "uid", id, "resources"];
-        let mut proxy = vec!["api", "datasources", "proxy", "uid", id];
-        proxy.extend_from_slice(route);
-        // Loki resources prepend /loki/api/v1; Tempo uses the proxy directly.
-        if kind == "loki" {
-            resources.extend_from_slice(
-                route
-                    .get(3..)
-                    .ok_or_else(|| invalid("invalid Loki route"))?,
-            );
-        } else {
-            resources.extend_from_slice(route);
-        }
-        let (primary, fallback) = if kind == "prometheus" {
-            (&resources, Some(&proxy))
-        } else if matches!(kind, "loki" | "graphite") {
-            (&proxy, Some(&resources))
-        } else {
-            (&proxy, None)
-        };
-        match client.json(Method::GET, primary, query, None).await {
-            Err(HandError::UpstreamStatus(404 | 405)) if fallback.is_some() => {
-                client
-                    .json(Method::GET, fallback.unwrap(), query, None)
-                    .await
-            }
-            result => result,
-        }
+        Ok(client)
+    }
+
+    // Read-only proxy with an allowlisted datasource type and narrowly scoped HTTP fallback.
+    pub(crate) async fn datasource_read(
+        &self,
+        account: &str,
+        id: &str,
+        request: DatasourceRead<'_>,
+    ) -> Result<Value, HandError> {
+        let client = self.verified_datasource(account, id, request.kind).await?;
+        let routes = DatasourceRoutes::new(id, request.kind, request.route)?;
+        routes.get(&client, request.query).await
     }
 
     pub async fn prometheus_labels(&self, p: &DatasourceSelector) -> Result<Value, HandError> {
@@ -501,9 +666,7 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "prometheus",
-                &["api", "v1", "labels"],
-                &[],
+                DatasourceRead::new(DatasourceKind::Prometheus, &["api", "v1", "labels"], &[]),
             )
             .await?;
         label_data(data)
@@ -514,9 +677,11 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "prometheus",
-                &["api", "v1", "label", &p.label_name, "values"],
-                &[],
+                DatasourceRead::new(
+                    DatasourceKind::Prometheus,
+                    &["api", "v1", "label", &p.label_name, "values"],
+                    &[],
+                ),
             )
             .await?;
         label_data(data)
@@ -529,9 +694,11 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "prometheus",
-                &["api", "v1", "label", "__name__", "values"],
-                &[],
+                DatasourceRead::new(
+                    DatasourceKind::Prometheus,
+                    &["api", "v1", "label", "__name__", "values"],
+                    &[],
+                ),
             )
             .await?;
         label_data(data)
@@ -542,9 +709,11 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "prometheus",
-                &["api", "v1", "metadata"],
-                &[("metric", &p.metric), ("limit", &p.limit.to_string())],
+                DatasourceRead::new(
+                    DatasourceKind::Prometheus,
+                    &["api", "v1", "metadata"],
+                    &[("metric", &p.metric), ("limit", &p.limit.to_string())],
+                ),
             )
             .await?;
         label_data(data)
@@ -558,9 +727,11 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "loki",
-                &["loki", "api", "v1", "labels"],
-                &[("start", &start.to_string()), ("end", &end.to_string())],
+                DatasourceRead::new(
+                    DatasourceKind::Loki,
+                    &["loki", "api", "v1", "labels"],
+                    &[("start", &start.to_string()), ("end", &end.to_string())],
+                ),
             )
             .await?;
         label_data(data)
@@ -575,34 +746,25 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .datasource_read(
                 &p.account_id,
                 &p.datasource_uid,
-                "loki",
-                &["loki", "api", "v1", "label", &p.label_name, "values"],
-                &[("start", &start.to_string()), ("end", &end.to_string())],
+                DatasourceRead::new(
+                    DatasourceKind::Loki,
+                    &["loki", "api", "v1", "label", &p.label_name, "values"],
+                    &[("start", &start.to_string()), ("end", &end.to_string())],
+                ),
             )
             .await?;
         label_data(data)
     }
-    pub async fn tempo_search(&self, p: &TempoSearch) -> Result<Value, HandError> {
-        limit(p.limit)?;
-        if p.query.trim().is_empty() || p.query.len() > 16384 || p.spss.is_some_and(|n| n > 100) {
-            return Err(invalid("invalid TraceQL query or span limit"));
-        }
-        let (start, end) = bounds(&p.start, &p.end)?;
-        let mut q = vec![
-            ("q", p.query.clone()),
-            ("start", start.to_string()),
-            ("end", end.to_string()),
-            ("limit", p.limit.to_string()),
-        ];
-        if let Some(spss) = p.spss {
-            q.push(("spss", spss.to_string()));
-        }
+    pub async fn tempo_search(&self, input: &TempoSearch) -> Result<Value, HandError> {
+        let query = input.query()?;
+        let pairs = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>();
         self.datasource_read(
-            &p.account_id,
-            &p.datasource_uid,
-            "tempo",
-            &["api", "search"],
-            &q.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>(),
+            &input.account_id,
+            &input.datasource_uid,
+            DatasourceRead::new(DatasourceKind::Tempo, &["api", "search"], &pairs),
         )
         .await
     }
@@ -611,13 +773,15 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         self.datasource_read(
             &p.account_id,
             &p.datasource_uid,
-            "tempo",
-            &["api", "v2", "search", "tags"],
-            &[
-                ("scope", &p.scope),
-                ("start", &a.to_string()),
-                ("end", &b.to_string()),
-            ],
+            DatasourceRead::new(
+                DatasourceKind::Tempo,
+                &["api", "v2", "search", "tags"],
+                &[
+                    ("scope", &p.scope),
+                    ("start", &a.to_string()),
+                    ("end", &b.to_string()),
+                ],
+            ),
         )
         .await
     }
@@ -627,39 +791,28 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         self.datasource_read(
             &p.account_id,
             &p.datasource_uid,
-            "tempo",
-            &["api", "v2", "search", "tag", &p.name, "values"],
-            &[
-                ("q", &p.filter_query),
-                ("start", &a.to_string()),
-                ("end", &b.to_string()),
-            ],
+            DatasourceRead::new(
+                DatasourceKind::Tempo,
+                &["api", "v2", "search", "tag", &p.name, "values"],
+                &[
+                    ("q", &p.filter_query),
+                    ("start", &a.to_string()),
+                    ("end", &b.to_string()),
+                ],
+            ),
         )
         .await
     }
-    pub async fn tempo_trace(&self, p: &TempoTrace) -> Result<Value, HandError> {
-        if p.trace_id.len() != 32 || !p.trace_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(invalid("trace ID must be 32 hexadecimal characters"));
-        }
-        let (from, to) = match (&p.start, &p.end) {
-            (None, None) => (0, 0),
-            (Some(a), Some(b)) => bounds(a, b)?,
-            _ => return Err(invalid("provide both start and end")),
-        };
-        uid(&p.datasource_uid)?;
-        let client = self.client(&p.account_id).await?;
-        let data = client
-            .json(
-                Method::GET,
-                &["api", "datasources", "uid", &p.datasource_uid],
-                &[],
-                None,
-            )
-            .await?;
-        if data["type"].as_str() != Some("tempo") {
+    pub async fn tempo_trace(&self, input: &TempoTrace) -> Result<Value, HandError> {
+        let (from, to) = input.window()?;
+        uid(&input.datasource_uid)?;
+        let client = self.client(&input.account_id).await?;
+        let source_route = ["api", "datasources", "uid", input.datasource_uid.as_str()];
+        let source = client.json(Method::GET, &source_route, &[], None).await?;
+        if source["type"].as_str() != Some("tempo") {
             return Err(invalid("datasource is not Tempo"));
         }
-        let query = json!({"from":(from*1000).to_string(),"to":(to*1000).to_string(),"queries":[{"refId":"A","datasource":{"uid":p.datasource_uid,"type":"tempo"},"queryType":"traceId","query":p.trace_id}]});
+        let query = input.query(from, to);
         let result = client
             .json(Method::POST, &["api", "ds", "query"], &[], Some(&query))
             .await?;
@@ -690,6 +843,85 @@ mod tests {
         let p = dashboard_panels(&v).unwrap();
         assert_eq!(p[1].0, "$.panels[0].panels[0]");
         assert_eq!(p[1].1["id"], 2);
+    }
+
+    #[test]
+    fn datasource_routing_preserves_provider_priority_and_fallback_scope() {
+        let prom = DatasourceRoutes::new(
+            "source",
+            DatasourceKind::Prometheus,
+            &["api", "v1", "labels"],
+        )
+        .unwrap();
+        assert_eq!(
+            prom.primary.join("/"),
+            "api/datasources/uid/source/resources/api/v1/labels",
+        );
+        assert_eq!(
+            prom.fallback.unwrap().join("/"),
+            "api/datasources/proxy/uid/source/api/v1/labels",
+        );
+    }
+
+    #[test]
+    fn loki_resource_strip_and_fallback_are_explicit() {
+        let loki = DatasourceRoutes::new(
+            "loki",
+            DatasourceKind::Loki,
+            &["loki", "api", "v1", "labels"],
+        )
+        .unwrap();
+        assert_eq!(
+            loki.primary.join("/"),
+            "api/datasources/proxy/uid/loki/loki/api/v1/labels"
+        );
+        assert_eq!(
+            loki.fallback.unwrap().join("/"),
+            "api/datasources/uid/loki/resources/labels"
+        );
+    }
+
+    #[test]
+    fn invalid_loki_route_fails_without_losing_tempo_absent_fallback() {
+        assert!(DatasourceRoutes::new("loki", DatasourceKind::Loki, &["loki", "api"]).is_err());
+        let tempo =
+            DatasourceRoutes::new("tempo", DatasourceKind::Tempo, &["api", "search"]).unwrap();
+        assert_eq!(
+            tempo.primary.join("/"),
+            "api/datasources/proxy/uid/tempo/api/search"
+        );
+        assert!(tempo.fallback.is_none());
+    }
+
+    #[test]
+    fn annotation_search_keeps_repeatable_tags_and_time_bounds() {
+        let input: AnnotationSearch = serde_json::from_value(json!({
+            "account_id": "account", "limit": 4,
+            "from": 10, "to": 20, "dashboardUid": "operations",
+            "tags": ["warning", "active"], "matchAny": true,
+        }))
+        .unwrap();
+        input.validate().unwrap();
+        let query = input.query();
+        assert_eq!(query.iter().filter(|(key, _)| *key == "tags").count(), 2);
+        assert!(query.contains(&("dashboardUid", "operations".into())));
+        assert!(query.contains(&("matchAny", "true".into())));
+    }
+
+    #[test]
+    fn tempo_trace_requires_complete_time_window_and_hex_id() {
+        let input: TempoTrace = serde_json::from_value(json!({
+            "account_id": "account", "datasourceUid": "tempo",
+            "trace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "start": "2026-12-01T00:00:00Z", "end": "2026-12-02T00:00:00Z",
+        }))
+        .unwrap();
+        let (start, end) = input.window().unwrap();
+        assert!(start < end);
+        assert_eq!(
+            input.query(start, end)["queries"][0]["query"],
+            input.trace_id
+        );
     }
 }
 
@@ -793,53 +1025,85 @@ fn provided(value: Value) -> Value {
             .collect(),
     )
 }
+fn create_annotation_body(input: &AnnotationCreate) -> Result<Value, HandError> {
+    if input.text.trim().is_empty() {
+        return Err(invalid("annotation text is required"));
+    }
+    if let Some(id) = &input.dashboard_uid {
+        uid(id)?;
+    }
+    validate_annotation(
+        Some(&input.text),
+        Some(&input.tags),
+        input.time,
+        input.time_end,
+        input.data.as_ref(),
+    )?;
+    Ok(provided(json!({
+        "dashboardUID": input.dashboard_uid, "panelId": input.panel_id,
+        "time": input.time, "timeEnd": input.time_end, "tags": input.tags,
+        "text": input.text, "data": input.data,
+    })))
+}
+
+fn update_annotation_body(input: &AnnotationUpdate) -> Result<Value, HandError> {
+    if input.id == 0 {
+        return Err(invalid("annotation ID must be positive"));
+    }
+    validate_annotation(
+        input.text.as_deref(),
+        input.tags.as_deref(),
+        input.time,
+        input.time_end,
+        input.data.as_ref(),
+    )?;
+    let body = provided(json!({
+        "text": input.text, "time": input.time, "timeEnd": input.time_end,
+        "tags": input.tags, "data": input.data,
+    }));
+    if body.as_object().is_none_or(|value| value.is_empty()) {
+        return Err(invalid("at least one field must be provided"));
+    }
+    Ok(body)
+}
+
+impl TempoMetrics {
+    fn window(&self) -> Result<(i64, i64), HandError> {
+        if !matches!(self.query_type.as_str(), "range" | "instant")
+            || self.query.trim().is_empty()
+            || self.query.len() > 16384
+        {
+            return Err(invalid("invalid TraceQL metrics query or type"));
+        }
+        bounds(&self.start, &self.end)
+    }
+
+    fn endpoint(&self) -> &'static str {
+        if self.query_type == "instant" {
+            "query"
+        } else {
+            "query_range"
+        }
+    }
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
-    pub async fn create_annotation(&self, p: &AnnotationCreate) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        if p.text.trim().is_empty() {
-            return Err(invalid("annotation text is required"));
-        }
-        if let Some(id) = &p.dashboard_uid {
-            uid(id)?;
-        }
-        validate_annotation(
-            Some(&p.text),
-            Some(&p.tags),
-            p.time,
-            p.time_end,
-            p.data.as_ref(),
-        )?;
-        let body = provided(
-            json!({"dashboardUID":p.dashboard_uid,"panelId":p.panel_id,"time":p.time,"timeEnd":p.time_end,"tags":p.tags,"text":p.text,"data":p.data}),
-        );
-        self.client(&p.account_id)
+    pub async fn create_annotation(&self, input: &AnnotationCreate) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        let body = create_annotation_body(input)?;
+        self.client(&input.account_id)
             .await?
             .json(Method::POST, &["api", "annotations"], &[], Some(&body))
             .await
     }
-    pub async fn update_annotation(&self, p: &AnnotationUpdate) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        if p.id == 0 {
-            return Err(invalid("annotation ID must be positive"));
-        }
-        validate_annotation(
-            p.text.as_deref(),
-            p.tags.as_deref(),
-            p.time,
-            p.time_end,
-            p.data.as_ref(),
-        )?;
-        let body = provided(
-            json!({"text":p.text,"time":p.time,"timeEnd":p.time_end,"tags":p.tags,"data":p.data}),
-        );
-        if body.as_object().is_none_or(|v| v.is_empty()) {
-            return Err(invalid("at least one field must be provided"));
-        }
-        self.client(&p.account_id)
+    pub async fn update_annotation(&self, input: &AnnotationUpdate) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        let body = update_annotation_body(input)?;
+        self.client(&input.account_id)
             .await?
             .json(
                 Method::PATCH,
-                &["api", "annotations", &p.id.to_string()],
+                &["api", "annotations", &input.id.to_string()],
                 &[],
                 Some(&body),
             )
@@ -888,29 +1152,18 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .json(Method::DELETE, &["api", "snapshots", &p.key], &[], None)
             .await
     }
-    pub async fn tempo_metrics(&self, p: &TempoMetrics) -> Result<Value, HandError> {
-        if !matches!(p.query_type.as_str(), "range" | "instant")
-            || p.query.trim().is_empty()
-            || p.query.len() > 16384
-        {
-            return Err(invalid("invalid TraceQL metrics query or type"));
-        }
-        let (start, end) = bounds(&p.start, &p.end)?;
-        let endpoint = if p.query_type == "instant" {
-            "query"
-        } else {
-            "query_range"
-        };
+    pub async fn tempo_metrics(&self, input: &TempoMetrics) -> Result<Value, HandError> {
+        let (start, end) = input.window()?;
+        let from = (i128::from(start) * 1_000_000_000).to_string();
+        let to = (i128::from(end) * 1_000_000_000).to_string();
         self.datasource_read(
-            &p.account_id,
-            &p.datasource_uid,
-            "tempo",
-            &["api", "metrics", endpoint],
-            &[
-                ("q", &p.query),
-                ("start", &(i128::from(start) * 1_000_000_000).to_string()),
-                ("end", &(i128::from(end) * 1_000_000_000).to_string()),
-            ],
+            &input.account_id,
+            &input.datasource_uid,
+            DatasourceRead::new(
+                DatasourceKind::Tempo,
+                &["api", "metrics", input.endpoint()],
+                &[("q", &input.query), ("start", &from), ("end", &to)],
+            ),
         )
         .await
     }

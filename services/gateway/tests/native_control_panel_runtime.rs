@@ -485,12 +485,17 @@ async fn gateway_and_api_recover_identity_after_independent_restarts_without_los
     assert!(fixture._dir.path().join("api.sqlite3").is_file());
 }
 
-#[tokio::test]
-#[ignore = "requires prebuilt native API binary and explicit cross-owner fixture acceptance"]
-async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_private_authority() {
-    let fixture = Fixture::start().await;
-    let _gateway = fixture.gateway().await;
-    let _api = fixture.api().await;
+struct BrowserLogin {
+    root: String,
+    callback: String,
+    init_cookie: String,
+}
+
+struct BrowserSession {
+    cookie: String,
+}
+
+async fn start_browser_login(fixture: &Fixture) -> BrowserLogin {
     let root = origin(fixture.gateway_port);
     let login = fixture
         .get("/api/identity/login?return_to=%2Fadmin%2F%23overview", None)
@@ -509,7 +514,7 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
     );
     assert_eq!(
         params.get("redirect_uri").map(String::as_str),
-        Some(format!("{root}/admin/").as_str())
+        Some(format!("{root}/admin/").as_str()),
     );
     {
         // The synthetic provider accepts the Gateway-issued authorization
@@ -531,16 +536,24 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
         .to_owned();
     let callback = format!(
         "/admin/?code=synthetic-browser-code&state={}",
-        params["state"]
+        params["state"],
     );
-    let other = fixture
+    BrowserLogin {
+        root,
+        callback,
+        init_cookie,
+    }
+}
+
+async fn reject_callback_without_login_cookie(fixture: &Fixture, login: &BrowserLogin) {
+    let response = fixture
         .client
-        .get(format!("{root}{callback}"))
+        .get(format!("{}{}", login.root, login.callback))
         .send()
         .await
         .unwrap();
     assert!(
-        other
+        response
             .headers()
             .get("location")
             .unwrap()
@@ -548,10 +561,13 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
             .unwrap()
             .contains("identity_error")
     );
+}
+
+async fn complete_browser_login(fixture: &Fixture, login: &BrowserLogin) -> BrowserSession {
     let callback = fixture
         .client
-        .get(format!("{root}{callback}"))
-        .header("cookie", &init_cookie)
+        .get(format!("{}{}", login.root, login.callback))
+        .header("cookie", &login.init_cookie)
         .send()
         .await
         .unwrap();
@@ -584,35 +600,54 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
                     && header.to_str().unwrap_or("").contains("HttpOnly")
             })
     );
-    let session = fixture
+    BrowserSession {
+        cookie: session_cookie,
+    }
+}
+
+async fn browser_session_csrf(
+    fixture: &Fixture,
+    login: &BrowserLogin,
+    session: &BrowserSession,
+) -> String {
+    let response = fixture
         .client
-        .get(format!("{root}/api/identity/session"))
-        .header("cookie", &session_cookie)
+        .get(format!("{}/api/identity/session", login.root))
+        .header("cookie", &session.cookie)
         .send()
         .await
         .unwrap();
-    assert_eq!(session.status(), StatusCode::OK);
-    let view = session.json::<Value>().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view = response.json::<Value>().await.unwrap();
     assert_eq!(view["subject"], "user-1");
     assert_eq!(view["locale"], "ru");
-    let csrf = view["csrf_token"].as_str().unwrap();
+    let csrf = view["csrf_token"].as_str().unwrap().to_owned();
     assert_eq!(csrf.len(), 43);
+    csrf
+}
+
+async fn assert_csrf_protection(
+    fixture: &Fixture,
+    login: &BrowserLogin,
+    session: &BrowserSession,
+    csrf: &str,
+) {
     assert_eq!(
         fixture
             .client
-            .post(format!("{root}/api/identity/logout"))
-            .header("cookie", &session_cookie)
+            .post(format!("{}/api/identity/logout", login.root))
+            .header("cookie", &session.cookie)
             .send()
             .await
             .unwrap()
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::FORBIDDEN,
     );
     let invalid = fixture
         .client
-        .delete(format!("{root}/api/calls"))
-        .header("cookie", &session_cookie)
-        .header("origin", &root)
+        .delete(format!("{}/api/calls", login.root))
+        .header("cookie", &session.cookie)
+        .header("origin", &login.root)
         .header("X-Briareus-CSRF", "z".repeat(43))
         .send()
         .await
@@ -620,25 +655,35 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
     assert_eq!(invalid.status(), StatusCode::CONFLICT);
     let valid = fixture
         .client
-        .delete(format!("{root}/api/calls"))
-        .header("cookie", &session_cookie)
-        .header("origin", &root)
+        .delete(format!("{}/api/calls", login.root))
+        .header("cookie", &session.cookie)
+        .header("origin", &login.root)
         .header("X-Briareus-CSRF", csrf)
         .send()
         .await
         .unwrap();
     assert_eq!(valid.status(), StatusCode::NOT_FOUND);
+}
+
+async fn assert_browser_realtime(
+    fixture: &Fixture,
+    login: &BrowserLogin,
+    session: &BrowserSession,
+    csrf: &str,
+) {
     let ws_url = format!("ws://127.0.0.1:{}/api/realtime", fixture.gateway_port);
-    let mut req = ws_url.into_client_request().unwrap();
-    req.headers_mut()
-        .insert(ws_header::ORIGIN, root.parse().unwrap());
-    req.headers_mut()
-        .insert(ws_header::COOKIE, session_cookie.parse().unwrap());
-    req.headers_mut().insert(
+    let mut request = ws_url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert(ws_header::ORIGIN, login.root.parse().unwrap());
+    request
+        .headers_mut()
+        .insert(ws_header::COOKIE, session.cookie.parse().unwrap());
+    request.headers_mut().insert(
         ws_header::SEC_WEBSOCKET_PROTOCOL,
         format!("briareus.v1, session.{csrf}").parse().unwrap(),
     );
-    let (mut socket, _) = connect_async(req)
+    let (mut socket, _) = connect_async(request)
         .await
         .expect("authorized browser realtime");
     let _ready = socket.next().await.unwrap().unwrap();
@@ -656,11 +701,19 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
             .unwrap()
             .contains("pong")
     );
+}
+
+async fn logout_browser_session(
+    fixture: &Fixture,
+    login: &BrowserLogin,
+    session: &BrowserSession,
+    csrf: &str,
+) {
     let logout = fixture
         .client
-        .post(format!("{root}/api/identity/logout"))
-        .header("cookie", &session_cookie)
-        .header("origin", &root)
+        .post(format!("{}/api/identity/logout", login.root))
+        .header("cookie", &session.cookie)
+        .header("origin", &login.root)
         .header("X-Briareus-CSRF", csrf)
         .send()
         .await
@@ -669,13 +722,28 @@ async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_priv
     assert_eq!(
         fixture
             .client
-            .get(format!("{root}/api/identity/session"))
-            .header("cookie", &session_cookie)
+            .get(format!("{}/api/identity/session", login.root))
+            .header("cookie", &session.cookie)
             .send()
             .await
             .unwrap()
             .status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::UNAUTHORIZED,
     );
+}
+
+#[tokio::test]
+#[ignore = "requires prebuilt native API binary and explicit cross-owner fixture acceptance"]
+async fn gateway_browser_code_pkce_session_csrf_refresh_and_logout_preserve_private_authority() {
+    let fixture = Fixture::start().await;
+    let _gateway = fixture.gateway().await;
+    let _api = fixture.api().await;
+    let login = start_browser_login(&fixture).await;
+    reject_callback_without_login_cookie(&fixture, &login).await;
+    let session = complete_browser_login(&fixture, &login).await;
+    let csrf = browser_session_csrf(&fixture, &login, &session).await;
+    assert_csrf_protection(&fixture, &login, &session, &csrf).await;
+    assert_browser_realtime(&fixture, &login, &session, &csrf).await;
+    logout_browser_session(&fixture, &login, &session, &csrf).await;
     assert_eq!(fixture.issuer.state.state.lock().unwrap().code_exchanges, 1);
 }

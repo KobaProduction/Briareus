@@ -26,52 +26,66 @@ pub struct Histogram {
 fn rate() -> String {
     "5m".into()
 }
-fn expression(p: &Histogram) -> Result<String, HandError> {
-    if !p.percentile.is_finite()
-        || !(0.0..=100.0).contains(&p.percentile)
-        || p.metric.is_empty()
-        || p.metric.len() > 256
-        || p.metric.ends_with("_bucket")
-        || !p.metric.bytes().enumerate().all(|(i, b)| {
-            b == b'_' || b == b':' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+fn validate_histogram_metric(input: &Histogram) -> Result<(), HandError> {
+    let metric = input.metric.as_str();
+    if !input.percentile.is_finite()
+        || !(0.0..=100.0).contains(&input.percentile)
+        || metric.is_empty()
+        || metric.len() > 256
+        || metric.ends_with("_bucket")
+        || !metric.bytes().enumerate().all(|(index, byte)| {
+            byte == b'_'
+                || byte == b':'
+                || byte.is_ascii_alphabetic()
+                || (index > 0 && byte.is_ascii_digit())
         })
     {
         return Err(invalid("invalid base histogram metric or percentile"));
     }
-    let n = p
-        .rate_interval
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
-    let value = p.rate_interval[..n]
+    Ok(())
+}
+
+fn rate_interval_seconds(value: &str) -> Result<u32, HandError> {
+    let count = value.bytes().take_while(u8::is_ascii_digit).count();
+    let amount = value[..count]
         .parse::<u32>()
         .ok()
-        .filter(|v| *v > 0)
+        .filter(|value| *value > 0)
         .ok_or_else(|| invalid("invalid rateInterval"))?;
-    let unit = match &p.rate_interval[n..] {
+    let unit = match &value[count..] {
         "s" => 1,
         "m" => 60,
         "h" => 3600,
         "d" => 86400,
         _ => return Err(invalid("invalid rateInterval unit")),
     };
-    if value.checked_mul(unit).is_none_or(|v| v > 31 * 86400)
-        || p.labels.len() > 4096
-        || p.labels.contains(['\n', '\r', '{', '}'])
-    {
+    amount
+        .checked_mul(unit)
+        .filter(|seconds| *seconds <= 31 * 86400)
+        .ok_or_else(|| invalid("invalid interval or label selector"))
+}
+
+fn histogram_label_selector(value: &str) -> Result<String, HandError> {
+    if value.len() > 4096 || value.contains(['\n', '\r', '{', '}']) {
         return Err(invalid("invalid interval or label selector"));
     }
-    let labels = if p.labels.is_empty() {
+    Ok(if value.is_empty() {
         String::new()
     } else {
-        format!("{{{}}}", p.labels)
-    };
+        format!("{{{value}}}")
+    })
+}
+
+fn expression(input: &Histogram) -> Result<String, HandError> {
+    validate_histogram_metric(input)?;
+    rate_interval_seconds(&input.rate_interval)?;
+    let labels = histogram_label_selector(&input.labels)?;
     Ok(format!(
         "histogram_quantile({}, sum(rate({}_bucket{}[{}])) by (le))",
-        p.percentile / 100.0,
-        p.metric,
+        input.percentile / 100.0,
+        input.metric,
         labels,
-        p.rate_interval
+        input.rate_interval,
     ))
 }
 #[derive(Deserialize, JsonSchema)]

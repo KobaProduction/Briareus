@@ -525,6 +525,21 @@
     "read_only": true
   },
   {
+    "name": "grafana_notification_template_preview",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_notification_templates",
+    "category": "Alerting",
+    "read_only": true
+  },
+  {
+    "name": "grafana_notification_templates_write",
+    "category": "Alerting",
+    "read_only": false
+  },
+  {
     "name": "grafana_query_azure_log_analytics",
     "category": "Azure Monitor",
     "read_only": true
@@ -694,6 +709,11 @@
     "name": "grafana_suggest_loki_alloy_label_config",
     "category": "Config",
     "read_only": true
+  },
+  {
+    "name": "grafana_test_contact_point",
+    "category": "Alerting",
+    "read_only": false
   },
   {
     "name": "grafana_update_alert_group",

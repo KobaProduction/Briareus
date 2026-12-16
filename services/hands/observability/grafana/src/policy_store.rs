@@ -70,140 +70,250 @@ fn decode(rev: i32, json: &str) -> Result<Policy, Failure> {
 fn encode(p: &Policy) -> Result<String, Failure> {
     serde_json::to_string(p).map_err(|_| Failure::Storage)
 }
+fn setting(key: &str, fallback: &str) -> String {
+    env::var(key).unwrap_or_else(|_| fallback.into())
+}
+
+fn postgres_connection() -> anyhow::Result<PgConnectOptions> {
+    let host = setting("POSTGRES_HOST", "postgres");
+    let username = setting("POSTGRES_USERNAME", "postgres");
+    let database = setting("POSTGRES_DATABASE", "briareus");
+    let password = Zeroizing::new(setting("POSTGRES_PASSWORD", ""));
+    let port: u16 = setting("POSTGRES_PORT", "5432").parse()?;
+    let complete = [&host, &username, &database]
+        .iter()
+        .all(|value| !value.is_empty())
+        && !password.is_empty()
+        && port != 0;
+    anyhow::ensure!(complete, "missing Grafana PostgreSQL settings");
+    Ok(PgConnectOptions::new_without_pgpass()
+        .host(&host)
+        .port(port)
+        .username(&username)
+        .password(&password)
+        .database(&database)
+        .options([("search_path", "grafana_hand")]))
+}
+
+fn sqlite_connection() -> anyhow::Result<SqliteConnectOptions> {
+    let path = setting("GRAFANA_SQLITE_PATH", "");
+    anyhow::ensure!(
+        !path.is_empty() && path != ":memory:",
+        "explicit Grafana SQLite fixture path required"
+    );
+    Ok(SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(5)))
+}
+
 impl PolicyStore {
     pub async fn from_env() -> anyhow::Result<Self> {
-        let value = |k: &str, d: &str| env::var(k).unwrap_or_else(|_| d.into());
-        let result = match value("GRAFANA_DATABASE_BACKEND", "postgresql").as_str() {
-            "postgresql" => {
-                let host = value("POSTGRES_HOST", "postgres");
-                let username = value("POSTGRES_USERNAME", "postgres");
-                let database = value("POSTGRES_DATABASE", "briareus");
-                let password = Zeroizing::new(value("POSTGRES_PASSWORD", ""));
-                let port: u16 = value("POSTGRES_PORT", "5432").parse()?;
-                anyhow::ensure!(
-                    !host.is_empty()
-                        && !username.is_empty()
-                        && !database.is_empty()
-                        && !password.is_empty()
-                        && port != 0,
-                    "missing Grafana PostgreSQL settings"
-                );
-                let pool = PgPoolOptions::new()
-                    .max_connections(4)
-                    .acquire_timeout(Duration::from_secs(5))
-                    .connect_with(
-                        PgConnectOptions::new_without_pgpass()
-                            .host(&host)
-                            .port(port)
-                            .username(&username)
-                            .password(&password)
-                            .database(&database)
-                            .options([("search_path", "grafana_hand")]),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Grafana policy storage unavailable"))?;
-                Self::prepare_postgres(&pool).await.map_err(|_| {
-                    anyhow::anyhow!("Grafana policy migration or validation failed")
-                })?;
-                Self::Postgres(pool)
-            }
-            "sqlite" => {
-                let path = value("GRAFANA_SQLITE_PATH", "");
-                anyhow::ensure!(
-                    !path.is_empty() && path != ":memory:",
-                    "explicit Grafana SQLite fixture path required"
-                );
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(2)
-                    .acquire_timeout(Duration::from_secs(5))
-                    .connect_with(
-                        SqliteConnectOptions::new()
-                            .filename(path)
-                            .create_if_missing(true)
-                            .busy_timeout(Duration::from_secs(5)),
-                    )
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Grafana fixture policy storage unavailable"))?;
-                Self::prepare_sqlite(&pool)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Grafana fixture policy validation failed"))?;
-                Self::Sqlite(pool)
-            }
+        match setting("GRAFANA_DATABASE_BACKEND", "postgresql").as_str() {
+            "postgresql" => Self::open_postgres().await,
+            "sqlite" => Self::open_sqlite().await,
             _ => anyhow::bail!("invalid Grafana database backend"),
-        };
-        Ok(result)
+        }
     }
+    async fn open_postgres() -> anyhow::Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(postgres_connection()?)
+            .await
+            .map_err(|_| anyhow::anyhow!("Grafana policy storage unavailable"))?;
+        Self::prepare_postgres(&pool)
+            .await
+            .map_err(|_| anyhow::anyhow!("Grafana policy migration or validation failed"))?;
+        Ok(Self::Postgres(pool))
+    }
+
+    async fn open_sqlite() -> anyhow::Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(sqlite_connection()?)
+            .await
+            .map_err(|_| anyhow::anyhow!("Grafana fixture policy storage unavailable"))?;
+        Self::prepare_sqlite(&pool)
+            .await
+            .map_err(|_| anyhow::anyhow!("Grafana fixture policy validation failed"))?;
+        Ok(Self::Sqlite(pool))
+    }
+
+    async fn create_postgres_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), Failure> {
+        sqlx::raw_sql(
+            "CREATE SCHEMA grafana_hand;
+             SET LOCAL search_path TO grafana_hand;
+             CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (2);",
+        )
+        .execute(&mut **tx)
+        .await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut **tx).await?;
+        let policy = Policy::core_read_only();
+        sqlx::query(
+            "INSERT INTO grafana_hand.tool_policy(id,revision,policy_json) VALUES (1,$1,$2)",
+        )
+        .bind(policy.revision)
+        .bind(encode(&policy)?)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn upgrade_postgres_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), Failure> {
+        let (revision, json): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut **tx).await?;
+        let converted = crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
+        sqlx::query("UPDATE grafana_hand.tool_policy SET policy_json=$1 WHERE id=1")
+            .bind(encode(&converted)?)
+            .execute(&mut **tx)
+            .await?;
+        // Schema v1 compatibility is removed only after the policy was converted.
+        sqlx::raw_sql(
+            "ALTER TABLE grafana_hand.tool_policy DROP COLUMN legacy_snapshot_json;
+             DROP FUNCTION IF EXISTS grafana_hand.reject_legacy_write();
+             UPDATE grafana_hand.schema_version SET version=2 WHERE version=1;",
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn postgres_version(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<Vec<i32>, Failure> {
+        Ok(
+            sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
+                .fetch_all(&mut **tx)
+                .await?,
+        )
+    }
+
+    async fn prepare_existing_postgres(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), Failure> {
+        match Self::postgres_version(tx).await?.as_slice() {
+            [1] => Self::upgrade_postgres_schema(tx).await,
+            [2] => Ok(()),
+            _ => Err(Failure::Storage),
+        }
+    }
+
+    async fn verify_postgres_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<(), Failure> {
+        if Self::postgres_version(tx).await?.as_slice() != [2] {
+            return Err(Failure::Storage);
+        }
+        let (revision, json): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut **tx).await?;
+        decode(revision, &json)?;
+        Ok(())
+    }
+
     async fn prepare_postgres(pool: &PgPool) -> Result<(), Failure> {
         let mut tx = pool.begin().await?;
-        // Serialize initial creation and the single forward schema upgrade.
+        // Advisory transaction lock serializes creation and forward migration.
         sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736003)")
             .execute(&mut *tx)
             .await?;
         let exists: bool = sqlx::query_scalar("SELECT to_regnamespace('grafana_hand') IS NOT NULL")
             .fetch_one(&mut *tx)
             .await?;
-        if !exists {
-            sqlx::raw_sql(
-                "CREATE SCHEMA grafana_hand;
-                 SET LOCAL search_path TO grafana_hand;
-                 CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
-                 INSERT INTO schema_version VALUES (2);",
-            )
-            .execute(&mut *tx)
-            .await?;
-            sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-            let policy = Policy::core_read_only();
-            sqlx::query(
-                "INSERT INTO grafana_hand.tool_policy(id,revision,policy_json) VALUES (1,$1,$2)",
-            )
-            .bind(policy.revision)
-            .bind(encode(&policy)?)
-            .execute(&mut *tx)
-            .await?;
+        if exists {
+            Self::prepare_existing_postgres(&mut tx).await?;
         } else {
-            let versions: Vec<i32> =
-                sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
-                    .fetch_all(&mut *tx)
-                    .await?;
-            match versions.as_slice() {
-                [1] => {
-                    let (revision, json): (i32, String) =
-                        sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
-                    let converted =
-                        crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
-                    sqlx::query("UPDATE grafana_hand.tool_policy SET policy_json=$1 WHERE id=1")
-                        .bind(encode(&converted)?)
-                        .execute(&mut *tx)
-                        .await?;
-                    // The retired recovery column has no runtime reader.
-                    sqlx::query(
-                        "ALTER TABLE grafana_hand.tool_policy DROP COLUMN legacy_snapshot_json",
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                    // This orphaned function belongs only to the original
-                    // Panel-to-Hand cutover, never to the current owner schema.
-                    sqlx::query("DROP FUNCTION IF EXISTS grafana_hand.reject_legacy_write()")
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("UPDATE grafana_hand.schema_version SET version=2 WHERE version=1")
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                [2] => {}
-                _ => return Err(Failure::Storage),
-            }
+            Self::create_postgres_schema(&mut tx).await?;
         }
-        let versions: Vec<i32> =
-            sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
-                .fetch_all(&mut *tx)
-                .await?;
-        if versions.as_slice() != [2] {
+        Self::verify_postgres_schema(&mut tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn require_empty_sqlite(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<(), Failure> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        if count != 0 {
             return Err(Failure::Storage);
         }
-        let (revision, json): (i32, String) = sqlx::query_as(PG_READ).fetch_one(&mut *tx).await?;
+        Ok(())
+    }
+
+    async fn create_sqlite_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<(), Failure> {
+        Self::require_empty_sqlite(tx).await?;
+        sqlx::raw_sql(
+            "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO schema_version VALUES (2);",
+        )
+        .execute(&mut **tx)
+        .await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut **tx).await?;
+        let policy = Policy::core_read_only();
+        sqlx::query("INSERT INTO tool_policy(id,revision,policy_json) VALUES (1,?1,?2)")
+            .bind(policy.revision)
+            .bind(encode(&policy)?)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
+    async fn upgrade_sqlite_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<(), Failure> {
+        let (revision, json): (i32, String) =
+            sqlx::query_as(SQLITE_READ).fetch_one(&mut **tx).await?;
+        let converted = crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
+        sqlx::query("UPDATE tool_policy SET policy_json=?1 WHERE id=1")
+            .bind(encode(&converted)?)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::raw_sql(
+            "ALTER TABLE tool_policy DROP COLUMN legacy_snapshot_json;
+             UPDATE schema_version SET version=2 WHERE version=1;",
+        )
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn sqlite_version(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<Vec<i32>, Failure> {
+        Ok(sqlx::query_scalar("SELECT version FROM schema_version")
+            .fetch_all(&mut **tx)
+            .await?)
+    }
+
+    async fn prepare_existing_sqlite(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<(), Failure> {
+        match Self::sqlite_version(tx).await?.as_slice() {
+            [1] => Self::upgrade_sqlite_schema(tx).await,
+            [2] => Ok(()),
+            _ => Err(Failure::Storage),
+        }
+    }
+
+    async fn verify_sqlite_schema(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ) -> Result<(), Failure> {
+        if Self::sqlite_version(tx).await?.as_slice() != [2] {
+            return Err(Failure::Storage);
+        }
+        let (revision, json): (i32, String) =
+            sqlx::query_as(SQLITE_READ).fetch_one(&mut **tx).await?;
         decode(revision, &json)?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -211,65 +321,13 @@ impl PolicyStore {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version')",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
-            let count: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            if count != 0 {
-                return Err(Failure::Storage);
-            }
-            sqlx::raw_sql(
-                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
-                 INSERT INTO schema_version VALUES (2);",
-            )
-            .execute(&mut *tx)
-            .await?;
-            sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
-            let policy = Policy::core_read_only();
-            sqlx::query("INSERT INTO tool_policy(id,revision,policy_json) VALUES (1,?1,?2)")
-                .bind(policy.revision)
-                .bind(encode(&policy)?)
-                .execute(&mut *tx)
-                .await?;
+        ).fetch_one(&mut *tx).await?;
+        if exists {
+            Self::prepare_existing_sqlite(&mut tx).await?;
         } else {
-            let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM schema_version")
-                .fetch_all(&mut *tx)
-                .await?;
-            match versions.as_slice() {
-                [1] => {
-                    let (revision, json): (i32, String) =
-                        sqlx::query_as(SQLITE_READ).fetch_one(&mut *tx).await?;
-                    let converted =
-                        crate::policy_upgrade::convert(revision, &json).ok_or(Failure::Storage)?;
-                    sqlx::query("UPDATE tool_policy SET policy_json=?1 WHERE id=1")
-                        .bind(encode(&converted)?)
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("ALTER TABLE tool_policy DROP COLUMN legacy_snapshot_json")
-                        .execute(&mut *tx)
-                        .await?;
-                    sqlx::query("UPDATE schema_version SET version=2 WHERE version=1")
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                [2] => {}
-                _ => return Err(Failure::Storage),
-            }
+            Self::create_sqlite_schema(&mut tx).await?;
         }
-        let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM schema_version")
-            .fetch_all(&mut *tx)
-            .await?;
-        if versions.as_slice() != [2] {
-            return Err(Failure::Storage);
-        }
-        let (revision, json): (i32, String) =
-            sqlx::query_as(SQLITE_READ).fetch_one(&mut *tx).await?;
-        decode(revision, &json)?;
+        Self::verify_sqlite_schema(&mut tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -351,66 +409,66 @@ mod tests {
         update
     }
 
-    #[tokio::test]
-    async fn sqlite_owner_retains_policy_and_rejects_stale_writes() {
-        let root = tempfile::tempdir().unwrap();
-        let options = SqliteConnectOptions::new()
-            .filename(root.path().join("owner.sqlite"))
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(options.clone())
-            .await
-            .unwrap();
-        PolicyStore::prepare_sqlite(&pool).await.unwrap();
-        let store = PolicyStore::Sqlite(pool.clone());
-        let initial = store.current().await.unwrap();
-        let (a, b) = tokio::join!(
-            store.update(change(
-                &initial,
-                Some(vec!["grafana_query_prometheus".into()])
-            )),
-            store.update(change(
-                &initial,
-                Some(vec!["grafana_query_prometheus".into()])
-            ))
-        );
-        assert_ne!(a.is_ok(), b.is_ok());
-        let p = store.current().await.unwrap();
-        assert_eq!(p.revision, 2);
-        assert!(!p.allows_name("grafana_run_panel_query"));
-        let saved = store.update(change(&p, None)).await.unwrap();
-        assert_eq!(saved.disabled_tools, p.disabled_tools);
-        pool.close().await;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
+    fn fixture_options(root: &tempfile::TempDir, name: &str) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(root.path().join(name))
+            .create_if_missing(true)
+    }
+
+    async fn test_sqlite_pool(options: SqliteConnectOptions, connections: u32) -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(connections)
             .connect_with(options)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn prepared_pool(options: SqliteConnectOptions, connections: u32) -> SqlitePool {
+        let pool = test_sqlite_pool(options, connections).await;
         PolicyStore::prepare_sqlite(&pool).await.unwrap();
-        let store = PolicyStore::Sqlite(pool.clone());
-        assert_eq!(store.current().await.unwrap(), saved);
+        pool
+    }
+
+    async fn concurrent_revision_updates(store: &PolicyStore) -> Policy {
+        let initial = store.current().await.unwrap();
+        let proposal = change(&initial, Some(vec!["grafana_query_prometheus".into()]));
+        let (first, second) = tokio::join!(store.update(proposal.clone()), store.update(proposal),);
+        assert_ne!(first.is_ok(), second.is_ok());
+        let current = store.current().await.unwrap();
+        assert_eq!(current.revision, 2);
+        assert!(!current.allows_name("grafana_run_panel_query"));
+        let saved = store.update(change(&current, None)).await.unwrap();
+        assert_eq!(saved.disabled_tools, current.disabled_tools);
+        saved
+    }
+
+    async fn refuse_corrupt_sqlite_policy(pool: &SqlitePool) {
         sqlx::query("UPDATE tool_policy SET policy_json='corrupt'")
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
+        let store = PolicyStore::Sqlite(pool.clone());
         assert!(store.current().await.is_err());
-        assert!(PolicyStore::prepare_sqlite(&pool).await.is_err());
+        assert!(PolicyStore::prepare_sqlite(pool).await.is_err());
     }
 
     #[tokio::test]
-    async fn inline_preferences_and_reset_survive_owner_sqlite_restart() {
+    async fn sqlite_owner_retains_policy_and_rejects_stale_writes() {
         let root = tempfile::tempdir().unwrap();
-        let options = SqliteConnectOptions::new()
-            .filename(root.path().join("inline.sqlite"))
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(options.clone())
-            .await
-            .unwrap();
-        PolicyStore::prepare_sqlite(&pool).await.unwrap();
-        let store = PolicyStore::Sqlite(pool.clone());
+        let options = fixture_options(&root, "owner.sqlite");
+        let pool = prepared_pool(options.clone(), 2).await;
+        let saved = concurrent_revision_updates(&PolicyStore::Sqlite(pool.clone())).await;
+        pool.close().await;
+        let pool = prepared_pool(options, 1).await;
+        assert_eq!(
+            PolicyStore::Sqlite(pool.clone()).current().await.unwrap(),
+            saved,
+        );
+        refuse_corrupt_sqlite_policy(&pool).await;
+        pool.close().await;
+    }
+
+    async fn enable_inline_approval(store: &PolicyStore) -> Policy {
         let initial = store.current().await.unwrap();
         assert_eq!(initial.inline_approval_minutes, 60);
         let mut request = change(&initial, None);
@@ -423,25 +481,34 @@ mod tests {
         assert_eq!(enabled.inline_approval_minutes, 30);
         assert!(enabled.can_request_approval("grafana_create_folder"));
         assert!(!enabled.allows_name("grafana_create_folder"));
-        // Reset pending MCP approvals is a revision-only change; it revokes outstanding
-        // per-call consent tokens without broadening write permissions.
-        let reset = store.update(change(&enabled, None)).await.unwrap();
+        enabled
+    }
+
+    async fn reset_inline_approvals(store: &PolicyStore, enabled: &Policy) -> Policy {
+        // Revision-only changes revoke pending one-use approvals without write grants.
+        let reset = store.update(change(enabled, None)).await.unwrap();
         assert_eq!(reset.revision, enabled.revision + 1);
         assert_eq!(reset.inline_approval_minutes, 30);
         assert_eq!(
             reset.default_write_permission,
             briareus_grafana_policy::WritePermission::Ask
         );
+        reset
+    }
+
+    #[tokio::test]
+    async fn inline_preferences_and_reset_survive_owner_sqlite_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let options = fixture_options(&root, "inline.sqlite");
+        let pool = prepared_pool(options.clone(), 2).await;
+        let store = PolicyStore::Sqlite(pool.clone());
+        let enabled = enable_inline_approval(&store).await;
+        let reset = reset_inline_approvals(&store, &enabled).await;
         pool.close().await;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .unwrap();
-        PolicyStore::prepare_sqlite(&pool).await.unwrap();
+        let pool = prepared_pool(options, 1).await;
         assert_eq!(
             PolicyStore::Sqlite(pool.clone()).current().await.unwrap(),
-            reset
+            reset,
         );
         pool.close().await;
     }
@@ -453,6 +520,47 @@ mod tests {
         bin: std::path::PathBuf,
     }
     impl PostgresFixture {
+        fn assert_command(output: std::process::Output, name: &str) {
+            assert!(
+                output.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        fn initialize(&self) {
+            let output = std::process::Command::new(self.bin.join("initdb"))
+                .args([
+                    "--no-instructions",
+                    "--auth-local=trust",
+                    "--auth-host=reject",
+                    "-U",
+                    "postgres",
+                    "-D",
+                ])
+                .arg(self.root.path().join("data"))
+                .output()
+                .unwrap();
+            Self::assert_command(output, "initdb");
+        }
+
+        fn start_server(&self) {
+            let socket = self.root.path().join("socket");
+            let options = format!(
+                "-c listen_addresses='' -c unix_socket_directories={} -p 5432",
+                socket.display(),
+            );
+            let output = std::process::Command::new(self.bin.join("pg_ctl"))
+                .arg("-D")
+                .arg(self.root.path().join("data"))
+                .args(["-o", &options, "-l"])
+                .arg(self.root.path().join("postgres.log"))
+                .args(["-w", "start"])
+                .output()
+                .unwrap();
+            Self::assert_command(output, "pg_ctl");
+        }
+
         fn start() -> Self {
             let bin = std::path::PathBuf::from(
                 env::var("BRIAREUS_TEST_PG_BIN_DIR")
@@ -462,47 +570,11 @@ mod tests {
                 .prefix("grafana-policy-pg-")
                 .tempdir_in("/tmp")
                 .unwrap();
-            let socket = root.path().join("socket");
-            std::fs::create_dir(&socket).unwrap();
-            let data = root.path().join("data");
-            let r = std::process::Command::new(bin.join("initdb"))
-                .args([
-                    "--no-instructions",
-                    "--auth-local=trust",
-                    "--auth-host=reject",
-                    "-U",
-                    "postgres",
-                    "-D",
-                ])
-                .arg(&data)
-                .output()
-                .unwrap();
-            assert!(
-                r.status.success(),
-                "initdb: {}",
-                String::from_utf8_lossy(&r.stderr)
-            );
-            let r = std::process::Command::new(bin.join("pg_ctl"))
-                .arg("-D")
-                .arg(&data)
-                .args([
-                    "-o",
-                    &format!(
-                        "-c listen_addresses='' -c unix_socket_directories={} -p 5432",
-                        socket.display()
-                    ),
-                    "-l",
-                ])
-                .arg(root.path().join("postgres.log"))
-                .args(["-w", "start"])
-                .output()
-                .unwrap();
-            assert!(
-                r.status.success(),
-                "pg_ctl: {}",
-                String::from_utf8_lossy(&r.stderr)
-            );
-            Self { root, bin }
+            std::fs::create_dir(root.path().join("socket")).unwrap();
+            let fixture = Self { root, bin };
+            fixture.initialize();
+            fixture.start_server();
+            fixture
         }
         async fn pool(&self) -> PgPool {
             PgPoolOptions::new()
@@ -528,38 +600,31 @@ mod tests {
                 .output();
         }
     }
-    #[tokio::test]
-    #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
-    async fn postgres_forward_upgrade_preserves_policy_and_removes_retired_column() {
-        let fixture = PostgresFixture::start();
-        let pool = fixture.pool().await;
-        sqlx::raw_sql(
-            "CREATE SCHEMA grafana_hand;
-             CREATE TABLE grafana_hand.schema_version(version INTEGER PRIMARY KEY);
-             INSERT INTO grafana_hand.schema_version VALUES(1);
-             CREATE TABLE grafana_hand.tool_policy(
-                id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
-                policy_json TEXT NOT NULL, legacy_snapshot_json TEXT);
-             INSERT INTO grafana_hand.tool_policy VALUES(
-                1,17,
-                '{\"enabled_categories\":[\"Dashboard\",\"Prometheus\"],
-                  \"writes_enabled\":true,\"inline_approval_minutes\":30,
-                  \"write_permissions\":{\"grafana_update_dashboard\":\"deny\"},
-                  \"revision\":17,\"disabled_tools\":[\"grafana_query_prometheus\"]}',
-                'retired evidence'
-             );",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let (a, b) = tokio::join!(
-            PolicyStore::prepare_postgres(&pool),
-            PolicyStore::prepare_postgres(&pool)
+    const LEGACY_POSTGRES_POLICY: &str = r#"
+        CREATE SCHEMA grafana_hand;
+        CREATE TABLE grafana_hand.schema_version(version INTEGER PRIMARY KEY);
+        INSERT INTO grafana_hand.schema_version VALUES(1);
+        CREATE TABLE grafana_hand.tool_policy(
+            id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+            policy_json TEXT NOT NULL, legacy_snapshot_json TEXT);
+        INSERT INTO grafana_hand.tool_policy VALUES(
+            1,17,
+            '{"enabled_categories":["Dashboard","Prometheus"],
+              "writes_enabled":true,"inline_approval_minutes":30,
+              "write_permissions":{"grafana_update_dashboard":"deny"},
+              "revision":17,"disabled_tools":["grafana_query_prometheus"]}',
+            'retired evidence'
         );
-        a.unwrap();
-        b.unwrap();
-        let store = PolicyStore::Postgres(pool.clone());
-        let policy = store.current().await.unwrap();
+    "#;
+
+    async fn seed_legacy_postgres(pool: &PgPool) {
+        sqlx::raw_sql(LEGACY_POSTGRES_POLICY)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn assert_converted_postgres_policy(policy: &Policy) {
         assert_eq!(policy.revision, 17);
         assert_eq!(
             policy.default_write_permission,
@@ -572,8 +637,11 @@ mod tests {
             policy.write_permission("grafana_update_dashboard"),
             briareus_grafana_policy::WritePermission::Deny
         );
+    }
+
+    async fn assert_retired_pg_schema(pool: &PgPool) {
         let version: i32 = sqlx::query_scalar("SELECT version FROM grafana_hand.schema_version")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
         assert_eq!(version, 2);
@@ -582,10 +650,28 @@ mod tests {
               WHERE table_schema='grafana_hand' AND table_name='tool_policy'
                 AND column_name='legacy_snapshot_json')",
         )
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
         assert!(!legacy_column);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit disposable local PostgreSQL toolchain"]
+    async fn postgres_forward_upgrade_preserves_policy_and_removes_retired_column() {
+        let fixture = PostgresFixture::start();
+        let pool = fixture.pool().await;
+        seed_legacy_postgres(&pool).await;
+        let (first, second) = tokio::join!(
+            PolicyStore::prepare_postgres(&pool),
+            PolicyStore::prepare_postgres(&pool),
+        );
+        first.unwrap();
+        second.unwrap();
+        let store = PolicyStore::Postgres(pool.clone());
+        let policy = store.current().await.unwrap();
+        assert_converted_postgres_policy(&policy);
+        assert_retired_pg_schema(&pool).await;
         let saved = store.update(change(&policy, Some(vec![]))).await.unwrap();
         assert_eq!(saved.revision, 18);
         PolicyStore::prepare_postgres(&pool).await.unwrap();
@@ -612,35 +698,53 @@ mod tests {
         pool.close().await;
     }
 
+    const LEGACY_SQLITE_POLICY: &str = r#"
+        CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+        INSERT INTO schema_version VALUES(1);
+        CREATE TABLE tool_policy(
+            id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+            policy_json TEXT NOT NULL, legacy_snapshot_json TEXT);
+        INSERT INTO tool_policy VALUES(
+            1,12,
+            '{"enabled_categories":["Dashboard"],"writes_enabled":false,
+              "ask_for_write_permission":true,"revision":12}',
+            'obsolete');
+    "#;
+
+    async fn assert_sqlite_schema_upgraded(pool: &SqlitePool) {
+        let version: i32 = sqlx::query_scalar("SELECT version FROM schema_version")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('tool_policy')")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert!(!columns.contains(&"legacy_snapshot_json".to_owned()));
+        PolicyStore::prepare_sqlite(pool).await.unwrap();
+    }
+
+    async fn reject_obsolete_sqlite_policy(pool: &SqlitePool) {
+        sqlx::query("UPDATE tool_policy SET policy_json=?1")
+            .bind(r#"{"enabled_categories":["Dashboard"],"writes_enabled":true,"revision":12}"#)
+            .execute(pool)
+            .await
+            .unwrap();
+        let store = PolicyStore::Sqlite(pool.clone());
+        assert!(store.current().await.is_err());
+        assert!(PolicyStore::prepare_sqlite(pool).await.is_err());
+    }
+
     #[tokio::test]
     async fn sqlite_forward_upgrade_is_atomic_and_strict() {
         let root = tempfile::tempdir().unwrap();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(root.path().join("v1.sqlite"))
-                    .create_if_missing(true),
-            )
+        let pool = test_sqlite_pool(fixture_options(&root, "v1.sqlite"), 2).await;
+        sqlx::raw_sql(LEGACY_SQLITE_POLICY)
+            .execute(&pool)
             .await
             .unwrap();
-        sqlx::raw_sql(
-            "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
-             INSERT INTO schema_version VALUES(1);
-             CREATE TABLE tool_policy(
-               id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
-               policy_json TEXT NOT NULL, legacy_snapshot_json TEXT
-             );
-             INSERT INTO tool_policy VALUES(
-               1,12,
-               '{\"enabled_categories\":[\"Dashboard\"],\"writes_enabled\":false,
-                 \"ask_for_write_permission\":true,\"revision\":12}',
-               'obsolete'
-             );",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         PolicyStore::prepare_sqlite(&pool).await.unwrap();
         let store = PolicyStore::Sqlite(pool.clone());
         let current = store.current().await.unwrap();
@@ -649,26 +753,8 @@ mod tests {
             current.default_write_permission,
             briareus_grafana_policy::WritePermission::Ask
         );
-        let version: i32 = sqlx::query_scalar("SELECT version FROM schema_version")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(version, 2);
-        let columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('tool_policy')")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert!(!columns.contains(&"legacy_snapshot_json".to_owned()));
-        PolicyStore::prepare_sqlite(&pool).await.unwrap();
-
-        sqlx::query("UPDATE tool_policy SET policy_json=?1")
-            .bind(r#"{"enabled_categories":["Dashboard"],"writes_enabled":true,"revision":12}"#)
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(store.current().await.is_err());
-        assert!(PolicyStore::prepare_sqlite(&pool).await.is_err());
+        assert_sqlite_schema_upgraded(&pool).await;
+        reject_obsolete_sqlite_policy(&pool).await;
         pool.close().await;
     }
 }
@@ -677,148 +763,196 @@ mod tests {
 mod http_contract {
     use super::*;
 
-    #[tokio::test]
-    async fn private_management_updates_the_actual_policy_and_denies_anonymous_calls() {
-        let root = tempfile::tempdir().unwrap();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(root.path().join("policy.sqlite"))
-                    .create_if_missing(true),
-            )
-            .await
-            .unwrap();
-        PolicyStore::prepare_sqlite(&pool).await.unwrap();
-        let store = PolicyStore::Sqlite(pool.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!(
-            "http://{}{}",
-            listener.local_addr().unwrap(),
-            MANAGEMENT_PATH
-        );
-        let router = store.router("fixture-test-token").unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        assert_eq!(
-            http.get(&origin).send().await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            http.put(&origin)
-                .json(&serde_json::json!({}))
+    struct ManagementFixture {
+        _root: tempfile::TempDir,
+        pool: SqlitePool,
+        server: tokio::task::JoinHandle<()>,
+        http: reqwest::Client,
+        origin: String,
+    }
+
+    impl Drop for ManagementFixture {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl ManagementFixture {
+        async fn storage(root: &tempfile::TempDir) -> SqlitePool {
+            let options = SqliteConnectOptions::new()
+                .filename(root.path().join("policy.sqlite"))
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(2)
+                .connect_with(options)
+                .await
+                .unwrap();
+            PolicyStore::prepare_sqlite(&pool).await.unwrap();
+            pool
+        }
+
+        async fn serve_owner(pool: &SqlitePool) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!(
+                "http://{}{}",
+                listener.local_addr().unwrap(),
+                MANAGEMENT_PATH
+            );
+            let router = PolicyStore::Sqlite(pool.clone())
+                .router("fixture-test-token")
+                .unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            (origin, server)
+        }
+
+        async fn start() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let pool = Self::storage(&root).await;
+            let (origin, server) = Self::serve_owner(&pool).await;
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            Self {
+                _root: root,
+                pool,
+                server,
+                http,
+                origin,
+            }
+        }
+
+        fn owner(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
+            self.http
+                .request(method, &self.origin)
+                .bearer_auth("fixture-test-token")
+        }
+
+        async fn put(&self, payload: &impl serde::Serialize) -> reqwest::Response {
+            self.owner(reqwest::Method::PUT)
+                .json(payload)
                 .send()
                 .await
                 .unwrap()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let owner = |method: reqwest::Method| {
-            http.request(method, &origin)
-                .bearer_auth("fixture-test-token")
-        };
-        let first = owner(reqwest::Method::GET)
-            .send()
-            .await
-            .unwrap()
-            .json::<Snapshot>()
-            .await
-            .unwrap();
-        assert_eq!(first.available_tools.len(), 145);
-        assert_eq!(first.effective_tools.len(), 24);
-        let stale = PolicyUpdate {
-            revision: first.revision - 1,
+        }
+
+        async fn snapshot(&self) -> Snapshot {
+            self.owner(reqwest::Method::GET)
+                .send()
+                .await
+                .unwrap()
+                .json::<Snapshot>()
+                .await
+                .unwrap()
+        }
+
+        async fn anonymous_access_denied(&self) {
+            let response = self.http.get(&self.origin).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let response = self
+                .http
+                .put(&self.origin)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        async fn disable_prometheus(&self, first: &Snapshot) -> (Snapshot, PolicyUpdate) {
+            let mut request = from_snapshot(first);
+            request.revision -= 1;
+            assert_eq!(self.put(&request).await.status(), StatusCode::CONFLICT);
+            request.revision = first.revision;
+            request.disabled_tools = vec!["grafana_query_prometheus".to_owned()];
+            let updated = self.put(&request).await.json::<Snapshot>().await.unwrap();
+            assert_eq!(updated.revision, first.revision + 1);
+            assert!(
+                !updated
+                    .effective_tools
+                    .contains(&"grafana_query_prometheus".into())
+            );
+            assert!(
+                !updated
+                    .effective_tools
+                    .contains(&"grafana_run_panel_query".into())
+            );
+            (updated, request)
+        }
+
+        async fn grant_folder_write(
+            &self,
+            updated: &Snapshot,
+            mut policy: PolicyUpdate,
+        ) -> PolicyUpdate {
+            policy.revision = updated.revision;
+            policy.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
+            policy.write_permissions.insert(
+                "grafana_create_folder".into(),
+                briareus_grafana_policy::WritePermission::Allow,
+            );
+            assert_eq!(self.put(&policy).await.status(), StatusCode::OK);
+            policy
+        }
+
+        async fn reject_retired_policy_shape(&self, updated: &Snapshot) {
+            let legacy = serde_json::json!({
+                "enabled_categories":updated.enabled_categories,
+                "writes_enabled":true, "revision":updated.revision + 1,
+            });
+            assert_eq!(
+                self.put(&legacy).await.status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+
+        async fn reject_missing_policy_field(&self, current: &PolicyUpdate) {
+            let mut missing = serde_json::to_value(current).unwrap();
+            missing.as_object_mut().unwrap().remove("disabled_tools");
+            assert_eq!(
+                self.put(&missing).await.status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+
+        async fn reject_unknown_policy_tool(&self, updated: &Snapshot, current: PolicyUpdate) {
+            let unknown = PolicyUpdate {
+                revision: updated.revision + 1,
+                disabled_tools: vec!["unknown".into()],
+                ..current
+            };
+            assert_eq!(
+                self.put(&unknown).await.status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+
+        async fn reject_obsolete_wire(&self, updated: &Snapshot, current: PolicyUpdate) {
+            self.reject_retired_policy_shape(updated).await;
+            self.reject_missing_policy_field(&current).await;
+            self.reject_unknown_policy_tool(updated, current).await;
+        }
+    }
+
+    fn from_snapshot(first: &Snapshot) -> PolicyUpdate {
+        PolicyUpdate {
+            revision: first.revision,
             enabled_categories: first.enabled_categories.clone(),
             default_write_permission: first.default_write_permission,
             inline_approval_enabled: first.inline_approval_enabled,
             inline_approval_minutes: first.inline_approval_minutes,
             write_permissions: first.write_permissions.clone(),
             disabled_tools: first.disabled_tools.clone(),
-        };
-        assert_eq!(
-            owner(reqwest::Method::PUT)
-                .json(&stale)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::CONFLICT
-        );
-        let mut request = stale.clone();
-        request.revision = first.revision;
-        request.disabled_tools = vec!["grafana_query_prometheus".to_owned()];
-        let updated = owner(reqwest::Method::PUT)
-            .json(&request)
-            .send()
-            .await
-            .unwrap()
-            .json::<Snapshot>()
-            .await
-            .unwrap();
-        assert_eq!(updated.revision, first.revision + 1);
-        assert!(
-            !updated
-                .effective_tools
-                .contains(&"grafana_query_prometheus".to_owned())
-        );
-        assert!(
-            !updated
-                .effective_tools
-                .contains(&"grafana_run_panel_query".to_owned())
-        );
-        let mut current = request;
-        current.revision = updated.revision;
-        current.default_write_permission = briareus_grafana_policy::WritePermission::Ask;
-        current.write_permissions.insert(
-            "grafana_create_folder".into(),
-            briareus_grafana_policy::WritePermission::Allow,
-        );
-        let accepted = owner(reqwest::Method::PUT)
-            .json(&current)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(accepted.status(), StatusCode::OK);
-        let invalid = serde_json::json!({
-            "enabled_categories": updated.enabled_categories,
-            "writes_enabled": true,
-            "revision": updated.revision + 1
-        });
-        assert_eq!(
-            owner(reqwest::Method::PUT)
-                .json(&invalid)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        let mut missing = serde_json::to_value(&current).unwrap();
-        missing.as_object_mut().unwrap().remove("disabled_tools");
-        assert_eq!(
-            owner(reqwest::Method::PUT)
-                .json(&missing)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        let invalid_tool = PolicyUpdate {
-            revision: updated.revision + 1,
-            disabled_tools: vec!["unknown".into()],
-            ..current
-        };
-        assert_eq!(
-            owner(reqwest::Method::PUT)
-                .json(&invalid_tool)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        server.abort();
-        pool.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn private_management_updates_the_actual_policy_and_denies_anonymous_calls() {
+        let fixture = ManagementFixture::start().await;
+        fixture.anonymous_access_denied().await;
+        let first = fixture.snapshot().await;
+        assert_eq!(first.available_tools.len(), 149);
+        assert_eq!(first.effective_tools.len(), 26);
+        let (updated, current) = fixture.disable_prometheus(&first).await;
+        let current = fixture.grant_folder_write(&updated, current).await;
+        fixture.reject_obsolete_wire(&updated, current).await;
+        fixture.pool.close().await;
     }
 }

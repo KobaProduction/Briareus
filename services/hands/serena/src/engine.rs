@@ -46,29 +46,20 @@ async fn connect(path: &Path) -> Result<UnixStream> {
     Ok(stream)
 }
 
-async fn handshake(stream: &mut UnixStream, request: Value, deadline: Duration) -> Result<Ack> {
-    let mut payload = serde_json::to_vec(&request)?;
-    ensure!(
-        payload.len() < MAX_HEADER,
-        "Serena engine request too large"
-    );
-    payload.push(b'\n');
-    let ack: Ack = tokio::time::timeout(deadline, async {
-        stream.write_all(&payload).await?;
-        // Do not prefetch the first upstream MCP frame while consuming the
-        // small transport header.
-        let mut bytes = Vec::new();
-        loop {
-            let byte = stream.read_u8().await?;
-            if byte == b'\n' {
-                break;
-            }
-            ensure!(bytes.len() < 1024, "Serena engine response too large");
-            bytes.push(byte);
+async fn read_ack(stream: &mut UnixStream) -> Result<Ack> {
+    let mut bytes = Vec::new();
+    loop {
+        let byte = stream.read_u8().await?;
+        if byte == b'\n' {
+            break;
         }
-        Ok::<Ack, anyhow::Error>(serde_json::from_slice(&bytes)?)
-    })
-    .await??;
+        ensure!(bytes.len() < 1024, "Serena engine response too large");
+        bytes.push(byte);
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn validate_ack(ack: Ack) -> Result<Ack> {
     if ack.ok && ack.reason.is_none() {
         return Ok(ack);
     }
@@ -88,6 +79,21 @@ async fn handshake(stream: &mut UnixStream, request: Value, deadline: Duration) 
         return Err(Rejected(message).into());
     }
     anyhow::bail!("Serena engine request failed")
+}
+
+async fn handshake(stream: &mut UnixStream, request: Value, deadline: Duration) -> Result<Ack> {
+    let mut payload = serde_json::to_vec(&request)?;
+    ensure!(
+        payload.len() < MAX_HEADER,
+        "Serena engine request too large"
+    );
+    payload.push(b'\n');
+    let ack = tokio::time::timeout(deadline, async {
+        stream.write_all(&payload).await?;
+        read_ack(stream).await
+    })
+    .await??;
+    validate_ack(ack)
 }
 
 async fn wait_closed(path: &Path, session: &str) -> Result<()> {
@@ -115,6 +121,36 @@ pub async fn health(settings: &Settings) -> Result<String> {
     instance(handshake(&mut stream, json!({"v":1,"op":"health"}), CONNECT_TIMEOUT).await?)
 }
 
+async fn start_engine_session(
+    socket: &Path,
+    session: &str,
+    project: Option<&Project>,
+) -> Result<(String, UnixStream)> {
+    let mut stream = connect(socket).await?;
+    let ack = handshake(
+        &mut stream,
+        json!({"v":1,"op":"start","session":session,"project":project}),
+        Duration::from_secs(15),
+    )
+    .await?;
+    Ok((instance(ack)?, stream))
+}
+
+async fn initialize_client(
+    stream: UnixStream,
+    socket: &Path,
+    session: &str,
+) -> Result<RunningService<RoleClient, ()>> {
+    let (reader, writer) = stream.into_split();
+    match tokio::time::timeout(Duration::from_secs(60), ().serve((reader, writer))).await {
+        Ok(Ok(client)) => Ok(client),
+        _ => {
+            wait_closed(socket, session).await?;
+            anyhow::bail!("Serena engine initialization failed or timed out")
+        }
+    }
+}
+
 pub struct Engine {
     socket: PathBuf,
     session: String,
@@ -125,25 +161,8 @@ impl Engine {
     pub async fn start(settings: &Settings, project: Option<&Project>) -> Result<Self> {
         let socket = settings.state.join(SOCKET_NAME);
         let session = uuid::Uuid::new_v4().simple().to_string();
-        let mut stream = connect(&socket).await?;
-        let instance = instance(
-            handshake(
-                &mut stream,
-                json!({"v":1,"op":"start","session":session,"project":project}),
-                Duration::from_secs(15),
-            )
-            .await?,
-        )?;
-        let (reader, writer) = stream.into_split();
-        let initialized =
-            tokio::time::timeout(Duration::from_secs(60), ().serve((reader, writer))).await;
-        let client = match initialized {
-            Ok(Ok(client)) => client,
-            _ => {
-                wait_closed(&socket, &session).await?;
-                anyhow::bail!("Serena engine initialization failed or timed out")
-            }
-        };
+        let (instance, stream) = start_engine_session(&socket, &session, project).await?;
+        let client = initialize_client(stream, &socket, &session).await?;
         Ok(Self {
             socket,
             session,

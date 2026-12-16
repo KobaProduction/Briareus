@@ -2,7 +2,7 @@
 //! visibility and durable stale-source detection across process restarts.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::sync_telemetry::SyncTelemetry;
+use crate::sync_telemetry::{PollingHealth, SyncTelemetry};
 use briareus_skills_registry::{SkillStore, SourceKind};
 
 fn now() -> i64 {
@@ -13,55 +13,106 @@ fn now() -> i64 {
 
 async fn observe_health(store: &SkillStore, source: &str, active: bool, telemetry: &SyncTelemetry) {
     match store.polling_info(source).await {
-        Ok(info) => telemetry.polling_health(
+        Ok(info) => telemetry.polling_health(PollingHealth {
             source,
             active,
-            info.interval_minutes,
-            info.last_checked_at,
-            info.last_success_at,
-        ),
+            interval_minutes: info.interval_minutes,
+            last_checked: info.last_checked_at,
+            last_success: info.last_success_at,
+        }),
         Err(_) => telemetry.worker_error("poll", "source_health"),
     }
 }
 
-async fn inspect(store: &SkillStore, telemetry: &SyncTelemetry) {
-    let sources = match store.sources().await {
-        Ok(sources) => sources,
+enum ClaimResult {
+    Claimed,
+    NotDue,
+    Failed,
+}
+
+async fn claim_due(
+    store: &SkillStore,
+    source: &str,
+    checked_at: i64,
+    telemetry: &SyncTelemetry,
+) -> ClaimResult {
+    match store.claim_poll(source, checked_at).await {
+        Ok(true) => ClaimResult::Claimed,
+        Ok(false) => ClaimResult::NotDue,
         Err(_) => {
-            telemetry.worker_error("poll", "source_inventory");
+            telemetry.worker_error("poll", "schedule_claim");
+            ClaimResult::Failed
+        }
+    }
+}
+
+async fn sync_status(
+    store: &SkillStore,
+    source: &str,
+    generation: u64,
+    previous_active: Option<&str>,
+) -> &'static str {
+    match store.sync_github_polling(source, generation).await {
+        Ok(next) if next.active.as_deref() != previous_active => "updated",
+        Ok(_) => "unchanged",
+        Err(_) => "failed",
+    }
+}
+
+async fn finalize_poll(
+    store: &SkillStore,
+    source: &str,
+    checked_at: i64,
+    status: &'static str,
+    telemetry: &SyncTelemetry,
+) {
+    if store.finish_poll(source, checked_at, status).await.is_err() {
+        telemetry.worker_error("poll", "schedule_finalize");
+    }
+    observe_health(store, source, true, telemetry).await;
+}
+
+async fn inspect_active_source(
+    store: &SkillStore,
+    source: &briareus_skills_registry::SourceInfo,
+    telemetry: &SyncTelemetry,
+) {
+    let id = &source.source.id;
+    let checked_at = now();
+    match claim_due(store, id, checked_at, telemetry).await {
+        ClaimResult::Claimed => {}
+        ClaimResult::NotDue => {
+            observe_health(store, id, true, telemetry).await;
             return;
         }
+        ClaimResult::Failed => return,
+    }
+    let status = sync_status(store, id, source.generation, source.active.as_deref()).await;
+    finalize_poll(store, id, checked_at, status, telemetry).await;
+}
+
+async fn inspect_source(
+    store: &SkillStore,
+    source: &briareus_skills_registry::SourceInfo,
+    telemetry: &SyncTelemetry,
+) {
+    if source.source.kind != SourceKind::Github {
+        return;
+    }
+    if !source.settings.enabled || source.active.is_none() {
+        observe_health(store, &source.source.id, false, telemetry).await;
+        return;
+    }
+    inspect_active_source(store, source, telemetry).await;
+}
+
+async fn inspect(store: &SkillStore, telemetry: &SyncTelemetry) {
+    let Ok(sources) = store.sources().await else {
+        telemetry.worker_error("poll", "source_inventory");
+        return;
     };
-    for source in sources {
-        if source.source.kind != SourceKind::Github {
-            continue;
-        }
-        let id = &source.source.id;
-        if !source.settings.enabled || source.active.is_none() {
-            observe_health(store, id, false, telemetry).await;
-            continue;
-        }
-        let checked_at = now();
-        match store.claim_poll(id, checked_at).await {
-            Ok(true) => {}
-            Ok(false) => {
-                observe_health(store, id, true, telemetry).await;
-                continue;
-            }
-            Err(_) => {
-                telemetry.worker_error("poll", "schedule_claim");
-                continue;
-            }
-        }
-        let status = match store.sync_github_polling(id, source.generation).await {
-            Ok(next) if next.active != source.active => "updated",
-            Ok(_) => "unchanged",
-            Err(_) => "failed",
-        };
-        if store.finish_poll(id, checked_at, status).await.is_err() {
-            telemetry.worker_error("poll", "schedule_finalize");
-        }
-        observe_health(store, id, true, telemetry).await;
+    for source in &sources {
+        inspect_source(store, source, telemetry).await;
     }
 }
 

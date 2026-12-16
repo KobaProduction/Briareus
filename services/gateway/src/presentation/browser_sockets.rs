@@ -20,7 +20,7 @@ use tokio_tungstenite::{
 };
 
 use super::http::AppState;
-use crate::application::browser_session::{SessionLease, TICKET_PREFIX};
+use crate::application::browser_session::{AuthorizedSession, SessionLease, TICKET_PREFIX};
 use std::sync::Arc;
 
 fn protocol_token(headers: &HeaderMap) -> Option<String> {
@@ -77,14 +77,14 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 const AUTHORITY_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
-struct RelayAuthority {
-    lease: Option<SessionLease>,
+struct RelayAuthority<'a> {
+    lease: Option<&'a SessionLease>,
     expires_at: u64,
 }
 
-impl RelayAuthority {
+impl RelayAuthority<'_> {
     fn expiry(&self) -> Option<u16> {
-        expiry_code(self.lease.as_ref(), self.expires_at)
+        expiry_code(self.lease, self.expires_at)
     }
 
     async fn wait_inactive(&self) -> u16 {
@@ -137,52 +137,82 @@ async fn bounded_io<T>(
     }
 }
 
-async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
-    let RelayConfig {
-        backend_url,
-        bearer,
-        origin,
-        forwarded_host,
-        forwarded_proto,
-        expires_at,
-        lease,
-        max_bytes,
-    } = configuration;
-    let authority = RelayAuthority { lease, expires_at };
-    if let Some(code) = authority.expiry() {
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
-        return;
-    }
-    let mut request = match backend_url.into_client_request() {
-        Ok(request) => request,
-        Err(_) => {
-            let _ =
-                tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(close_code::ERROR))).await;
-            return;
-        }
-    };
-    let headers = request.headers_mut();
-    let values = [
-        (header::AUTHORIZATION, format!("Bearer {bearer}")),
-        (header::ORIGIN, origin),
-        (header::SEC_WEBSOCKET_PROTOCOL, "briareus.v1".into()),
-        (
-            header::HeaderName::from_static("x-forwarded-host"),
-            forwarded_host,
-        ),
-        (
-            header::HeaderName::from_static("x-forwarded-proto"),
-            forwarded_proto,
-        ),
-    ];
-    for (name, value) in values {
-        let Ok(value) = HeaderValue::from_str(&value) else {
-            let _ =
-                tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(close_code::ERROR))).await;
-            return;
-        };
-        headers.insert(name, value);
-    }
+type BackendWebSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[derive(Debug)]
+enum BackendRequestError {
+    InvalidUrl,
+    InvalidHeader,
+}
+
+#[derive(Debug)]
+enum BackendConnectError {
+    AuthorityEnded(u16),
+    Failed,
+}
+
+fn insert_backend_header(
+    headers: &mut HeaderMap,
+    name: header::HeaderName,
+    value: &str,
+) -> Result<(), BackendRequestError> {
+    let value = HeaderValue::from_str(value).map_err(|_| BackendRequestError::InvalidHeader)?;
+    headers.insert(name, value);
+    Ok(())
+}
+
+fn set_backend_authority(
+    headers: &mut HeaderMap,
+    configuration: &RelayConfig,
+) -> Result<(), BackendRequestError> {
+    insert_backend_header(
+        headers,
+        header::AUTHORIZATION,
+        &format!("Bearer {}", configuration.bearer),
+    )?;
+    insert_backend_header(headers, header::ORIGIN, &configuration.origin)?;
+    insert_backend_header(headers, header::SEC_WEBSOCKET_PROTOCOL, "briareus.v1")
+}
+
+fn set_forwarded_headers(
+    headers: &mut HeaderMap,
+    configuration: &RelayConfig,
+) -> Result<(), BackendRequestError> {
+    insert_backend_header(
+        headers,
+        header::HeaderName::from_static("x-forwarded-host"),
+        &configuration.forwarded_host,
+    )?;
+    insert_backend_header(
+        headers,
+        header::HeaderName::from_static("x-forwarded-proto"),
+        &configuration.forwarded_proto,
+    )
+}
+
+fn backend_request(
+    configuration: &RelayConfig,
+) -> Result<axum::http::Request<()>, BackendRequestError> {
+    let mut request = configuration
+        .backend_url
+        .clone()
+        .into_client_request()
+        .map_err(|_| BackendRequestError::InvalidUrl)?;
+    set_backend_authority(request.headers_mut(), configuration)?;
+    set_forwarded_headers(request.headers_mut(), configuration)?;
+    Ok(request)
+}
+
+async fn send_caller_close(caller: &mut WebSocket, code: u16) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
+}
+
+async fn connect_backend(
+    authority: &RelayAuthority<'_>,
+    request: axum::http::Request<()>,
+    max_bytes: usize,
+) -> Result<BackendWebSocket, BackendConnectError> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(max_bytes))
         .max_frame_size(Some(max_bytes));
@@ -192,79 +222,240 @@ async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
             CONNECT_TIMEOUT,
         )
         .await;
-    let backend = match attempt {
-        Ok(Ok((backend, _))) => backend,
-        failure => {
-            let code = match failure {
-                Err(RelayInterrupted::AuthorityEnded(code)) => code,
-                _ => close_code::ERROR,
-            };
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
-            return;
+    match attempt {
+        Ok(Ok((backend, _))) => Ok(backend),
+        Err(RelayInterrupted::AuthorityEnded(code)) => {
+            Err(BackendConnectError::AuthorityEnded(code))
+        }
+        _ => Err(BackendConnectError::Failed),
+    }
+}
+
+async fn close_if_expired(caller: &mut WebSocket, authority: &RelayAuthority<'_>) -> bool {
+    let Some(code) = authority.expiry() else {
+        return false;
+    };
+    send_caller_close(caller, code).await;
+    true
+}
+
+async fn connect_or_close(
+    caller: &mut WebSocket,
+    authority: &RelayAuthority<'_>,
+    configuration: &RelayConfig,
+) -> Option<BackendWebSocket> {
+    let request = match backend_request(configuration) {
+        Ok(request) => request,
+        Err(BackendRequestError::InvalidUrl | BackendRequestError::InvalidHeader) => {
+            send_caller_close(caller, close_code::ERROR).await;
+            return None;
         }
     };
-    let (mut backend_tx, mut backend_rx) = backend.split();
-    let (mut caller_tx, mut caller_rx) = caller.split();
-    loop {
-        tokio::select! {
-            code = authority.wait_inactive() => {
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.send(close(code))).await;
-                return;
-            }
-            client_message = caller_rx.next() => {
-                let Some(Ok(message)) = client_message else { break; };
-                let translated = match message {
-                    Message::Text(value) => tungstenite::Message::Text(value.to_string().into()),
-                    Message::Binary(value) => tungstenite::Message::Binary(value),
-                    Message::Ping(value) => tungstenite::Message::Ping(value),
-                    Message::Pong(value) => tungstenite::Message::Pong(value),
-                    Message::Close(_) => break,
-                };
-                if !matches!(
-                    authority.guard(backend_tx.send(translated), WRITE_TIMEOUT).await,
-                    Ok(Ok(()))
-                ) {
-                    // A canceled send may leave buffered data. Drop both
-                    // transports; never flush it through a close handshake.
-                    return;
-                }
-            }
-            server_message = backend_rx.next() => {
-                let Some(Ok(message)) = server_message else { break; };
-                let translated = match message {
-                    tungstenite::Message::Text(value) => Message::Text(value.to_string().into()),
-                    tungstenite::Message::Binary(value) => Message::Binary(value),
-                    tungstenite::Message::Ping(value) => Message::Ping(value),
-                    tungstenite::Message::Pong(value) => Message::Pong(value),
-                    tungstenite::Message::Close(frame) => {
-                        if let Some(frame) = frame {
-                            let code = u16::from(frame.code);
-                            let code = if code == 4401 && authority.lease.as_ref().is_some_and(SessionLease::session_active) { 1012 } else { code };
-                            let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.send(close(code))).await;
-                        }
-                        return;
-                    },
-                    tungstenite::Message::Frame(_) => continue,
-                };
-                if !matches!(
-                    authority.guard(caller_tx.send(translated), WRITE_TIMEOUT).await,
-                    Ok(Ok(()))
-                ) {
-                    return;
-                }
-            }
+    match connect_backend(authority, request, configuration.max_bytes).await {
+        Ok(backend) => Some(backend),
+        Err(BackendConnectError::AuthorityEnded(code)) => {
+            send_caller_close(caller, code).await;
+            None
+        }
+        Err(BackendConnectError::Failed) => {
+            send_caller_close(caller, close_code::ERROR).await;
+            None
         }
     }
-    // Normal close is also bounded. An interrupted frame write never reaches
-    // this branch; an expiry/revocation needs no unbounded close handshake.
+}
+
+async fn relay(mut caller: WebSocket, configuration: RelayConfig) {
+    let authority = RelayAuthority {
+        lease: configuration.lease.as_ref(),
+        expires_at: configuration.expires_at,
+    };
+    if close_if_expired(&mut caller, &authority).await {
+        return;
+    }
+    let Some(backend) = connect_or_close(&mut caller, &authority, &configuration).await else {
+        return;
+    };
+    relay_connected(caller, backend, authority).await;
+}
+
+#[derive(Clone, Copy)]
+enum RelayFlow {
+    Continue,
+    Close,
+    Return,
+}
+
+fn translate_client_message(message: Message) -> Option<tungstenite::Message> {
+    match message {
+        Message::Text(value) => Some(tungstenite::Message::Text(value.to_string().into())),
+        Message::Binary(value) => Some(tungstenite::Message::Binary(value)),
+        Message::Ping(value) => Some(tungstenite::Message::Ping(value)),
+        Message::Pong(value) => Some(tungstenite::Message::Pong(value)),
+        Message::Close(_) => None,
+    }
+}
+
+enum ServerMessage {
+    Forward(Message),
+    Close(Option<u16>),
+    Ignore,
+}
+
+fn translate_server_message(message: tungstenite::Message) -> ServerMessage {
+    match message {
+        tungstenite::Message::Text(value) => {
+            ServerMessage::Forward(Message::Text(value.to_string().into()))
+        }
+        tungstenite::Message::Binary(value) => ServerMessage::Forward(Message::Binary(value)),
+        tungstenite::Message::Ping(value) => ServerMessage::Forward(Message::Ping(value)),
+        tungstenite::Message::Pong(value) => ServerMessage::Forward(Message::Pong(value)),
+        tungstenite::Message::Close(frame) => {
+            ServerMessage::Close(frame.map(|frame| u16::from(frame.code)))
+        }
+        tungstenite::Message::Frame(_) => ServerMessage::Ignore,
+    }
+}
+
+// A canceled send may leave a partial frame buffered. A failed guard must
+// return from the relay and drop both transports without retrying or flushing.
+
+async fn send_guarded<S, Item>(authority: &RelayAuthority<'_>, sink: &mut S, message: Item) -> bool
+where
+    S: futures_util::Sink<Item> + Unpin + Send,
+    S::Error: Send,
+    Item: Send,
+{
+    matches!(
+        authority.guard(sink.send(message), WRITE_TIMEOUT).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn relay_client_message(
+    authority: &RelayAuthority<'_>,
+    message: Option<Result<Message, axum::Error>>,
+    backend: &mut futures_util::stream::SplitSink<BackendWebSocket, tungstenite::Message>,
+) -> RelayFlow {
+    let Some(Ok(message)) = message else {
+        return RelayFlow::Close;
+    };
+    let Some(message) = translate_client_message(message) else {
+        return RelayFlow::Close;
+    };
+    if send_guarded(authority, backend, message).await {
+        RelayFlow::Continue
+    } else {
+        RelayFlow::Return
+    }
+}
+
+async fn forward_backend_close(
+    authority: &RelayAuthority<'_>,
+    caller: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    code: Option<u16>,
+) -> RelayFlow {
+    let Some(code) = code else {
+        return RelayFlow::Return;
+    };
+    let code = if code == 4401 && authority.lease.is_some_and(SessionLease::session_active) {
+        1012
+    } else {
+        code
+    };
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller.send(close(code))).await;
+    RelayFlow::Return
+}
+
+async fn forward_server_message(
+    authority: &RelayAuthority<'_>,
+    caller: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    message: Message,
+) -> RelayFlow {
+    if send_guarded(authority, caller, message).await {
+        RelayFlow::Continue
+    } else {
+        RelayFlow::Return
+    }
+}
+
+async fn relay_server_message(
+    authority: &RelayAuthority<'_>,
+    message: Option<Result<tungstenite::Message, tungstenite::Error>>,
+    caller: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+) -> RelayFlow {
+    let Some(Ok(message)) = message else {
+        return RelayFlow::Close;
+    };
+    match translate_server_message(message) {
+        ServerMessage::Close(code) => forward_backend_close(authority, caller, code).await,
+        ServerMessage::Ignore => RelayFlow::Continue,
+        ServerMessage::Forward(message) => forward_server_message(authority, caller, message).await,
+    }
+}
+
+// Only normal stream termination reaches this handshake. Interrupted writes
+// return earlier and drop both transports without flushing buffered frames.
+
+async fn close_transports(
+    backend: &mut futures_util::stream::SplitSink<BackendWebSocket, tungstenite::Message>,
+    caller: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+) {
     let _ = tokio::join!(
-        tokio::time::timeout(CLOSE_TIMEOUT, backend_tx.close()),
-        tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.close()),
+        tokio::time::timeout(CLOSE_TIMEOUT, backend.close()),
+        tokio::time::timeout(CLOSE_TIMEOUT, caller.close()),
     );
+}
+
+async fn relay_messages(
+    authority: &RelayAuthority<'_>,
+    caller_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    caller_rx: &mut futures_util::stream::SplitStream<WebSocket>,
+    backend_tx: &mut futures_util::stream::SplitSink<BackendWebSocket, tungstenite::Message>,
+    backend_rx: &mut futures_util::stream::SplitStream<BackendWebSocket>,
+) {
+    loop {
+        let flow = tokio::select! {
+            code = authority.wait_inactive() => {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, caller_tx.send(close(code))).await;
+                RelayFlow::Return
+            }
+            message = caller_rx.next() => relay_client_message(authority, message, backend_tx).await,
+            message = backend_rx.next() => relay_server_message(authority, message, caller_tx).await,
+        };
+        match flow {
+            RelayFlow::Continue => {}
+            RelayFlow::Close => break,
+            RelayFlow::Return => return,
+        }
+    }
+    close_transports(backend_tx, caller_tx).await;
+}
+
+async fn relay_connected(
+    caller: WebSocket,
+    backend: BackendWebSocket,
+    authority: RelayAuthority<'_>,
+) {
+    let (mut backend_tx, mut backend_rx) = backend.split();
+    let (mut caller_tx, mut caller_rx) = caller.split();
+    relay_messages(
+        &authority,
+        &mut caller_tx,
+        &mut caller_rx,
+        &mut backend_tx,
+        &mut backend_rx,
+    )
+    .await;
 }
 
 fn panel_ws_url(state: &AppState, path: &str) -> Option<url::Url> {
     state.api.as_ref()?.internal_ws_url(path).ok()
+}
+
+struct RelayAuthorization {
+    bearer: String,
+    expires_at: u64,
+    lease: Option<SessionLease>,
 }
 
 fn validated_websocket_origin(state: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
@@ -280,6 +471,112 @@ fn validated_websocket_origin(state: &AppState, headers: &HeaderMap) -> Result<S
     Ok(public_origin.to_owned())
 }
 
+fn session_protocol_valid(headers: &HeaderMap, session: &AuthorizedSession) -> bool {
+    let protocols: Vec<_> = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .collect();
+    protocols.len() == 1
+        && protocols[0].to_str().ok().is_some_and(|value| {
+            let parts: Vec<_> = value.split(',').map(str::trim).collect();
+            parts.len() == 2
+                && parts[0] == "briareus.v1"
+                && parts[1]
+                    .strip_prefix("session.")
+                    .is_some_and(|csrf| session.matches_csrf(csrf))
+        })
+}
+
+fn authorize_session(
+    session: AuthorizedSession,
+    headers: &HeaderMap,
+) -> Result<RelayAuthorization, StatusCode> {
+    if !session_protocol_valid(headers, &session) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(RelayAuthorization {
+        bearer: session.ticket,
+        expires_at: session.principal.expires_at,
+        lease: Some(session.lease),
+    })
+}
+
+async fn authorize_bearer(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<RelayAuthorization, StatusCode> {
+    let token = protocol_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    if token.starts_with(TICKET_PREFIX) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let principal = state
+        .auth
+        .verify_token(&token)
+        .await
+        .map_err(|error| state.auth.token_failure_status(&error))?;
+    Ok(RelayAuthorization {
+        bearer: token,
+        expires_at: principal.expires_at,
+        lease: None,
+    })
+}
+
+async fn authorize_relay(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<RelayAuthorization, StatusCode> {
+    let session = match state.sessions.as_ref() {
+        Some(sessions) => sessions.authorize(headers, false).await?,
+        None => None,
+    };
+    match session {
+        Some(session) => authorize_session(session, headers),
+        None => authorize_bearer(state, headers).await,
+    }
+}
+
+fn forwarded_authority(headers: &HeaderMap) -> (String, String) {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("https")
+        .to_owned();
+    (host, proto)
+}
+
+fn relay_configuration(
+    state: &AppState,
+    url: url::Url,
+    origin: String,
+    authorization: RelayAuthorization,
+    headers: &HeaderMap,
+) -> RelayConfig {
+    let (host, proto) = forwarded_authority(headers);
+    RelayConfig {
+        backend_url: url.to_string(),
+        bearer: authorization.bearer,
+        origin,
+        forwarded_host: host,
+        forwarded_proto: proto,
+        expires_at: authorization.expires_at,
+        lease: authorization.lease,
+        max_bytes: state.websocket_max_bytes,
+    }
+}
+
+fn websocket_upgrade(upgrade: WebSocketUpgrade, configuration: RelayConfig) -> Response {
+    upgrade
+        .protocols(["briareus.v1"])
+        .max_message_size(configuration.max_bytes)
+        .max_frame_size(configuration.max_bytes)
+        .on_upgrade(move |caller| relay(caller, configuration))
+}
+
 async fn route(
     state: Arc<AppState>,
     upgrade: WebSocketUpgrade,
@@ -290,78 +587,15 @@ async fn route(
         Ok(origin) => origin,
         Err(status) => return status.into_response(),
     };
-    let session = if let Some(sessions) = state.sessions.as_ref() {
-        match sessions.authorize(&headers, false).await {
-            Ok(session) => session,
-            Err(status) => return status.into_response(),
-        }
-    } else {
-        None
-    };
-    let (token, principal, lease) = if let Some(session) = session {
-        let protocols: Vec<_> = headers
-            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
-            .iter()
-            .collect();
-        let valid = protocols.len() == 1
-            && protocols[0].to_str().ok().is_some_and(|value| {
-                let parts: Vec<_> = value.split(',').map(str::trim).collect();
-                parts.len() == 2
-                    && parts[0] == "briareus.v1"
-                    && parts[1]
-                        .strip_prefix("session.")
-                        .is_some_and(|csrf| session.matches_csrf(csrf))
-            });
-        if !valid {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        (session.ticket, session.principal, Some(session.lease))
-    } else {
-        let Some(token) = protocol_token(&headers) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        if token.starts_with(TICKET_PREFIX) {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        let principal = match state.auth.verify_token(&token).await {
-            Ok(principal) => principal,
-            Err(error) => return state.auth.token_failure_status(&error).into_response(),
-        };
-        (token, principal, None)
+    let authorization = match authorize_relay(&state, &headers).await {
+        Ok(authorization) => authorization,
+        Err(status) => return status.into_response(),
     };
     let Some(url) = panel_ws_url(&state, target) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("https")
-        .to_owned();
-    let max_bytes = state.websocket_max_bytes;
-    upgrade
-        .protocols(["briareus.v1"])
-        .max_message_size(max_bytes)
-        .max_frame_size(max_bytes)
-        .on_upgrade(move |caller| {
-            relay(
-                caller,
-                RelayConfig {
-                    backend_url: url.to_string(),
-                    bearer: token,
-                    origin,
-                    forwarded_host: host,
-                    forwarded_proto: proto,
-                    expires_at: principal.expires_at,
-                    lease,
-                    max_bytes,
-                },
-            )
-        })
+    let configuration = relay_configuration(&state, url, origin, authorization, &headers);
+    websocket_upgrade(upgrade, configuration)
 }
 
 pub async fn realtime(

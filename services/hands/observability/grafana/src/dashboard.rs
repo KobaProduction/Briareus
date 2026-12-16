@@ -1,7 +1,7 @@
 //! Classic dashboard JSONPath and patch adaptation of upstream tools/dashboard.go.
 //! Only deterministic property/index paths are accepted; no eval or wildcard mutation.
 use crate::grafana::{DashboardWrite, GrafanaApi, invalid, uid};
-use briareus_hand_core::{AccountDirectory, HandError};
+use briareus_hand_core::{AccountDirectory, HandError, JsonHttp};
 use reqwest::Method;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -51,54 +51,73 @@ enum Part {
     Index(usize),
     Append,
 }
+
+fn property_part(rest: &str) -> Result<(Part, &str), HandError> {
+    let length = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .count();
+    if length == 0 {
+        return Err(invalid("invalid property path"));
+    }
+    Ok((Part::Key(rest[..length].into()), &rest[length..]))
+}
+
+fn bracket_part(rest: &str) -> Result<(Part, &str), HandError> {
+    let end = rest.find(']').ok_or_else(|| invalid("unclosed index"))?;
+    let part = bracket_token(&rest[..end])?;
+    Ok((part, &rest[end + 1..]))
+}
+
+fn bracket_token(token: &str) -> Result<Part, HandError> {
+    let quoted = token
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .or_else(|| {
+            token
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+        });
+    if let Some(key) = quoted {
+        if key.is_empty() || key.contains('\\') || key.contains('\'') || key.contains('"') {
+            return Err(invalid("invalid quoted key"));
+        }
+        return Ok(Part::Key(key.into()));
+    }
+    token
+        .parse::<usize>()
+        .map(Part::Index)
+        .map_err(|_| invalid("invalid array index"))
+}
+
+fn parse_part(tail: &str) -> Result<(Part, &str), HandError> {
+    if let Some(rest) = tail.strip_prefix('.') {
+        return property_part(rest);
+    }
+    if let Some(rest) = tail.strip_prefix('[') {
+        return bracket_part(rest);
+    }
+    if tail == "/-" {
+        return Ok((Part::Append, ""));
+    }
+    Err(invalid("unsupported JSONPath syntax"))
+}
+
 fn path(input: &str) -> Result<Vec<Part>, HandError> {
     let mut tail = input
         .strip_prefix('$')
         .ok_or_else(|| invalid("JSONPath must start with $"))?;
-    let mut parts = Vec::new();
     if input.len() > 2048 {
         return Err(invalid("JSONPath too long"));
     }
+    let mut parts = Vec::new();
     while !tail.is_empty() {
         if parts.len() >= 32 {
             return Err(invalid("JSONPath too deep"));
         }
-        if let Some(rest) = tail.strip_prefix('.') {
-            let n = rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                .count();
-            if n == 0 {
-                return Err(invalid("invalid property path"));
-            }
-            parts.push(Part::Key(rest[..n].into()));
-            tail = &rest[n..];
-        } else if let Some(rest) = tail.strip_prefix('[') {
-            let end = rest.find(']').ok_or_else(|| invalid("unclosed index"))?;
-            let token = &rest[..end];
-            if let Some(key) = token
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .or_else(|| token.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            {
-                if key.is_empty() || key.contains(['\\', '\'', '"']) {
-                    return Err(invalid("invalid quoted key"));
-                }
-                parts.push(Part::Key(key.into()));
-            } else {
-                parts.push(Part::Index(
-                    token
-                        .parse::<usize>()
-                        .map_err(|_| invalid("invalid array index"))?,
-                ));
-            }
-            tail = &rest[end + 1..];
-        } else if tail == "/-" {
-            parts.push(Part::Append);
-            tail = "";
-        } else {
-            return Err(invalid("unsupported JSONPath syntax"));
-        }
+        let (part, rest) = parse_part(tail)?;
+        parts.push(part);
+        tail = rest;
     }
     Ok(parts)
 }
@@ -124,168 +143,298 @@ fn get_mut<'a>(mut value: &'a mut Value, parts: &[Part]) -> Result<&'a mut Value
     }
     Ok(value)
 }
-fn apply(value: &mut Value, p: &Patch) -> Result<(), HandError> {
-    let parts = path(&p.path)?;
+fn required_patch_value(value: Option<&Value>) -> Result<Value, HandError> {
+    value
+        .cloned()
+        .ok_or_else(|| invalid("patch value required"))
+}
+
+fn add_object_property(
+    target: &mut Value,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<(), HandError> {
+    let object = target
+        .as_object_mut()
+        .ok_or_else(|| invalid("patch target is not an object"))?;
+    object.insert(key.to_owned(), required_patch_value(value)?);
+    Ok(())
+}
+
+fn replace_object_property(
+    target: &mut Value,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<(), HandError> {
+    *target
+        .get_mut(key)
+        .ok_or_else(|| invalid("property does not exist"))? = required_patch_value(value)?;
+    Ok(())
+}
+
+fn remove_object_property(target: &mut Value, key: &str) -> Result<(), HandError> {
+    target
+        .as_object_mut()
+        .and_then(|object| object.remove(key))
+        .ok_or_else(|| invalid("property does not exist"))?;
+    Ok(())
+}
+
+fn apply_object_patch(
+    target: &mut Value,
+    key: &str,
+    operation: &PatchOp,
+    value: Option<&Value>,
+) -> Result<(), HandError> {
+    match operation {
+        PatchOp::Add => add_object_property(target, key, value),
+        PatchOp::Replace => replace_object_property(target, key, value),
+        PatchOp::Remove => remove_object_property(target, key),
+    }
+}
+
+fn apply_array_patch(
+    target: &mut Value,
+    index: usize,
+    operation: &PatchOp,
+    value: Option<&Value>,
+) -> Result<(), HandError> {
+    let array = target
+        .as_array_mut()
+        .ok_or_else(|| invalid("patch target is not an array"))?;
+    match operation {
+        PatchOp::Add if index <= array.len() => array.insert(index, required_patch_value(value)?),
+        PatchOp::Replace if index < array.len() => array[index] = required_patch_value(value)?,
+        PatchOp::Remove if index < array.len() => {
+            array.remove(index);
+        }
+        _ => return Err(invalid("patch index out of bounds")),
+    }
+    Ok(())
+}
+
+fn apply_append_patch(
+    target: &mut Value,
+    operation: &PatchOp,
+    value: Option<&Value>,
+) -> Result<(), HandError> {
+    if !matches!(operation, PatchOp::Add) {
+        return Err(invalid("append only supports add"));
+    }
+    target
+        .as_array_mut()
+        .ok_or_else(|| invalid("append target is not an array"))?
+        .push(required_patch_value(value)?);
+    Ok(())
+}
+
+fn validate_patch_target(parts: &[Part]) -> Result<(), HandError> {
     if parts.is_empty()
-        || matches!(parts.first(),Some(Part::Key(k)) if matches!(k.as_str(),"uid"|"id"|"version"))
+        || matches!(
+            parts.first(), Some(Part::Key(key)) if matches!(key.as_str(), "uid" | "id" | "version")
+        )
     {
         return Err(invalid("dashboard identity and root cannot be patched"));
     }
+    Ok(())
+}
+
+fn apply(value: &mut Value, patch: &Patch) -> Result<(), HandError> {
+    let parts = path(&patch.path)?;
+    validate_patch_target(&parts)?;
     let (last, parent) = parts
         .split_last()
         .ok_or_else(|| invalid("missing patch path"))?;
     let target = get_mut(value, parent)?;
-    let replacement = || {
-        p.value
-            .clone()
-            .ok_or_else(|| invalid("patch value required"))
-    };
-    match (last, &p.op) {
-        (Part::Key(key), PatchOp::Add) => {
-            let object = target
-                .as_object_mut()
-                .ok_or_else(|| invalid("patch target is not an object"))?;
-            object.insert(key.clone(), replacement()?);
-        }
-        (Part::Key(key), PatchOp::Replace) => {
-            *target
-                .get_mut(key)
-                .ok_or_else(|| invalid("property does not exist"))? = replacement()?;
-        }
-        (Part::Key(key), PatchOp::Remove) => {
-            target
-                .as_object_mut()
-                .and_then(|v| v.remove(key))
-                .ok_or_else(|| invalid("property does not exist"))?;
-        }
-        (Part::Index(index), op) => {
-            let array = target
-                .as_array_mut()
-                .ok_or_else(|| invalid("patch target is not an array"))?;
-            match op {
-                PatchOp::Add if *index <= array.len() => array.insert(*index, replacement()?),
-                PatchOp::Replace if *index < array.len() => array[*index] = replacement()?,
-                PatchOp::Remove if *index < array.len() => {
-                    array.remove(*index);
-                }
-                _ => return Err(invalid("patch index out of bounds")),
-            }
-        }
-        (Part::Append, PatchOp::Add) => target
-            .as_array_mut()
-            .ok_or_else(|| invalid("append target is not an array"))?
-            .push(replacement()?),
-        _ => return Err(invalid("append only supports add")),
+    match last {
+        Part::Key(key) => apply_object_patch(target, key, &patch.op, patch.value.as_ref()),
+        Part::Index(index) => apply_array_patch(target, *index, &patch.op, patch.value.as_ref()),
+        Part::Append => apply_append_patch(target, &patch.op, patch.value.as_ref()),
+    }
+}
+enum ClassicDashboardEdit<'a> {
+    Create(&'a Value),
+    Patch(&'a str),
+}
+
+fn native_dashboard_input(input: &DashboardEdit) -> Option<&Value> {
+    input.dashboard.as_ref().filter(|dashboard| {
+        dashboard.get("elements").is_some() || dashboard.get("layout").is_some()
+    })
+}
+
+fn validate_dashboard_edit(input: &DashboardEdit) -> Result<(), HandError> {
+    if native_dashboard_input(input).is_some() && !input.operations.is_empty() {
+        return Err(invalid(
+            "full v2 dashboard and patch operations are mutually exclusive",
+        ));
+    }
+    if native_dashboard_input(input).is_none()
+        && (input.overwrite || input.expected_resource_version.is_some())
+    {
+        return Err(invalid(
+            "full native v2 replacement is the only supported overwrite operation",
+        ));
+    }
+    if input.operations.len() > 100 {
+        return Err(invalid("at most 100 patch operations"));
     }
     Ok(())
 }
+
+fn classic_dashboard_edit(input: &DashboardEdit) -> Result<ClassicDashboardEdit<'_>, HandError> {
+    match (&input.dashboard, &input.uid, input.operations.is_empty()) {
+        (Some(dashboard), None, true) => Ok(ClassicDashboardEdit::Create(dashboard)),
+        (None, Some(uid), false) => Ok(ClassicDashboardEdit::Patch(uid)),
+        _ => Err(invalid(
+            "provide either dashboard JSON or uid with nonempty operations",
+        )),
+    }
+}
+
+fn existing_folder_uid(input: &DashboardEdit, current: &Value) -> Result<String, HandError> {
+    input
+        .folder_uid
+        .clone()
+        .or_else(|| current["meta"]["folderUid"].as_str().map(str::to_owned))
+        .ok_or_else(|| invalid("existing folder identity unavailable; provide folderUid"))
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn dashboard_property(&self, p: &DashboardProperty) -> Result<Value, HandError> {
         let parts = path(&p.json_path)?;
         let result = self.dashboard(&p.account_id, &p.uid).await?;
         Ok(get(&result["dashboard"], &parts)?.clone())
     }
-    pub async fn edit_dashboard(&self, p: &DashboardEdit) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        if let Some(d) = p
-            .dashboard
-            .as_ref()
-            .filter(|d| d.get("elements").is_some() || d.get("layout").is_some())
-        {
-            if !p.operations.is_empty() {
-                return Err(invalid(
-                    "full v2 dashboard and patch operations are mutually exclusive",
-                ));
-            }
-            let client = self.client(&p.account_id).await?;
-            return crate::dashboard_native::save_v2(
-                &client,
-                d,
-                p.uid.as_deref(),
-                p.expected_resource_version.as_deref(),
-                p.overwrite,
-                p.folder_uid.as_deref(),
-                &p.message,
-            )
-            .await;
+
+    async fn save_native_dashboard(
+        &self,
+        input: &DashboardEdit,
+        dashboard: &Value,
+    ) -> Result<Value, HandError> {
+        let client = self.client(&input.account_id).await?;
+        crate::dashboard_native::save_v2(
+            &client,
+            &crate::dashboard_native::NativeDashboardSave {
+                dashboard,
+                uid: input.uid.as_deref(),
+                expected_resource_version: input.expected_resource_version.as_deref(),
+                overwrite: input.overwrite,
+                folder_uid: input.folder_uid.as_deref(),
+                message: &input.message,
+            },
+        )
+        .await
+    }
+
+    async fn create_classic_dashboard(
+        &self,
+        input: &DashboardEdit,
+        dashboard: &Value,
+    ) -> Result<Value, HandError> {
+        let client = self.client(&input.account_id).await?;
+        let folder_uid = self
+            .classic_create_folder_uid(input, dashboard, &client)
+            .await?;
+        let model = DashboardWrite {
+            dashboard: dashboard.clone(),
+            folder_uid,
+            message: input.message.clone(),
+            confirm: input.confirm,
+        };
+        self.save_with_client(&model, &client).await
+    }
+
+    async fn classic_create_folder_uid(
+        &self,
+        input: &DashboardEdit,
+        dashboard: &Value,
+        client: &JsonHttp,
+    ) -> Result<String, HandError> {
+        if let Some(folder) = &input.folder_uid {
+            return Ok(folder.clone());
         }
-        if p.overwrite || p.expected_resource_version.is_some() {
-            return Err(invalid(
-                "full native v2 replacement is the only supported overwrite operation",
-            ));
+        let Some(id) = dashboard["uid"].as_str() else {
+            return Ok(String::new());
+        };
+        uid(id)?;
+        let current = client
+            .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
+            .await?;
+        current["meta"]["folderUid"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("existing folder identity unavailable; provide folderUid"))
+    }
+
+    async fn patch_existing_dashboard(
+        &self,
+        input: &DashboardEdit,
+        id: &str,
+    ) -> Result<Value, HandError> {
+        uid(id)?;
+        let client = self.client(&input.account_id).await?;
+        if let Some(result) = self.patch_native_dashboard(input, id, &client).await? {
+            return Ok(result);
         }
-        if p.operations.len() > 100 {
-            return Err(invalid("at most 100 patch operations"));
+        self.patch_classic_dashboard(input, id, &client).await
+    }
+
+    async fn patch_native_dashboard(
+        &self,
+        input: &DashboardEdit,
+        id: &str,
+        client: &JsonHttp,
+    ) -> Result<Option<Value>, HandError> {
+        let Some(mut native) = crate::dashboard_native::native_v2(client, id).await? else {
+            return Ok(None);
+        };
+        for operation in &input.operations {
+            apply(&mut native.object["spec"], operation)?;
         }
-        match (&p.dashboard, &p.uid, p.operations.is_empty()) {
-            (Some(d), None, true) => {
-                if d.get("elements").is_some() || d.get("layout").is_some() {
-                    return Err(invalid("v2 dashboard updates are not yet supported"));
-                }
-                let client = self.client(&p.account_id).await?;
-                let folder = if let Some(folder) = &p.folder_uid {
-                    folder.clone()
-                } else if let Some(id) = d["uid"].as_str() {
-                    uid(id)?;
-                    let current = client
-                        .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
-                        .await?;
-                    current["meta"]["folderUid"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            invalid("existing folder identity unavailable; provide folderUid")
-                        })?
-                } else {
-                    String::new()
-                };
-                let model = DashboardWrite {
-                    dashboard: d.clone(),
-                    folder_uid: folder,
-                    message: p.message.clone(),
-                    confirm: p.confirm,
-                };
-                self.save_with_client(&model, &client).await
+        native
+            .update(client, input.folder_uid.as_deref(), &input.message)
+            .await
+            .map(Some)
+    }
+
+    async fn patch_classic_dashboard(
+        &self,
+        input: &DashboardEdit,
+        id: &str,
+        client: &JsonHttp,
+    ) -> Result<Value, HandError> {
+        let current = client
+            .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
+            .await?;
+        let mut model = current["dashboard"].clone();
+        if model.get("elements").is_some() {
+            return Err(invalid("v2 dashboard patches are not yet supported"));
+        }
+        for operation in &input.operations {
+            apply(&mut model, operation)?;
+        }
+        let folder_uid = existing_folder_uid(input, &current)?;
+        let edit = DashboardWrite {
+            dashboard: model,
+            folder_uid,
+            message: input.message.clone(),
+            confirm: input.confirm,
+        };
+        self.save_with_client(&edit, client).await
+    }
+
+    pub async fn edit_dashboard(&self, input: &DashboardEdit) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        validate_dashboard_edit(input)?;
+        if let Some(dashboard) = native_dashboard_input(input) {
+            return self.save_native_dashboard(input, dashboard).await;
+        }
+        match classic_dashboard_edit(input)? {
+            ClassicDashboardEdit::Create(dashboard) => {
+                self.create_classic_dashboard(input, dashboard).await
             }
-            (None, Some(id), false) => {
-                uid(id)?;
-                let client = self.client(&p.account_id).await?;
-                if let Some(mut native) = crate::dashboard_native::native_v2(&client, id).await? {
-                    for op in &p.operations {
-                        apply(&mut native.object["spec"], op)?;
-                    }
-                    return native
-                        .update(&client, p.folder_uid.as_deref(), &p.message)
-                        .await;
-                }
-                let current = client
-                    .json(Method::GET, &["api", "dashboards", "uid", id], &[], None)
-                    .await?;
-                let mut model = current["dashboard"].clone();
-                if model.get("elements").is_some() {
-                    return Err(invalid("v2 dashboard patches are not yet supported"));
-                }
-                for op in &p.operations {
-                    apply(&mut model, op)?;
-                }
-                let folder = p
-                    .folder_uid
-                    .clone()
-                    .or_else(|| current["meta"]["folderUid"].as_str().map(str::to_owned))
-                    .ok_or_else(|| {
-                        invalid("existing folder identity unavailable; provide folderUid")
-                    })?;
-                let edit = DashboardWrite {
-                    dashboard: model,
-                    folder_uid: folder,
-                    message: p.message.clone(),
-                    confirm: p.confirm,
-                };
-                self.save_with_client(&edit, &client).await
-            }
-            _ => Err(invalid(
-                "provide either dashboard JSON or uid with nonempty operations",
-            )),
+            ClassicDashboardEdit::Patch(uid) => self.patch_existing_dashboard(input, uid).await,
         }
     }
 }
@@ -293,39 +442,85 @@ impl<D: AccountDirectory> GrafanaApi<D> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn patch(operation: PatchOp, path: &str, value: Option<Value>) -> Patch {
+        Patch {
+            op: operation,
+            path: path.to_owned(),
+            value,
+        }
+    }
+
+    fn assert_invalid_paths(paths: &[&str]) {
+        for candidate in paths {
+            assert!(path(candidate).is_err(), "{candidate}");
+        }
+    }
+
+    fn assert_bounded_paths() {
+        assert!(path(&format!("$.{}", "x".repeat(2048))).is_err());
+        let too_deep = "$".to_owned() + &".x".repeat(33);
+        assert!(path(&too_deep).is_err());
+    }
+
+    #[test]
+    fn jsonpath_parser_accepts_fixed_paths() {
+        assert_eq!(
+            path("$.foo-bar[0]['quoted']/-").unwrap(),
+            vec![
+                Part::Key("foo-bar".into()),
+                Part::Index(0),
+                Part::Key("quoted".into()),
+                Part::Append
+            ],
+        );
+        assert!(path("$").unwrap().is_empty());
+    }
+
+    #[test]
+    fn jsonpath_parser_rejects_dynamic_and_ambiguous_syntax() {
+        assert_invalid_paths(&[
+            "$..title",
+            "$[*]",
+            "$[-1]",
+            "$[1.5]",
+            "$['']",
+            r#"$['a\b']"#,
+            "$[\"a'b\"]",
+            "$/--",
+        ]);
+        assert_bounded_paths();
+    }
+
     #[test]
     fn patch_array_and_property() {
-        let mut d = json!({"uid":"cpu","version":4,"panels":[{"title":"old"}]});
+        let mut dashboard = json!({"uid":"cpu","version":4,"panels":[{"title":"old"}]});
         apply(
-            &mut d,
-            &Patch {
-                op: PatchOp::Replace,
-                path: "$.panels[0].title".into(),
-                value: Some(json!("CPU")),
-            },
+            &mut dashboard,
+            &patch(PatchOp::Replace, "$.panels[0].title", Some(json!("CPU"))),
         )
         .unwrap();
         apply(
-            &mut d,
-            &Patch {
-                op: PatchOp::Add,
-                path: "$.panels/-".into(),
-                value: Some(json!({"title":"RAM"})),
-            },
+            &mut dashboard,
+            &patch(PatchOp::Add, "$.panels/-", Some(json!({"title":"RAM"}))),
         )
         .unwrap();
-        assert_eq!(get(&d, &path("$.panels[1].title").unwrap()).unwrap(), "RAM");
-        assert!(
-            apply(
-                &mut d,
-                &Patch {
-                    op: PatchOp::Remove,
-                    path: "$.version".into(),
-                    value: None
-                }
-            )
-            .is_err()
+        assert_eq!(
+            get(&dashboard, &path("$.panels[1].title").unwrap()).unwrap(),
+            "RAM"
         );
+        assert!(apply(&mut dashboard, &patch(PatchOp::Remove, "$.version", None,)).is_err());
         assert!(path("$.panels[*]").is_err());
+    }
+
+    #[test]
+    fn object_patch_rejects_non_objects_and_missing_properties() {
+        let mut scalar = json!(1);
+        assert!(apply_object_patch(&mut scalar, "key", &PatchOp::Add, Some(&json!(1))).is_err());
+        let mut object = json!({});
+        assert!(
+            apply_object_patch(&mut object, "key", &PatchOp::Replace, Some(&json!(1))).is_err()
+        );
+        assert!(apply_object_patch(&mut object, "key", &PatchOp::Remove, None).is_err());
     }
 }

@@ -863,6 +863,10 @@
   "briareus_only": [
     "grafana_connection",
     "grafana_list_alert_rules",
-    "grafana_sources"
+    "grafana_notification_template_preview",
+    "grafana_notification_templates",
+    "grafana_notification_templates_write",
+    "grafana_sources",
+    "grafana_test_contact_point"
   ]
 }

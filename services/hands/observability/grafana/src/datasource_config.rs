@@ -52,6 +52,30 @@ fn schema(kind: &str) -> Result<Option<&'static Schema>, HandError> {
     });
     Ok(schemas.iter().find(|s| s.plugin_type == kind))
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DatasourceMode {
+    Create,
+    Update,
+}
+
+const CREDENTIAL_KEY_MARKERS: &[&str] = &[
+    "password",
+    "secret",
+    "token",
+    "credential",
+    "username",
+    "dbuser",
+    "kerberosuser",
+    "edgeauthuser",
+    "privatekey",
+    "sslkey",
+    "keytab",
+    "httpheader",
+    "oauthpassthru",
+    "forwardgrafanaheaders",
+    "withcredentials",
+];
+
 impl Field {
     fn input_key(&self) -> String {
         if self.section.is_empty() {
@@ -60,49 +84,51 @@ impl Field {
             format!("{}.{}", self.section, self.key)
         }
     }
+    fn allowed_target(&self) -> bool {
+        matches!(self.target.as_str(), "root" | "jsonData")
+    }
+
+    fn allowed_value_type(&self) -> bool {
+        matches!(self.value_type.as_str(), "string" | "boolean" | "number")
+    }
+
+    fn credential_semantic(&self) -> bool {
+        matches!(self.semantic_type.as_str(), "token" | "password")
+    }
+
+    fn credential_key(&self) -> bool {
+        let key = self.key.to_ascii_lowercase();
+        CREDENTIAL_KEY_MARKERS
+            .iter()
+            .any(|needle| key.contains(needle))
+    }
+
     fn writable(&self) -> bool {
-        if self.kind == "virtual"
-            || !matches!(self.target.as_str(), "root" | "jsonData")
-            || !matches!(self.value_type.as_str(), "string" | "boolean" | "number")
-            || matches!(self.semantic_type.as_str(), "token" | "password")
-            || matches!(
+        self.kind != "virtual"
+            && self.allowed_target()
+            && self.allowed_value_type()
+            && !self.credential_semantic()
+            && !matches!(
                 self.id.as_str(),
                 "root.basicAuthUser" | "root.user" | "jsonData.user" | "jsonData.username"
             )
-        {
-            return false;
-        }
-        // Additional Briareus boundary: no credential material or identity forwarding.
-        let key = self.key.to_ascii_lowercase();
-        ![
-            "password",
-            "secret",
-            "token",
-            "credential",
-            "username",
-            "dbuser",
-            "kerberosuser",
-            "edgeauthuser",
-            "privatekey",
-            "sslkey",
-            "keytab",
-            "httpheader",
-            "oauthpassthru",
-            "forwardgrafanaheaders",
-            "withcredentials",
-        ]
-        .iter()
-        .any(|s| key.contains(s))
+            && !self.credential_key()
     }
-    fn guidance(&self, update: bool) -> Value {
-        let mut v = json!({"key":self.input_key(),"label":self.label,"description":self.description,"required":self.required&&!update,"type":self.value_type});
+    fn guidance(&self, mode: DatasourceMode) -> Value {
+        let mut value = json!({
+            "key":self.input_key(),
+            "label":self.label,
+            "description":self.description,
+            "required":self.required && mode == DatasourceMode::Create,
+            "type":self.value_type
+        });
         if let Some(default) = &self.default_value {
-            v["default"] = default.clone();
+            value["default"] = default.clone();
         }
         if let Some(options) = self.allowed() {
-            v["allowedValues"] = json!(options);
+            value["allowedValues"] = json!(options);
         }
-        v
+        value
     }
     fn allowed(&self) -> Option<Vec<Value>> {
         let options = self
@@ -153,26 +179,43 @@ fn validate_url(s: &str) -> Result<(), HandError> {
     }
     Ok(())
 }
-fn guidance(s: Option<&Schema>, kind: &str, update: bool) -> Value {
+fn default_datasource_fields(mode: DatasourceMode) -> Vec<Value> {
     let mut fields = vec![
         json!({"key":"isDefault","label":"Default datasource","type":"boolean","required":false}),
     ];
-    if !update {
+    if mode == DatasourceMode::Create {
         fields.push(json!({"key":"uid","label":"Custom UID","type":"string","required":false}));
     }
-    if let Some(s) = s {
-        fields.extend(
-            s.fields
-                .iter()
-                .filter(|f| {
-                    f.writable()
-                        && f.lifecycle != "experimental"
-                        && (f.depends_on.is_empty() || f.required)
-                })
-                .map(|f| f.guidance(update)),
-        );
+    fields
+}
+
+fn append_schema_guidance(fields: &mut Vec<Value>, schema: &Schema, mode: DatasourceMode) {
+    fields.extend(
+        schema
+            .fields
+            .iter()
+            .filter(|field| {
+                field.writable()
+                    && field.lifecycle != "experimental"
+                    && (field.depends_on.is_empty() || field.required)
+            })
+            .map(|field| field.guidance(mode)),
+    );
+}
+
+fn guidance(schema: Option<&Schema>, kind: &str, mode: DatasourceMode) -> Value {
+    let mut fields = default_datasource_fields(mode);
+    if let Some(schema) = schema {
+        append_schema_guidance(&mut fields, schema, mode);
     }
-    json!({"phase":"schema","type":kind,"plugin_name":s.map(|s|s.plugin_name.as_str()).unwrap_or(kind),"doc_url":s.and_then(|s|s.doc_url.as_deref()),"fields":fields,"message":"Review schema with user, then set schemaReviewed and confirm. Configure credentials in Grafana UI. Unknown plugin types accept only safe top-level fields."})
+    json!({
+        "phase":"schema",
+        "type":kind,
+        "plugin_name":schema.map(|item|item.plugin_name.as_str()).unwrap_or(kind),
+        "doc_url":schema.and_then(|item|item.doc_url.as_deref()),
+        "fields":fields,
+        "message":"Review schema with user, then set schemaReviewed and confirm. Configure credentials in Grafana UI. Unknown plugin types accept only safe top-level fields."
+    })
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -214,82 +257,122 @@ pub struct UpdateDatasource {
     #[serde(default)]
     pub confirm: bool,
 }
-fn put_root(body: &mut Value, key: &str, v: Value) -> Result<(), HandError> {
-    match key {
-        "name" | "database" => {
-            if v.as_str()
-                .is_none_or(|s| s.trim().is_empty() || s.len() > 256)
-            {
-                return Err(invalid("invalid datasource name or database"));
-            }
-        }
-        "url" => {
-            validate_url(v.as_str().ok_or_else(|| invalid("URL must be a string"))?)?;
-        }
-        "access" => {
-            if !matches!(v.as_str(), Some("proxy" | "direct")) {
-                return Err(invalid("invalid datasource access"));
-            }
-        }
-        "uid" => {
-            uid(v.as_str().ok_or_else(|| invalid("UID must be a string"))?)?;
-        }
-        "basicAuth" | "isDefault" => {
-            if !v.is_boolean() {
-                return Err(invalid("boolean field required"));
-            }
-        }
-        "withCredentials" => {
-            if v.as_bool() != Some(false) {
-                return Err(invalid(
-                    "credential forwarding must be configured in Grafana UI",
-                ));
-            }
-        }
-        _ => return Err(invalid("unsupported datasource root field")),
+fn validate_datasource_name(value: &Value) -> Result<(), HandError> {
+    if value
+        .as_str()
+        .is_none_or(|text| text.trim().is_empty() || text.len() > 256)
+    {
+        return Err(invalid("invalid datasource name or database"));
     }
-    body[key] = v;
     Ok(())
 }
+
+fn validate_datasource_access(value: &Value) -> Result<(), HandError> {
+    if matches!(value.as_str(), Some("proxy" | "direct")) {
+        Ok(())
+    } else {
+        Err(invalid("invalid datasource access"))
+    }
+}
+
+fn validate_datasource_boolean(value: &Value) -> Result<(), HandError> {
+    if value.is_boolean() {
+        Ok(())
+    } else {
+        Err(invalid("boolean field required"))
+    }
+}
+
+fn validate_credential_forwarding(value: &Value) -> Result<(), HandError> {
+    if value.as_bool() == Some(false) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "credential forwarding must be configured in Grafana UI",
+        ))
+    }
+}
+
+fn validate_root_value(key: &str, value: &Value) -> Result<(), HandError> {
+    match key {
+        "name" | "database" => validate_datasource_name(value),
+        "url" => validate_url(
+            value
+                .as_str()
+                .ok_or_else(|| invalid("URL must be a string"))?,
+        ),
+        "access" => validate_datasource_access(value),
+        "uid" => uid(value
+            .as_str()
+            .ok_or_else(|| invalid("UID must be a string"))?),
+        "basicAuth" | "isDefault" => validate_datasource_boolean(value),
+        "withCredentials" => validate_credential_forwarding(value),
+        _ => Err(invalid("unsupported datasource root field")),
+    }
+}
+
+fn put_root(body: &mut Value, key: &str, value: Value) -> Result<(), HandError> {
+    validate_root_value(key, &value)?;
+    body[key] = value;
+    Ok(())
+}
+fn apply_schema_value(body: &mut Value, field: &Field, value: &Value) -> Result<(), HandError> {
+    if field.target == "root" {
+        return put_root(body, &field.key, value.clone());
+    }
+    if field.section.is_empty() {
+        body["jsonData"][&field.key] = value.clone();
+        return Ok(());
+    }
+    let section = body["jsonData"]
+        .as_object_mut()
+        .ok_or(HandError::InvalidResponse)?
+        .entry(field.section.clone())
+        .or_insert_with(|| json!({}));
+    section
+        .as_object_mut()
+        .ok_or_else(|| invalid("existing datasource section is not an object"))?
+        .insert(field.key.clone(), value.clone());
+    Ok(())
+}
+
+fn schema_field<'a>(schema: Option<&'a Schema>, key: &str) -> Result<&'a Field, HandError> {
+    schema
+        .and_then(|schema| {
+            schema
+                .fields
+                .iter()
+                .find(|field| field.input_key() == key && field.writable())
+        })
+        .ok_or_else(|| invalid("unknown, unsupported or credential-related datasource field"))
+}
+
+fn apply_datasource_field(
+    body: &mut Value,
+    schema: Option<&Schema>,
+    key: &str,
+    value: &Value,
+    mode: DatasourceMode,
+) -> Result<(), HandError> {
+    if key == "isDefault" || (mode == DatasourceMode::Create && key == "uid") {
+        return put_root(body, key, value.clone());
+    }
+    let field = schema_field(schema, key)?;
+    field.validate(value)?;
+    apply_schema_value(body, field, value)
+}
+
 fn apply_fields(
     body: &mut Value,
-    s: Option<&Schema>,
+    schema: Option<&Schema>,
     fields: &BTreeMap<String, Value>,
-    update: bool,
+    mode: DatasourceMode,
 ) -> Result<(), HandError> {
     if fields.len() > 128 {
         return Err(invalid("too many datasource fields"));
     }
     for (key, value) in fields {
-        if key == "isDefault" || (!update && key == "uid") {
-            put_root(body, key, value.clone())?;
-            continue;
-        }
-        let f = s
-            .and_then(|s| {
-                s.fields
-                    .iter()
-                    .find(|f| f.input_key() == *key && f.writable())
-            })
-            .ok_or_else(|| {
-                invalid("unknown, unsupported or credential-related datasource field")
-            })?;
-        f.validate(value)?;
-        if f.target == "root" {
-            put_root(body, &f.key, value.clone())?;
-        } else if f.section.is_empty() {
-            body["jsonData"][&f.key] = value.clone();
-        } else {
-            let section = body["jsonData"]
-                .as_object_mut()
-                .ok_or(HandError::InvalidResponse)?
-                .entry(f.section.clone())
-                .or_insert_with(|| json!({}));
-            section
-                .as_object_mut()
-                .ok_or_else(|| invalid("existing datasource section is not an object"))?
-                .insert(f.key.clone(), value.clone());
-        }
+        apply_datasource_field(body, schema, key, value, mode)?;
     }
     Ok(())
 }
@@ -337,172 +420,362 @@ async fn health(client: &JsonHttp, id: &str) -> Value {
         Err(_) => json!({"uid":id,"status":"UNKNOWN"}),
     }
 }
-impl<D: AccountDirectory> GrafanaApi<D> {
-    pub async fn create_datasource(&self, p: &CreateDatasource) -> Result<Value, HandError> {
-        let s = schema(&p.kind)?;
-        let client = self.client(&p.account_id).await?;
-        if !p.schema_reviewed || p.name.is_none() {
-            return Ok(guidance(s, &p.kind, false));
+const DATASOURCE_UPDATE_FIELDS: [&str; 12] = [
+    "name",
+    "type",
+    "access",
+    "url",
+    "user",
+    "database",
+    "basicAuth",
+    "basicAuthUser",
+    "withCredentials",
+    "isDefault",
+    "jsonData",
+    "version",
+];
+
+fn validate_datasource_identity(current: &Value, uid: &str) -> Result<(), HandError> {
+    if current["uid"].as_str() != Some(uid)
+        || current["readOnly"].as_bool() == Some(true)
+        || current["version"].as_u64().is_none()
+    {
+        return Err(invalid(
+            "datasource identity, writable status or version unavailable",
+        ));
+    }
+    Ok(())
+}
+
+fn current_datasource_update(current: &Value) -> Result<Value, HandError> {
+    let mut body = json!({"jsonData":{}});
+    for key in DATASOURCE_UPDATE_FIELDS {
+        if let Some(value) = current.get(key) {
+            body[key] = value.clone();
         }
-        self.authorize_write(p.confirm)?;
-        let mut body = json!({"type":p.kind,"access":"proxy","jsonData":{}});
-        overlay(
-            &mut body,
-            &[
-                ("name", p.name.as_ref().map(|v| json!(v))),
-                ("url", p.url.as_ref().map(|v| json!(v))),
-                ("access", p.access.as_ref().map(|v| json!(v))),
-                ("database", p.database.as_ref().map(|v| json!(v))),
-                ("basicAuth", p.basic_auth.map(|v| json!(v))),
-                ("withCredentials", p.with_credentials.map(|v| json!(v))),
-                ("isDefault", p.is_default.map(|v| json!(v))),
-            ],
-        )?;
-        apply_fields(&mut body, s, &p.fields, false)?;
-        if let Some(s) = s {
-            for f in s
-                .fields
-                .iter()
-                .filter(|f| f.writable() && f.required && f.depends_on.is_empty())
-            {
-                let v = if f.target == "root" {
-                    &body[&f.key]
-                } else if f.section.is_empty() {
-                    &body["jsonData"][&f.key]
-                } else {
-                    &body["jsonData"][&f.section][&f.key]
-                };
-                if v.is_null() || v.as_str() == Some("") {
-                    return Err(invalid("required datasource field missing"));
-                }
+    }
+    if body["jsonData"].is_null() {
+        body["jsonData"] = json!({});
+    }
+    if !body["jsonData"].is_object() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(body)
+}
+
+fn update_datasource_overrides(input: &UpdateDatasource) -> Vec<(&'static str, Option<Value>)> {
+    vec![
+        ("name", input.name.as_ref().map(|value| json!(value))),
+        ("url", input.url.as_ref().map(|value| json!(value))),
+        ("access", input.access.as_ref().map(|value| json!(value))),
+        (
+            "database",
+            input.database.as_ref().map(|value| json!(value)),
+        ),
+        ("basicAuth", input.basic_auth.map(|value| json!(value))),
+        ("isDefault", input.is_default.map(|value| json!(value))),
+    ]
+}
+
+fn apply_datasource_update(
+    body: &mut Value,
+    input: &UpdateDatasource,
+    schema: Option<&Schema>,
+) -> Result<(), HandError> {
+    let overrides = update_datasource_overrides(input);
+    overlay(body, &overrides)?;
+    apply_fields(body, schema, &input.fields, DatasourceMode::Update)
+}
+
+fn validate_credential_boundary(current: &Value, body: &Value) -> Result<(), HandError> {
+    let changed = body["url"] != current["url"]
+        || body["access"] != current["access"]
+        || body["jsonData"] != current["jsonData"]
+        || body["basicAuth"] != current["basicAuth"];
+    if has_credentials(current) && changed {
+        return Err(invalid(
+            "credential-bearing datasource connection settings must be edited in Grafana UI",
+        ));
+    }
+    Ok(())
+}
+
+fn datasource_schema(current: &Value) -> Result<(&str, Option<&'static Schema>), HandError> {
+    let kind = current["type"].as_str().ok_or(HandError::InvalidResponse)?;
+    Ok((kind, schema(kind)?))
+}
+
+fn build_datasource_update(
+    current: &Value,
+    input: &UpdateDatasource,
+    schema: Option<&Schema>,
+) -> Result<Value, HandError> {
+    validate_datasource_identity(current, &input.uid)?;
+    let mut body = current_datasource_update(current)?;
+    apply_datasource_update(&mut body, input, schema)?;
+    validate_credential_boundary(current, &body)?;
+    Ok(body)
+}
+
+async fn send_datasource_update(
+    client: &JsonHttp,
+    uid: &str,
+    body: &Value,
+) -> Result<Value, HandError> {
+    client
+        .json(
+            Method::PUT,
+            &["api", "datasources", "uid", uid],
+            &[],
+            Some(body),
+        )
+        .await
+}
+
+async fn finish_datasource_update(client: &JsonHttp, uid: &str, response: &Value) -> Value {
+    let mut result = safe_result(response, Some(uid));
+    result["health"] = health(client, uid).await;
+    result
+}
+
+impl<D: AccountDirectory> GrafanaApi<D> {
+    fn validate_required_datasource_fields(body: &Value, schema: &Schema) -> Result<(), HandError> {
+        for field in schema
+            .fields
+            .iter()
+            .filter(|field| field.writable() && field.required && field.depends_on.is_empty())
+        {
+            let value = if field.target == "root" {
+                &body[&field.key]
+            } else if field.section.is_empty() {
+                &body["jsonData"][&field.key]
+            } else {
+                &body["jsonData"][&field.section][&field.key]
+            };
+            if value.is_null() || value.as_str() == Some("") {
+                return Err(invalid("required datasource field missing"));
             }
         }
-        let result = client
-            .json(Method::POST, &["api", "datasources"], &[], Some(&body))
-            .await?;
-        let mut result = safe_result(&result, None);
+        Ok(())
+    }
+
+    fn create_datasource_overrides(input: &CreateDatasource) -> Vec<(&'static str, Option<Value>)> {
+        vec![
+            ("name", input.name.as_ref().map(|value| json!(value))),
+            ("url", input.url.as_ref().map(|value| json!(value))),
+            ("access", input.access.as_ref().map(|value| json!(value))),
+            (
+                "database",
+                input.database.as_ref().map(|value| json!(value)),
+            ),
+            ("basicAuth", input.basic_auth.map(|value| json!(value))),
+            (
+                "withCredentials",
+                input.with_credentials.map(|value| json!(value)),
+            ),
+            ("isDefault", input.is_default.map(|value| json!(value))),
+        ]
+    }
+
+    fn create_datasource_body(
+        input: &CreateDatasource,
+        schema: Option<&Schema>,
+    ) -> Result<Value, HandError> {
+        let mut body = json!({"type":input.kind,"access":"proxy","jsonData":{}});
+        let overrides = Self::create_datasource_overrides(input);
+        overlay(&mut body, &overrides)?;
+        apply_fields(&mut body, schema, &input.fields, DatasourceMode::Create)?;
+        if let Some(schema) = schema {
+            Self::validate_required_datasource_fields(&body, schema)?;
+        }
+        Ok(body)
+    }
+
+    async fn finish_datasource_create(client: &JsonHttp, response: &Value) -> Value {
+        let mut result = safe_result(response, None);
         if let Some(id) = result["uid"]
             .as_str()
             .map(str::to_owned)
             .filter(|id| uid(id).is_ok())
         {
-            result["health"] = health(&client, &id).await;
+            result["health"] = health(client, &id).await;
         }
-        Ok(result)
+        result
     }
-    pub async fn update_datasource(&self, p: &UpdateDatasource) -> Result<Value, HandError> {
-        uid(&p.uid)?;
-        let client = self.client(&p.account_id).await?;
+
+    pub async fn create_datasource(&self, input: &CreateDatasource) -> Result<Value, HandError> {
+        let schema = schema(&input.kind)?;
+        let client = self.client(&input.account_id).await?;
+        if !input.schema_reviewed || input.name.is_none() {
+            return Ok(guidance(schema, &input.kind, DatasourceMode::Create));
+        }
+        self.authorize_write(input.confirm)?;
+        let body = Self::create_datasource_body(input, schema)?;
+        let response = client
+            .json(Method::POST, &["api", "datasources"], &[], Some(&body))
+            .await?;
+        Ok(Self::finish_datasource_create(&client, &response).await)
+    }
+
+    async fn current_datasource_for_update(
+        &self,
+        input: &UpdateDatasource,
+    ) -> Result<(std::sync::Arc<JsonHttp>, Value), HandError> {
+        uid(&input.uid)?;
+        let client = self.client(&input.account_id).await?;
         let current = client
             .json(
                 Method::GET,
-                &["api", "datasources", "uid", &p.uid],
+                &["api", "datasources", "uid", &input.uid],
                 &[],
                 None,
             )
             .await?;
-        let kind = current["type"].as_str().ok_or(HandError::InvalidResponse)?;
-        let s = schema(kind)?;
-        if !p.schema_reviewed {
-            return Ok(guidance(s, kind, true));
+        Ok((client, current))
+    }
+
+    pub async fn update_datasource(&self, input: &UpdateDatasource) -> Result<Value, HandError> {
+        let (client, current) = self.current_datasource_for_update(input).await?;
+        let (kind, schema) = datasource_schema(&current)?;
+        if !input.schema_reviewed {
+            return Ok(guidance(schema, kind, DatasourceMode::Update));
         }
-        self.authorize_write(p.confirm)?;
-        if current["uid"].as_str() != Some(&p.uid)
-            || current["readOnly"].as_bool() == Some(true)
-            || current["version"].as_u64().is_none()
-        {
-            return Err(invalid(
-                "datasource identity, writable status or version unavailable",
-            ));
-        }
-        let mut body = json!({"jsonData":{}});
-        for key in [
-            "name",
-            "type",
-            "access",
-            "url",
-            "user",
-            "database",
-            "basicAuth",
-            "basicAuthUser",
-            "withCredentials",
-            "isDefault",
-            "jsonData",
-            "version",
-        ] {
-            if let Some(v) = current.get(key) {
-                body[key] = v.clone();
-            }
-        }
-        if body["jsonData"].is_null() {
-            body["jsonData"] = json!({});
-        }
-        if !body["jsonData"].is_object() {
-            return Err(HandError::InvalidResponse);
-        }
-        overlay(
-            &mut body,
-            &[
-                ("name", p.name.as_ref().map(|v| json!(v))),
-                ("url", p.url.as_ref().map(|v| json!(v))),
-                ("access", p.access.as_ref().map(|v| json!(v))),
-                ("database", p.database.as_ref().map(|v| json!(v))),
-                ("basicAuth", p.basic_auth.map(|v| json!(v))),
-                ("isDefault", p.is_default.map(|v| json!(v))),
-            ],
-        )?;
-        apply_fields(&mut body, s, &p.fields, true)?;
-        // Changing the destination or auth-related settings of an existing
-        // credential-bearing datasource requires the operator's Grafana UI.
-        if has_credentials(&current)
-            && (body["url"] != current["url"]
-                || body["access"] != current["access"]
-                || body["jsonData"] != current["jsonData"]
-                || body["basicAuth"] != current["basicAuth"])
-        {
-            return Err(invalid(
-                "credential-bearing datasource connection settings must be edited in Grafana UI",
-            ));
-        }
-        let result = client
-            .json(
-                Method::PUT,
-                &["api", "datasources", "uid", &p.uid],
-                &[],
-                Some(&body),
-            )
-            .await?;
-        let mut result = safe_result(&result, Some(&p.uid));
-        result["health"] = health(&client, &p.uid).await;
-        Ok(result)
+        self.authorize_write(input.confirm)?;
+        let body = build_datasource_update(&current, input, schema)?;
+        let response = send_datasource_update(&client, &input.uid, &body).await?;
+        Ok(finish_datasource_update(&client, &input.uid, &response).await)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn schema_bundle_and_secret_boundary() {
-        let s = schema("prometheus").unwrap().unwrap();
-        assert_eq!(SCHEMAS.get().unwrap().len(), 63);
+    fn assert_allowed_schema_field(schema: &Schema) {
         let mut body = json!({"jsonData":{}});
         apply_fields(
             &mut body,
-            Some(s),
+            Some(schema),
             &BTreeMap::from([("httpMethod".into(), json!("POST"))]),
-            false,
+            DatasourceMode::Create,
         )
         .unwrap();
         assert_eq!(body["jsonData"]["httpMethod"], "POST");
+    }
+
+    fn assert_secret_field_rejected(schema: &Schema) {
+        let mut body = json!({"jsonData":{}});
         assert!(
             apply_fields(
                 &mut body,
-                Some(s),
+                Some(schema),
                 &BTreeMap::from([("basicAuthPassword".into(), json!("secret"))]),
-                false
+                DatasourceMode::Create,
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn schema_bundle_and_secret_boundary() {
+        let schema = schema("prometheus").unwrap().unwrap();
+        assert_eq!(SCHEMAS.get().unwrap().len(), 63);
+        assert_allowed_schema_field(schema);
+        assert_secret_field_rejected(schema);
         assert!(validate_url("https://user:pass@example.com").is_err());
         assert!(validate_url("http://prometheus:9090").is_ok());
+    }
+
+    fn datasource_update_input() -> UpdateDatasource {
+        UpdateDatasource {
+            account_id: "grafana".into(),
+            uid: "prom".into(),
+            name: Some("Renamed".into()),
+            url: None,
+            access: None,
+            database: None,
+            basic_auth: None,
+            is_default: None,
+            fields: BTreeMap::new(),
+            schema_reviewed: true,
+            confirm: true,
+        }
+    }
+
+    fn current_prometheus_datasource() -> Value {
+        json!({
+            "uid":"prom",
+            "type":"prometheus",
+            "version":4,
+            "readOnly":false,
+            "name":"Prometheus",
+            "access":"proxy",
+            "url":"http://prometheus:9090",
+            "user":"",
+            "database":"",
+            "basicAuth":false,
+            "basicAuthUser":"",
+            "withCredentials":false,
+            "isDefault":false,
+            "jsonData":{"httpMethod":"POST"}
+        })
+    }
+
+    #[test]
+    fn datasource_mode_limits_custom_uid_to_create() {
+        let fields = BTreeMap::from([("uid".into(), json!("custom"))]);
+        let mut create_body = json!({"jsonData":{}});
+        apply_fields(&mut create_body, None, &fields, DatasourceMode::Create).unwrap();
+        assert_eq!(create_body["uid"], "custom");
+
+        let mut update_body = json!({"jsonData":{}});
+        assert!(apply_fields(&mut update_body, None, &fields, DatasourceMode::Update,).is_err());
+    }
+
+    #[test]
+    fn datasource_guidance_exposes_custom_uid_only_for_create() {
+        let schema = schema("prometheus").unwrap();
+        let create = guidance(schema, "prometheus", DatasourceMode::Create);
+        let update = guidance(schema, "prometheus", DatasourceMode::Update);
+        assert!(
+            create["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["key"] == "uid")
+        );
+        assert!(
+            !update["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["key"] == "uid")
+        );
+    }
+
+    #[test]
+    fn datasource_update_preserves_version_and_existing_settings() {
+        let current = current_prometheus_datasource();
+        let input = datasource_update_input();
+        let (_, schema) = datasource_schema(&current).unwrap();
+        let body = build_datasource_update(&current, &input, schema).unwrap();
+        assert_eq!(body["version"], 4);
+        assert_eq!(body["type"], "prometheus");
+        assert_eq!(body["url"], "http://prometheus:9090");
+        assert_eq!(body["jsonData"]["httpMethod"], "POST");
+        assert_eq!(body["name"], "Renamed");
+        assert!(body.get("secureJsonData").is_none());
+        assert!(body.get("secureJsonFields").is_none());
+    }
+
+    #[test]
+    fn credential_bearing_datasource_rejects_connection_changes() {
+        let mut current = current_prometheus_datasource();
+        current["secureJsonFields"] = json!({"basicAuthPassword":true});
+        let mut input = datasource_update_input();
+        input.url = Some("http://different:9090".into());
+        let (_, schema) = datasource_schema(&current).unwrap();
+        assert!(build_datasource_update(&current, &input, schema).is_err());
+
+        input.url = None;
+        assert!(build_datasource_update(&current, &input, schema).is_ok());
     }
 }

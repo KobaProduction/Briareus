@@ -25,6 +25,13 @@ fn fields(v: &Value, keys: &[&str]) -> Result<Value, HandError> {
             .collect(),
     ))
 }
+fn supported_selector_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 fn select(v: Value, jq: Option<&str>) -> Result<Value, HandError> {
     let Some(s) = jq.filter(|s| *s != ".") else {
         return Ok(v);
@@ -36,70 +43,82 @@ fn select(v: Value, jq: Option<&str>) -> Result<Value, HandError> {
     }
     let mut current = &v;
     for key in s[1..].split('.') {
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
+        if !supported_selector_key(key) {
             return Err(invalid("unsupported field selector"));
         }
         current = current.get(key).unwrap_or(&Value::Null);
     }
     Ok(current.clone())
 }
+fn validate_api_request(input: &ApiRequest) -> Result<(), HandError> {
+    if input
+        .method
+        .as_deref()
+        .is_some_and(|method| !method.eq_ignore_ascii_case("GET"))
+        || input.body.is_some()
+        || !input.headers.is_empty()
+    {
+        return Err(invalid(
+            "only allowlisted GET requests without custom headers or body",
+        ));
+    }
+    if input.endpoint.len() > 1024
+        || !input.endpoint.starts_with("/api/")
+        || input.endpoint.contains(['%', '?', '#', '\\'])
+    {
+        return Err(invalid("canonical relative API path required"));
+    }
+    Ok(())
+}
+
+fn api_segments(endpoint: &str) -> Vec<&str> {
+    endpoint[1..].split('/').collect()
+}
+
+fn allowlisted_projection(path: &[&str]) -> Result<&'static [&'static str], HandError> {
+    match path {
+        ["api", "health"] => Ok(&["database", "version", "commit"]),
+        ["api", "org"] => Ok(&["id", "name"]),
+        ["api", "folders", id] => {
+            uid(id)?;
+            Ok(&["id", "uid", "title", "parentUid", "version", "url"])
+        }
+        ["api", "datasources", "uid", id] => {
+            uid(id)?;
+            Ok(&[])
+        }
+        _ => Err(invalid(
+            "route not allowlisted; use dedicated typed Grafana tools",
+        )),
+    }
+}
+
+fn project_api_response(body: &Value, projection: &[&str]) -> Result<Value, HandError> {
+    if projection.is_empty() {
+        metadata(body)
+    } else {
+        fields(body, projection)
+    }
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
-    pub async fn api_request(&self, p: &ApiRequest) -> Result<Value, HandError> {
-        if p.method
-            .as_deref()
-            .is_some_and(|s| !s.eq_ignore_ascii_case("GET"))
-            || p.body.is_some()
-            || !p.headers.is_empty()
-        {
-            return Err(invalid(
-                "only allowlisted GET requests without custom headers or body",
-            ));
-        }
-        if p.endpoint.len() > 1024
-            || !p.endpoint.starts_with("/api/")
-            || p.endpoint.contains(['%', '?', '#', '\\'])
-        {
-            return Err(invalid("canonical relative API path required"));
-        }
-        let path = p.endpoint[1..].split('/').collect::<Vec<_>>();
-        let projection = match path.as_slice() {
-            ["api", "health"] => &["database", "version", "commit"][..],
-            ["api", "org"] => &["id", "name"][..],
-            ["api", "folders", id] => {
-                uid(id)?;
-                &["id", "uid", "title", "parentUid", "version", "url"][..]
-            }
-            ["api", "datasources", "uid", id] => {
-                uid(id)?;
-                &[][..]
-            }
-            _ => {
-                return Err(invalid(
-                    "route not allowlisted; use dedicated typed Grafana tools",
-                ));
-            }
-        };
-        // Validate selector before making any request.
-        select(json!({}), p.jq.as_deref())?;
+    pub async fn api_request(&self, input: &ApiRequest) -> Result<Value, HandError> {
+        validate_api_request(input)?;
+        let path = api_segments(&input.endpoint);
+        let projection = allowlisted_projection(&path)?;
+        select(json!({}), input.jq.as_deref())?;
         let segments = path
             .iter()
-            .map(|s| briareus_hand_core::http::ApiSegment::Literal(s))
+            .map(|segment| briareus_hand_core::http::ApiSegment::Literal(segment))
             .collect::<Vec<_>>();
         let response = self
-            .client(&p.account_id)
+            .client(&input.account_id)
             .await?
             .json_response(Method::GET, &segments, &[], None)
             .await?;
-        let data = response.body;
-        let data = if projection.is_empty() {
-            metadata(&data)?
-        } else {
-            fields(&data, projection)?
-        };
-        Ok(json!({"status":response.status,"data":select(data,p.jq.as_deref())?}))
+        let data = project_api_response(&response.body, projection)?;
+        Ok(json!({
+            "status":response.status, "data":select(data, input.jq.as_deref())?,
+        }))
     }
 }

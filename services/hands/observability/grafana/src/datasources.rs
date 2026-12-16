@@ -49,114 +49,215 @@ fn filter(rows: &[Value], kind: &str, name: &str) -> Vec<Value> {
         .cloned()
         .collect()
 }
-impl<D: AccountDirectory> GrafanaApi<D> {
-    pub async fn datasources(&self, p: &DatasourceList) -> Result<Value, HandError> {
-        if !(1..=100).contains(&p.limit) || p.name.len() > 256 || p.kind.len() > 128 {
+const MAX_HEALTH_CHECKS: usize = 10;
+
+impl DatasourceList {
+    fn validate(&self) -> Result<(), HandError> {
+        if !(1..=100).contains(&self.limit) || self.name.len() > 256 || self.kind.len() > 128 {
             return Err(invalid("invalid datasource filter or limit"));
         }
-        let data = self.get(&p.account_id, &["api", "datasources"]).await?;
-        let rows = filter(
-            data.as_array().ok_or(HandError::InvalidResponse)?,
-            &p.kind,
-            &p.name,
-        );
-        let total = rows.len();
-        let data = rows
-            .iter()
-            .skip(p.offset)
-            .take(p.limit)
-            .map(metadata)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(
-            json!({"datasources":data,"total":total,"hasMore":p.offset.saturating_add(data.len())<total}),
-        )
+        Ok(())
     }
-    pub async fn datasource(&self, p: &DatasourceGet) -> Result<Value, HandError> {
-        if let Some(id) = &p.uid {
-            uid(id)?;
-            return metadata(
-                &self
-                    .get(&p.account_id, &["api", "datasources", "uid", id])
-                    .await?,
-            );
-        }
-        let name = p
-            .name
-            .as_deref()
-            .filter(|v| !v.is_empty() && v.len() <= 256)
-            .ok_or_else(|| invalid("provide uid or name"))?;
-        let data = self.get(&p.account_id, &["api", "datasources"]).await?;
-        let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        let item = rows
-            .iter()
-            .find(|r| r["name"].as_str() == Some(name) || r["uid"].as_str() == Some(name))
-            .ok_or_else(|| invalid("datasource not found"))?;
-        metadata(item)
-    }
-    pub async fn datasources_health(&self, p: &DatasourceHealth) -> Result<Value, HandError> {
-        if p.uids.len() > 100 || p.kind.len() > 128 {
+}
+
+impl DatasourceHealth {
+    fn validate(&self) -> Result<(), HandError> {
+        if self.uids.len() > 100 || self.kind.len() > 128 {
             return Err(invalid("invalid datasource health filter"));
         }
-        for id in &p.uids {
+        for id in &self.uids {
             uid(id)?;
         }
-        let client = self.client(&p.account_id).await?;
-        let data = client
+        Ok(())
+    }
+
+    fn select(&self, rows: &[Value]) -> Vec<Value> {
+        if self.uids.is_empty() {
+            return filter(rows, &self.kind, "");
+        }
+        rows.iter()
+            .filter(|row| {
+                row["uid"]
+                    .as_str()
+                    .is_some_and(|id| self.uids.iter().any(|uid| uid == id))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+fn datasource_listing(rows: Vec<Value>, offset: usize, limit: usize) -> Result<Value, HandError> {
+    let total = rows.len();
+    let data = rows
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(metadata)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({
+        "datasources":data, "total":total,
+        "hasMore":offset.saturating_add(data.len()) < total,
+    }))
+}
+
+enum HealthObservation {
+    Status(String),
+    Unsupported,
+    Failed,
+}
+
+async fn health_check(
+    client: &briareus_hand_core::JsonHttp,
+    item: &Value,
+) -> Result<HealthObservation, HandError> {
+    let id = item["uid"].as_str().ok_or(HandError::InvalidResponse)?;
+    uid(id)?;
+    let path = ["api", "datasources", "uid", id, "health"];
+    Ok(match client.json(Method::GET, &path, &[], None).await {
+        Ok(response) => {
+            HealthObservation::Status(response["status"].as_str().unwrap_or("UNKNOWN").to_owned())
+        }
+        Err(HandError::UpstreamStatus(404 | 405 | 501)) => HealthObservation::Unsupported,
+        Err(_) => HealthObservation::Failed,
+    })
+}
+
+#[derive(Default)]
+struct HealthReport {
+    results: Vec<Value>,
+    healthy: usize,
+    unhealthy: usize,
+    unknown: usize,
+}
+
+impl HealthReport {
+    fn record(&mut self, item: &Value, observation: HealthObservation) {
+        let mut result = json!({
+            "uid":item["uid"], "name":item["name"], "type":item["type"],
+        });
+        match observation {
+            HealthObservation::Status(status) => {
+                self.count(&status);
+                result["status"] = json!(status);
+            }
+            HealthObservation::Unsupported => {
+                self.unknown += 1;
+                result["status"] = json!("UNKNOWN");
+            }
+            HealthObservation::Failed => {
+                self.unhealthy += 1;
+                result["error"] = json!("health request failed");
+            }
+        }
+        self.results.push(result);
+    }
+
+    fn count(&mut self, status: &str) {
+        match status {
+            "OK" => self.healthy += 1,
+            "ERROR" => self.unhealthy += 1,
+            _ => self.unknown += 1,
+        }
+    }
+
+    fn summary(&self, total: usize, offset: usize) -> Value {
+        json!({
+            "results":self.results, "total":total, "checked":self.results.len(),
+            "healthy":self.healthy, "unhealthy":self.unhealthy, "unknown":self.unknown,
+            "hasMore":offset.saturating_add(self.results.len()) < total,
+        })
+    }
+}
+
+impl DatasourceGet {
+    fn name(&self) -> Result<&str, HandError> {
+        self.name
+            .as_deref()
+            .filter(|value| !value.is_empty() && value.len() <= 256)
+            .ok_or_else(|| invalid("provide uid or name"))
+    }
+}
+
+fn selected_datasource<'a>(rows: &'a [Value], name: &str) -> Result<&'a Value, HandError> {
+    rows.iter()
+        .find(|row| row["name"].as_str() == Some(name) || row["uid"].as_str() == Some(name))
+        .ok_or_else(|| invalid("datasource not found"))
+}
+
+impl<D: AccountDirectory> GrafanaApi<D> {
+    pub async fn datasources(&self, input: &DatasourceList) -> Result<Value, HandError> {
+        input.validate()?;
+        let response = self.get(&input.account_id, &["api", "datasources"]).await?;
+        let rows = filter(
+            response.as_array().ok_or(HandError::InvalidResponse)?,
+            &input.kind,
+            &input.name,
+        );
+        datasource_listing(rows, input.offset, input.limit)
+    }
+    pub async fn datasource(&self, input: &DatasourceGet) -> Result<Value, HandError> {
+        if let Some(id) = &input.uid {
+            uid(id)?;
+            let route = ["api", "datasources", "uid", id.as_str()];
+            return metadata(&self.get(&input.account_id, &route).await?);
+        }
+        let name = input.name()?;
+        let response = self.get(&input.account_id, &["api", "datasources"]).await?;
+        let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+        metadata(selected_datasource(rows, name)?)
+    }
+    pub async fn datasources_health(&self, input: &DatasourceHealth) -> Result<Value, HandError> {
+        input.validate()?;
+        let client = self.client(&input.account_id).await?;
+        let response = client
             .json(Method::GET, &["api", "datasources"], &[], None)
             .await?;
-        let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-        let list = if p.uids.is_empty() {
-            filter(rows, &p.kind, "")
-        } else {
-            rows.iter()
-                .filter(|v| {
-                    v["uid"]
-                        .as_str()
-                        .is_some_and(|id| p.uids.iter().any(|u| u == id))
-                })
-                .cloned()
-                .collect()
-        };
-        let mut results = Vec::new();
-        let (mut healthy, mut unhealthy, mut unknown) = (0, 0, 0);
-        // Sequential and capped at ten: no unbounded fan-out. A failed
-        // unsupported health endpoint must not be reported as a failed datasource.
-        for item in list.iter().skip(p.offset).take(10) {
-            let id = item["uid"].as_str().ok_or(HandError::InvalidResponse)?;
-            uid(id)?;
-            let mut result = json!({"uid":id,"name":item["name"],"type":item["type"]});
-            match client
-                .json(
-                    Method::GET,
-                    &["api", "datasources", "uid", id, "health"],
-                    &[],
-                    None,
-                )
-                .await
-            {
-                Ok(v) => {
-                    let status = v["status"].as_str().unwrap_or("UNKNOWN");
-                    match status {
-                        "OK" => healthy += 1,
-                        "ERROR" => unhealthy += 1,
-                        _ => unknown += 1,
-                    }
-                    result["status"] = json!(status);
-                    // Do not expose provider diagnostic bodies that may include DS secrets.
-                }
-                Err(HandError::UpstreamStatus(404 | 405 | 501)) => {
-                    unknown += 1;
-                    result["status"] = json!("UNKNOWN");
-                }
-                Err(_) => {
-                    unhealthy += 1;
-                    result["error"] = json!("health request failed");
-                }
-            }
-            results.push(result);
+        let rows = response.as_array().ok_or(HandError::InvalidResponse)?;
+        let candidates = input.select(rows);
+        let mut report = HealthReport::default();
+        // Sequential, capped; no unbounded provider fan-out or diagnostic body exposure.
+        for item in candidates.iter().skip(input.offset).take(MAX_HEALTH_CHECKS) {
+            report.record(item, health_check(&client, item).await?);
         }
-        Ok(
-            json!({"results":results,"total":list.len(),"checked":results.len(),"healthy":healthy,"unhealthy":unhealthy,"unknown":unknown,"hasMore":p.offset.saturating_add(results.len())<list.len()}),
-        )
+        Ok(report.summary(candidates.len(), input.offset))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_health_targets_do_not_fall_back_to_category_filtering() {
+        let input: DatasourceHealth = serde_json::from_value(json!({
+            "account_id":"account", "type":"prometheus", "uids":["tempo-1"],
+        }))
+        .unwrap();
+        let data = vec![json!({"uid":"tempo-1","type":"tempo"})];
+        assert_eq!(input.select(&data), data);
+    }
+
+    #[test]
+    fn unsupported_health_is_unknown_and_transport_failure_is_unhealthy() {
+        let mut report = HealthReport::default();
+        let source = json!({"uid":"a","name":"read-only","type":"prometheus"});
+        report.record(&source, HealthObservation::Unsupported);
+        report.record(&source, HealthObservation::Failed);
+        report.record(&source, HealthObservation::Status("OK".into()));
+        let result = report.summary(3, 0);
+        assert_eq!(result["unknown"], 1);
+        assert_eq!(result["unhealthy"], 1);
+        assert_eq!(result["healthy"], 1);
+        assert_eq!(result["results"][0]["status"], "UNKNOWN");
+        assert_eq!(result["results"][1]["error"], "health request failed");
+    }
+
+    #[test]
+    fn datasource_listing_paginates_without_leaking_sensitive_metadata() {
+        let data = vec![json!({"uid":"a","name":"db-a","type":"prometheus"})];
+        let result = datasource_listing(data, 0, 1).unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["hasMore"], false);
+        assert!(result["datasources"][0].get("secureJsonData").is_none());
     }
 }

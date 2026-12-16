@@ -54,6 +54,18 @@ fn valid_id(id: &Value) -> bool {
         _ => false,
     }
 }
+fn observed_tool_call(value: &Value) -> Option<(Value, String)> {
+    let object = value.as_object()?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || object.get("method").and_then(Value::as_str) != Some("tools/call")
+    {
+        return None;
+    }
+    let id = object.get("id").filter(|id| valid_id(id))?.clone();
+    let name = object.get("params")?.get("name")?.as_str()?.to_owned();
+    valid_name(&name).then_some((id, name))
+}
+
 impl Observer {
     pub(super) fn request_chunk(&mut self, data: &[u8]) {
         if self.request_overflow {
@@ -75,28 +87,11 @@ impl Observer {
         }
         let parsed = serde_json::from_slice::<Value>(&self.request).ok();
         self.request.clear();
-        let Some(value) = parsed else { return };
-        let Some(object) = value.as_object() else {
+        let Some((id, name)) = parsed.and_then(|value| observed_tool_call(&value)) else {
             return;
         };
-        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            || object.get("method").and_then(Value::as_str) != Some("tools/call")
-        {
-            return;
-        }
-        let Some(id) = object.get("id").filter(|id| valid_id(id)) else {
-            return;
-        };
-        let Some(name) = object
-            .get("params")
-            .and_then(|params| params.get("name"))
-            .and_then(Value::as_str)
-            .filter(|s| valid_name(s))
-        else {
-            return;
-        };
-        self.request_id = Some(id.clone());
-        self.tool = Some(name.to_string());
+        self.request_id = Some(id);
+        self.tool = Some(name);
     }
 
     pub(super) fn tool_name(&self) -> Option<String> {
@@ -117,6 +112,19 @@ pub(super) struct AuditTap {
     failed: bool,
     stream: Option<ResultStream>,
     resolved: Option<ResultKind>,
+}
+
+fn response_wire_mode(content_type: Option<&str>) -> Option<WireMode> {
+    let media_type = content_type
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)?;
+    if media_type.eq_ignore_ascii_case("application/json") {
+        return Some(WireMode::Json);
+    }
+    if media_type.eq_ignore_ascii_case("text/event-stream") {
+        return Some(WireMode::Sse);
+    }
+    None
 }
 
 impl AuditTap {
@@ -141,28 +149,28 @@ impl AuditTap {
         self.observer.clone()
     }
 
-    pub(super) fn response(&mut self, status: u16, content_type: Option<&str>, encoded: bool) {
-        self.status = status;
-        let kind = content_type
-            .and_then(|type_| type_.split(';').next())
-            .map(str::trim);
-        let mode = match kind {
-            Some(kind) if kind.eq_ignore_ascii_case("application/json") => Some(WireMode::Json),
-            Some(kind) if kind.eq_ignore_ascii_case("text/event-stream") => Some(WireMode::Sse),
-            _ => None,
-        };
-        if encoded || mode.is_none() {
-            self.failed = true;
-            return;
-        }
+    fn start_response_stream(&mut self, mode: WireMode) {
         let id = self
             .observer
             .lock()
             .ok()
             .and_then(|probe| probe.request_id.clone());
-        if let (Some(mode), Some(id)) = (mode, id) {
+        if let Some(id) = id {
             self.stream = Some(ResultStream::start(mode, id));
         }
+    }
+
+    pub(super) fn response(&mut self, status: u16, content_type: Option<&str>, encoded: bool) {
+        self.status = status;
+        let Some(mode) = response_wire_mode(content_type) else {
+            self.failed = true;
+            return;
+        };
+        if encoded {
+            self.failed = true;
+            return;
+        }
+        self.start_response_stream(mode);
     }
 
     pub(super) async fn observe(&mut self, item: &Result<axum::body::Bytes, reqwest::Error>) {
@@ -233,9 +241,27 @@ mod tests {
         assert!(observer.request.is_empty());
     }
 
-    #[tokio::test]
-    async fn result_contract_has_exact_success_tool_error_and_rpc_error() {
-        for (result, expected) in [
+    async fn assert_result_contract(result: &str, expected: Option<ResultKind>) {
+        let mut probe = Observer::default();
+        request(&mut probe);
+        let stream = ResultStream::start(WireMode::Json, probe.request_id.unwrap());
+        for bytes in result.as_bytes().chunks(7) {
+            stream
+                .chunk(axum::body::Bytes::copy_from_slice(bytes))
+                .await
+                .unwrap();
+        }
+        assert_eq!(stream.finish().await, expected);
+    }
+
+    async fn assert_result_cases(cases: &[(&str, Option<ResultKind>)]) {
+        for (result, expected) in cases {
+            assert_result_contract(result, *expected).await;
+        }
+    }
+
+    fn result_cases() -> [(&'static str, Option<ResultKind>); 4] {
+        [
             (
                 r#"{"jsonrpc":"2.0","id":42,"result":{"content":[]}}"#,
                 Some(ResultKind::Succeeded),
@@ -252,18 +278,12 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":41,"result":{"isError":true}}"#,
                 None,
             ),
-        ] {
-            let mut probe = Observer::default();
-            request(&mut probe);
-            let stream = ResultStream::start(WireMode::Json, probe.request_id.unwrap());
-            for bytes in result.as_bytes().chunks(7) {
-                stream
-                    .chunk(axum::body::Bytes::copy_from_slice(bytes))
-                    .await
-                    .unwrap();
-            }
-            assert_eq!(stream.finish().await, expected);
-        }
+        ]
+    }
+
+    #[tokio::test]
+    async fn result_contract_has_exact_success_tool_error_and_rpc_error() {
+        assert_result_cases(&result_cases()).await;
     }
 
     #[test]

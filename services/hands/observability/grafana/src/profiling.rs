@@ -54,110 +54,157 @@ fn matcher(s: Option<&str>) -> Result<String, HandError> {
         format!("{{{s}}}")
     })
 }
+fn pyroscope_discovery_body(
+    input: &PyroDiscovery,
+    operation: &str,
+    time: (i64, i64),
+) -> Result<Value, HandError> {
+    let mut body = json!({"start":time.0.to_string(),"end":time.1.to_string()});
+    match operation {
+        "LabelNames" | "LabelValues" => {
+            body["matchers"] = json!([matcher(input.matchers.as_deref())?]);
+            if operation == "LabelValues" {
+                let name = input
+                    .name
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty() && value.len() <= 256)
+                    .ok_or_else(|| invalid("label name required"))?;
+                body["name"] = json!(name);
+            }
+        }
+        "ProfileTypes" => {}
+        _ => return Err(HandError::Configuration),
+    }
+    Ok(body)
+}
+
+fn profile_type_names(response: &Value) -> Vec<String> {
+    response["profileTypes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            [
+                "name",
+                "sampleType",
+                "sampleUnit",
+                "periodType",
+                "periodUnit",
+            ]
+            .iter()
+            .map(|key| row[*key].as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(":")
+        })
+        .collect()
+}
+
+fn pyroscope_discovery_result(response: Value, operation: &str) -> Result<Value, HandError> {
+    if operation == "ProfileTypes" {
+        return Ok(json!(profile_type_names(&response)));
+    }
+    if response["names"].is_null() {
+        return Ok(json!([]));
+    }
+    if !response["names"].is_array() {
+        return Err(HandError::InvalidResponse);
+    }
+    Ok(response["names"].clone())
+}
+
+fn validate_pyroscope_profile(input: &PyroQuery) -> Result<(), HandError> {
+    if !matches!(input.query_type.as_str(), "profile" | "metrics" | "both")
+        || input.format != "table"
+        || input.profile_type.split(':').count() != 5
+        || input.profile_type.len() > 512
+        || input.group_by.len() > 20
+        || input.group_by.iter().any(|value| value.len() > 256)
+        || input.max_node_depth.is_some()
+    {
+        return Err(invalid(
+            "supported profile format is native frames; DOT and table node limits are not yet supported",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_pyroscope_step(step: f64, time: (i64, i64)) -> Result<(), HandError> {
+    if !step.is_finite()
+        || step <= 0.0
+        || step > 86400.0
+        || ((time.1 - time.0) as f64 / 1000.0 / step).ceil() > 1000.0
+    {
+        return Err(invalid("invalid profiling step or point limit"));
+    }
+    Ok(())
+}
+
+fn pyroscope_query_window(input: &PyroQuery) -> Result<((i64, i64), f64), HandError> {
+    validate_pyroscope_profile(input)?;
+    let time = range(
+        input.start_rfc_3339.as_deref(),
+        input.end_rfc_3339.as_deref(),
+    )?;
+    let step = input
+        .step
+        .unwrap_or(((time.1 - time.0) as f64 / 50_000.0).max(15.0));
+    validate_pyroscope_step(step, time)?;
+    Ok((time, step))
+}
+
+fn pyroscope_query_model(
+    input: &PyroQuery,
+    kind: &str,
+    step: f64,
+    time: (i64, i64),
+) -> Result<Value, HandError> {
+    let mut model = json!({
+        "queryType":kind, "profileTypeId":input.profile_type,
+        "labelSelector":matcher(input.matchers.as_deref())?,
+        "groupBy":input.group_by,
+    });
+    if kind == "metrics" {
+        model["intervalMs"] = json!((step * 1000.0).round() as i64);
+        model["maxDataPoints"] =
+            json!(((time.1 - time.0) as f64 / 1000.0 / step).ceil() as u64 + 1);
+    }
+    Ok(model)
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn pyroscope_discovery(
         &self,
-        p: &PyroDiscovery,
+        input: &PyroDiscovery,
         operation: &str,
     ) -> Result<Value, HandError> {
-        let (a, b) = range(p.start_rfc_3339.as_deref(), p.end_rfc_3339.as_deref())?;
-        // Protobuf JSON represents int64 as decimal strings.
-        let mut body = json!({"start":a.to_string(),"end":b.to_string()});
-        match operation {
-            "LabelNames" | "LabelValues" => {
-                body["matchers"] = json!([matcher(p.matchers.as_deref())?]);
-                if operation == "LabelValues" {
-                    let n = p
-                        .name
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty() && s.len() <= 256)
-                        .ok_or_else(|| invalid("label name required"))?;
-                    body["name"] = json!(n);
-                }
-            }
-            "ProfileTypes" => {}
-            _ => return Err(HandError::Configuration),
-        }
-        let c = typed_client(self, &p.account_id, &p.data_source_uid, KIND).await?;
-        let v = c
-            .json(
-                Method::POST,
-                &[
-                    "api",
-                    "datasources",
-                    "proxy",
-                    "uid",
-                    &p.data_source_uid,
-                    "querier.v1.QuerierService",
-                    operation,
-                ],
-                &[],
-                Some(&body),
-            )
-            .await?;
-        if operation == "ProfileTypes" {
-            let rows = v["profileTypes"].as_array().cloned().unwrap_or_default();
-            let types = rows
-                .iter()
-                .map(|r| {
-                    [
-                        "name",
-                        "sampleType",
-                        "sampleUnit",
-                        "periodType",
-                        "periodUnit",
-                    ]
-                    .iter()
-                    .map(|k| r[*k].as_str().unwrap_or(""))
-                    .collect::<Vec<_>>()
-                    .join(":")
-                })
-                .collect::<Vec<_>>();
-            return Ok(json!(types));
-        }
-        if v["names"].is_null() {
-            return Ok(json!([]));
-        }
-        if !v["names"].is_array() {
-            return Err(HandError::InvalidResponse);
-        }
-        Ok(v["names"].clone())
+        let time = range(
+            input.start_rfc_3339.as_deref(),
+            input.end_rfc_3339.as_deref(),
+        )?;
+        let body = pyroscope_discovery_body(input, operation, time)?;
+        let client = typed_client(self, &input.account_id, &input.data_source_uid, KIND).await?;
+        let path = [
+            "api",
+            "datasources",
+            "proxy",
+            "uid",
+            &input.data_source_uid,
+            "querier.v1.QuerierService",
+            operation,
+        ];
+        let response = client.json(Method::POST, &path, &[], Some(&body)).await?;
+        pyroscope_discovery_result(response, operation)
     }
-    pub async fn pyroscope_query(&self, p: &PyroQuery) -> Result<Value, HandError> {
-        if !matches!(p.query_type.as_str(), "profile" | "metrics" | "both")
-            || p.format != "table"
-            || p.profile_type.split(':').count() != 5
-            || p.profile_type.len() > 512
-            || p.group_by.len() > 20
-            || p.group_by.iter().any(|v| v.len() > 256)
-            || p.max_node_depth.is_some()
-        {
-            return Err(invalid(
-                "supported profile format is native frames; DOT and table node limits are not yet supported",
-            ));
-        }
-        let t = range(p.start_rfc_3339.as_deref(), p.end_rfc_3339.as_deref())?;
-        let step = p.step.unwrap_or(((t.1 - t.0) as f64 / 50_000.0).max(15.0));
-        if !step.is_finite()
-            || step <= 0.0
-            || step > 86400.0
-            || ((t.1 - t.0) as f64 / 1000.0 / step).ceil() > 1000.0
-        {
-            return Err(invalid("invalid profiling step or point limit"));
-        }
-        let c = typed_client(self, &p.account_id, &p.data_source_uid, KIND).await?;
-        let mut result = json!({"query_type":p.query_type,"format":"grafana_frames"});
+    pub async fn pyroscope_query(&self, input: &PyroQuery) -> Result<Value, HandError> {
+        let (time, step) = pyroscope_query_window(input)?;
+        let client = typed_client(self, &input.account_id, &input.data_source_uid, KIND).await?;
+        let mut result = json!({"query_type":input.query_type,"format":"grafana_frames"});
         for kind in ["profile", "metrics"] {
-            if p.query_type != "both" && p.query_type != kind {
+            if input.query_type != "both" && input.query_type != kind {
                 continue;
             }
-            let mut model = json!({"queryType":kind,"profileTypeId":p.profile_type,"labelSelector":matcher(p.matchers.as_deref())?,"groupBy":p.group_by});
-            if kind == "metrics" {
-                model["intervalMs"] = json!((step * 1000.0).round() as i64);
-                model["maxDataPoints"] =
-                    json!(((t.1 - t.0) as f64 / 1000.0 / step).ceil() as u64 + 1);
-            }
-            result[kind] = query(&c, &p.data_source_uid, KIND, t, model).await?;
+            let model = pyroscope_query_model(input, kind, step, time)?;
+            result[kind] = query(&client, &input.data_source_uid, KIND, time, model).await?;
         }
         Ok(result)
     }

@@ -170,6 +170,143 @@ struct Account {
     updated_at: NaiveDateTime,
     commit_identity: Option<CommitIdentity>,
 }
+struct NormalizedProviderFields {
+    base_url: String,
+    external_id: String,
+    verify_tls: bool,
+    ca_cert_pem: String,
+}
+
+fn normalize_alias(value: &str) -> Result<String, AccountError> {
+    let alias = value.trim().to_ascii_lowercase();
+    let valid = alias.len() <= 128
+        && alias
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && alias
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    if !valid {
+        return Err(AccountError::Invalid("invalid account alias"));
+    }
+    Ok(alias)
+}
+
+fn auth_type_matches_provider(provider: Provider, auth_type: AuthType) -> bool {
+    match provider {
+        Provider::Github => matches!(auth_type, AuthType::GithubApp | AuthType::GithubToken),
+        Provider::Gitlab => matches!(
+            auth_type,
+            AuthType::PrivateToken | AuthType::Bearer | AuthType::JobToken
+        ),
+        Provider::Signoz => auth_type == AuthType::SignozApiKey,
+        Provider::Coolify => auth_type == AuthType::CoolifyApiToken,
+        Provider::Grafana => auth_type == AuthType::GrafanaServiceToken,
+    }
+}
+
+fn validate_provider_field_lengths(
+    base_url: &str,
+    external_id: &str,
+    ca_cert_pem: &str,
+) -> Result<(), AccountError> {
+    if base_url.len() > 2048 || external_id.len() > 512 || ca_cert_pem.len() > 65536 {
+        return Err(AccountError::Invalid(
+            "account field exceeds maximum length",
+        ));
+    }
+    Ok(())
+}
+
+fn github_provider_fields(
+    auth_type: AuthType,
+    mut external_id: String,
+) -> Result<NormalizedProviderFields, AccountError> {
+    if auth_type == AuthType::GithubApp && external_id.is_empty() {
+        return Err(AccountError::Invalid(
+            "GitHub App accounts require external_id=APP_ID",
+        ));
+    }
+    if auth_type == AuthType::GithubToken {
+        external_id.clear();
+    }
+    Ok(NormalizedProviderFields {
+        base_url: "https://api.github.com".into(),
+        external_id,
+        verify_tls: true,
+        ca_cert_pem: String::new(),
+    })
+}
+
+fn external_provider_fields(
+    provider: Provider,
+    mut base_url: String,
+    verify_tls: bool,
+    ca_cert_pem: String,
+) -> Result<NormalizedProviderFields, AccountError> {
+    if base_url.is_empty() && provider == Provider::Gitlab {
+        base_url = "https://gitlab.com".into();
+    }
+    let parsed = url::Url::parse(&base_url)
+        .map_err(|_| AccountError::Invalid("invalid provider base_url"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || base_url.contains('@') && parsed.authority().contains('@')
+    {
+        return Err(AccountError::Invalid(
+            "provider base_url must be an http(s) URL without credentials/query",
+        ));
+    }
+    Ok(NormalizedProviderFields {
+        base_url,
+        external_id: String::new(),
+        verify_tls,
+        ca_cert_pem,
+    })
+}
+
+fn normalize_provider_fields(
+    payload: &AccountPayload,
+) -> Result<NormalizedProviderFields, AccountError> {
+    let base_url = payload.base_url.trim().trim_end_matches('/').to_owned();
+    let external_id = payload.external_id.trim().to_owned();
+    let ca_cert_pem = payload.ca_cert_pem.trim().to_owned();
+    validate_provider_field_lengths(&base_url, &external_id, &ca_cert_pem)?;
+    if !auth_type_matches_provider(payload.provider, payload.auth_type) {
+        return Err(AccountError::Invalid("invalid auth_type for provider"));
+    }
+    if payload.provider == Provider::Github {
+        github_provider_fields(payload.auth_type, external_id)
+    } else {
+        external_provider_fields(payload.provider, base_url, payload.verify_tls, ca_cert_pem)
+    }
+}
+
+fn normalize_commit_identity(
+    provider: Provider,
+    identity: Option<CommitIdentity>,
+) -> Result<Option<CommitIdentity>, AccountError> {
+    if provider.supports_commit_identity() {
+        let identity = identity.unwrap_or_default().normalized().map_err(|_| {
+            AccountError::Invalid(
+                "commit identity requires both a valid name and email, or two empty fields",
+            )
+        })?;
+        return Ok(Some(identity));
+    }
+    if identity.is_some() {
+        return Err(AccountError::Invalid(
+            "commit identity is only supported for GitHub and GitLab",
+        ));
+    }
+    Ok(None)
+}
+
 impl Account {
     fn normalize(
         payload: AccountPayload,
@@ -177,97 +314,19 @@ impl Account {
         created_at: NaiveDateTime,
         updated_at: NaiveDateTime,
     ) -> Result<(Self, Zeroizing<String>), AccountError> {
-        let alias = payload.alias.trim().to_ascii_lowercase();
-        let valid_alias = alias.len() <= 128
-            && alias
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && alias
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
-        if !valid_alias {
-            return Err(AccountError::Invalid("invalid account alias"));
-        }
-        let (mut base_url, mut external_id, mut verify_tls, mut ca_cert_pem) = (
-            payload.base_url.trim().trim_end_matches('/').to_owned(),
-            payload.external_id.trim().to_owned(),
-            payload.verify_tls,
-            payload.ca_cert_pem.trim().to_owned(),
-        );
-        if base_url.len() > 2048 || external_id.len() > 512 || ca_cert_pem.len() > 65536 {
-            return Err(AccountError::Invalid(
-                "account field exceeds maximum length",
-            ));
-        }
-        let auth_ok = match payload.provider {
-            Provider::Github => matches!(
-                payload.auth_type,
-                AuthType::GithubApp | AuthType::GithubToken
-            ),
-            Provider::Gitlab => matches!(
-                payload.auth_type,
-                AuthType::PrivateToken | AuthType::Bearer | AuthType::JobToken
-            ),
-            Provider::Signoz => payload.auth_type == AuthType::SignozApiKey,
-            Provider::Coolify => payload.auth_type == AuthType::CoolifyApiToken,
-            Provider::Grafana => payload.auth_type == AuthType::GrafanaServiceToken,
-        };
-        if !auth_ok {
-            return Err(AccountError::Invalid("invalid auth_type for provider"));
-        }
-        if payload.provider == Provider::Github {
-            if payload.auth_type == AuthType::GithubApp && external_id.is_empty() {
-                return Err(AccountError::Invalid(
-                    "GitHub App accounts require external_id=APP_ID",
-                ));
-            }
-            if payload.auth_type == AuthType::GithubToken {
-                external_id.clear();
-            }
-            base_url = "https://api.github.com".into();
-            verify_tls = true;
-            ca_cert_pem.clear();
-        } else {
-            if base_url.is_empty() && payload.provider == Provider::Gitlab {
-                base_url = "https://gitlab.com".into();
-            }
-            let parsed = url::Url::parse(&base_url)
-                .map_err(|_| AccountError::Invalid("invalid provider base_url"))?;
-            if !matches!(parsed.scheme(), "http" | "https")
-                || parsed.host_str().is_none()
-                || !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.query().is_some()
-                || parsed.fragment().is_some()
-                || base_url.contains('@') && parsed.authority().contains('@')
-            {
-                return Err(AccountError::Invalid(
-                    "provider base_url must be an http(s) URL without credentials/query",
-                ));
-            }
-            external_id.clear();
-        }
-        let commit_identity = if payload.provider.supports_commit_identity() {
-            Some(payload.commit_identity.unwrap_or_default().normalized().map_err(|_| AccountError::Invalid("commit identity requires both a valid name and email, or two empty fields"))?)
-        } else {
-            if payload.commit_identity.is_some() {
-                return Err(AccountError::Invalid(
-                    "commit identity is only supported for GitHub and GitLab",
-                ));
-            }
-            None
-        };
+        let alias = normalize_alias(&payload.alias)?;
+        let fields = normalize_provider_fields(&payload)?;
+        let commit_identity = normalize_commit_identity(payload.provider, payload.commit_identity)?;
         Ok((
             Self {
                 id,
                 alias,
                 provider: payload.provider,
                 auth_type: payload.auth_type,
-                base_url,
-                external_id,
-                verify_tls,
-                ca_cert_pem,
+                base_url: fields.base_url,
+                external_id: fields.external_id,
+                verify_tls: fields.verify_tls,
+                ca_cert_pem: fields.ca_cert_pem,
                 enabled: payload.enabled,
                 created_at,
                 updated_at,
@@ -555,6 +614,53 @@ fn now() -> NaiveDateTime {
         .expect("valid current time")
         .naive_utc()
 }
+fn normalize_account_update(
+    mut payload: AccountPayload,
+    prior: &Stored,
+) -> Result<(Account, Zeroizing<String>), AccountError> {
+    if payload.commit_identity.is_none() {
+        payload.commit_identity = prior.account.commit_identity.clone();
+    }
+    let updated = now().max(prior.account.updated_at + chrono::Duration::microseconds(1));
+    let (account, secret) = Account::normalize(
+        payload,
+        prior.account.id.clone(),
+        prior.account.created_at,
+        updated,
+    )?;
+    if secret.trim().is_empty() && account.requires_replacement_credential(&prior.account) {
+        return Err(AccountError::Invalid(
+            "new credential required when authentication changes",
+        ));
+    }
+    Ok((account, secret))
+}
+
+struct AccountUpdateWrite<'a> {
+    account: &'a Account,
+    prior_text: &'a str,
+    encrypted: Option<&'a str>,
+    commit_name: Option<&'a str>,
+    commit_email: Option<&'a str>,
+}
+
+impl<'a> AccountUpdateWrite<'a> {
+    fn new(account: &'a Account, prior_text: &'a str, encrypted: Option<&'a str>) -> Self {
+        let identity = account.commit_identity.as_ref();
+        Self {
+            account,
+            prior_text,
+            encrypted,
+            commit_name: identity
+                .filter(|value| !value.name.is_empty())
+                .map(|value| value.name.as_str()),
+            commit_email: identity
+                .filter(|value| !value.email.is_empty())
+                .map(|value| value.email.as_str()),
+        }
+    }
+}
+
 impl Accounts {
     pub fn new(db: Database, cipher: CredentialCipher) -> Self {
         Self { db, cipher }
@@ -784,102 +890,108 @@ impl Accounts {
         }
         Ok(a.public())
     }
+    async fn update_github_row(&self, write: &AccountUpdateWrite<'_>) -> Result<u64, AccountError> {
+        let account = write.account;
+        execute!(
+            &self.db,
+            "UPDATE github_accounts SET alias=$1,auth_type=$2,app_id=$3,enabled=$4,encrypted_credential=COALESCE($5,encrypted_credential),updated_at=$6,commit_name=$9,commit_email=$10 WHERE id=$7 AND CAST(updated_at AS TEXT)=$8",
+            &account.alias,
+            account.auth_type.as_str(),
+            &account.external_id,
+            account.enabled,
+            write.encrypted,
+            account.updated_at,
+            &account.id,
+            write.prior_text,
+            write.commit_name,
+            write.commit_email
+        )
+    }
+
+    async fn update_gitlab_row(&self, write: &AccountUpdateWrite<'_>) -> Result<u64, AccountError> {
+        let account = write.account;
+        execute!(
+            &self.db,
+            "UPDATE gitlab_accounts SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8,commit_name=$11,commit_email=$12 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10",
+            &account.alias,
+            account.auth_type.as_str(),
+            &account.base_url,
+            account.verify_tls,
+            &account.ca_cert_pem,
+            account.enabled,
+            write.encrypted,
+            account.updated_at,
+            &account.id,
+            write.prior_text,
+            write.commit_name,
+            write.commit_email
+        )
+    }
+
+    async fn update_external_row(
+        &self,
+        provider: Provider,
+        write: &AccountUpdateWrite<'_>,
+    ) -> Result<u64, AccountError> {
+        let account = write.account;
+        let sql = external_sql!(
+            provider,
+            "UPDATE ",
+            " SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10"
+        );
+        execute!(
+            &self.db,
+            sql,
+            &account.alias,
+            account.auth_type.as_str(),
+            &account.base_url,
+            account.verify_tls,
+            &account.ca_cert_pem,
+            account.enabled,
+            write.encrypted,
+            account.updated_at,
+            &account.id,
+            write.prior_text
+        )
+    }
+
+    async fn persist_update(
+        &self,
+        provider: Provider,
+        write: &AccountUpdateWrite<'_>,
+    ) -> Result<(), AccountError> {
+        let changed = match provider {
+            Provider::Github => self.update_github_row(write).await?,
+            Provider::Gitlab => self.update_gitlab_row(write).await?,
+            Provider::Signoz | Provider::Coolify | Provider::Grafana => {
+                self.update_external_row(provider, write).await?
+            }
+        };
+        if changed != 1 {
+            return Err(AccountError::Conflict);
+        }
+        Ok(())
+    }
+
     pub async fn update(
         &self,
         provider: Provider,
         selector: &str,
-        mut payload: AccountPayload,
+        payload: AccountPayload,
         expected: Option<NaiveDateTime>,
     ) -> Result<AccountPublic, AccountError> {
         if payload.provider != provider {
             return Err(AccountError::Invalid("provider cannot be changed"));
         }
         let prior = self.get(provider, selector, false).await?;
-        if expected.is_some_and(|e| e != prior.account.updated_at) {
+        if expected.is_some_and(|value| value != prior.account.updated_at) {
             return Err(AccountError::Conflict);
         }
-        let updated = now().max(prior.account.updated_at + chrono::Duration::microseconds(1));
-        if payload.commit_identity.is_none() {
-            payload.commit_identity = prior.account.commit_identity.clone();
-        }
-        let (a, secret) = Account::normalize(
-            payload,
-            prior.account.id.clone(),
-            prior.account.created_at,
-            updated,
-        )?;
-        if secret.trim().is_empty() && a.requires_replacement_credential(&prior.account) {
-            return Err(AccountError::Invalid(
-                "new credential required when authentication changes",
-            ));
-        }
+        let (account, secret) = normalize_account_update(payload, &prior)?;
         let encrypted = (!secret.trim().is_empty()).then(|| self.cipher.encrypt(secret.trim()));
-        // Use the exact database text representation as the compare-and-swap
-        // token. This preserves legacy SQLite timestamps with trailing zeros.
-        let identity = a.commit_identity.as_ref();
-        let name = identity
-            .filter(|i| !i.name.is_empty())
-            .map(|i| i.name.as_str());
-        let email = identity
-            .filter(|i| !i.email.is_empty())
-            .map(|i| i.email.as_str());
-        let changed = if provider == Provider::Github {
-            execute!(
-                &self.db,
-                "UPDATE github_accounts SET alias=$1,auth_type=$2,app_id=$3,enabled=$4,encrypted_credential=COALESCE($5,encrypted_credential),updated_at=$6,commit_name=$9,commit_email=$10 WHERE id=$7 AND CAST(updated_at AS TEXT)=$8",
-                &a.alias,
-                a.auth_type.as_str(),
-                &a.external_id,
-                a.enabled,
-                encrypted.as_deref(),
-                a.updated_at,
-                &a.id,
-                &prior.updated_text,
-                name,
-                email
-            )?
-        } else if provider == Provider::Gitlab {
-            execute!(
-                &self.db,
-                "UPDATE gitlab_accounts SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8,commit_name=$11,commit_email=$12 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10",
-                &a.alias,
-                a.auth_type.as_str(),
-                &a.base_url,
-                a.verify_tls,
-                &a.ca_cert_pem,
-                a.enabled,
-                encrypted.as_deref(),
-                a.updated_at,
-                &a.id,
-                &prior.updated_text,
-                name,
-                email
-            )?
-        } else {
-            let sql = external_sql!(
-                provider,
-                "UPDATE ",
-                " SET alias=$1,auth_type=$2,base_url=$3,verify_tls=$4,ca_cert_pem=$5,enabled=$6,encrypted_credential=COALESCE($7,encrypted_credential),updated_at=$8 WHERE id=$9 AND CAST(updated_at AS TEXT)=$10"
-            );
-            execute!(
-                &self.db,
-                sql,
-                &a.alias,
-                a.auth_type.as_str(),
-                &a.base_url,
-                a.verify_tls,
-                &a.ca_cert_pem,
-                a.enabled,
-                encrypted.as_deref(),
-                a.updated_at,
-                &a.id,
-                &prior.updated_text
-            )?
-        };
-        if changed != 1 {
-            return Err(AccountError::Conflict);
-        }
-        Ok(a.public())
+        let write = AccountUpdateWrite::new(&account, &prior.updated_text, encrypted.as_deref());
+        self.persist_update(provider, &write).await?;
+        Ok(account.public())
     }
     pub async fn sync_authenticated_github(
         &self,

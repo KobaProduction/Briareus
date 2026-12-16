@@ -8,38 +8,68 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(crate) fn same_origin_endpoint(grafana: &str, oncall: &str) -> Result<Url, HandError> {
-    let base = Url::parse(grafana).map_err(|_| HandError::Configuration)?;
-    let mut u = Url::parse(oncall).map_err(|_| HandError::InvalidResponse)?;
-    if u.origin() != base.origin()
-        || !matches!(u.scheme(), "http" | "https")
-        || !u.username().is_empty()
-        || u.password().is_some()
-        || u.query().is_some()
-        || u.fragment().is_some()
+fn parsed_http_origin(raw: &str, parse_error: HandError) -> Result<Url, HandError> {
+    Url::parse(raw).map_err(|_| parse_error)
+}
+
+fn validate_oncall_origin(url: &Url) -> Result<(), HandError> {
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
     {
         return Err(invalid(
             "OnCall endpoint must share Grafana scheme, host and port; cross-origin credentials require explicit account configuration",
         ));
     }
-    let path = u.path().trim_end_matches('/');
+    Ok(())
+}
+
+fn validate_oncall_path(url: &Url) -> Result<(), HandError> {
+    let path = url.path().trim_end_matches('/');
     if path.len() > 1024
-        || path.split('/').skip(1).any(|s| {
-            s.is_empty()
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        })
+        || path
+            .split('/')
+            .skip(1)
+            .any(|segment| !valid_oncall_path_segment(segment))
     {
         return Err(invalid("invalid OnCall endpoint path"));
     }
-    let path = if path.ends_with("/api/v1") {
+    Ok(())
+}
+
+fn valid_oncall_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !matches!(segment, "." | "..")
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn oncall_api_path(path: &str) -> String {
+    let path = path.trim_end_matches('/');
+    if path.ends_with("/api/v1") {
         path.to_owned()
     } else {
         format!("{path}/api/v1")
-    };
-    u.set_path(&path);
-    Ok(u)
+    }
+}
+
+pub(crate) fn same_origin_endpoint(grafana: &str, oncall: &str) -> Result<Url, HandError> {
+    let base = parsed_http_origin(grafana, HandError::Configuration)?;
+    let mut target = parsed_http_origin(oncall, HandError::InvalidResponse)?;
+    validate_oncall_origin(&target)?;
+    if base.origin() != target.origin() {
+        return Err(invalid(
+            "OnCall endpoint must share Grafana scheme, host and port; cross-origin credentials require explicit account configuration",
+        ));
+    }
+    validate_oncall_path(&target)?;
+    let path = oncall_api_path(target.path());
+    target.set_path(&path);
+    Ok(target)
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -159,21 +189,35 @@ fn page(n: Option<u32>) -> Result<BTreeMap<&'static str, String>, HandError> {
     }
     Ok(BTreeMap::from([("page", n.to_string())]))
 }
+
+#[derive(Clone, Copy)]
+enum OnCallFilterKind {
+    Identifier,
+    Text,
+}
 fn filter(
-    q: &mut BTreeMap<&'static str, String>,
+    query: &mut BTreeMap<&'static str, String>,
     name: &'static str,
-    v: Option<&str>,
-    identifier: bool,
+    value: Option<&str>,
+    kind: OnCallFilterKind,
 ) -> Result<(), HandError> {
-    if let Some(v) = v {
-        if identifier {
-            uid(v)?;
-        } else if v.is_empty() || v.len() > 512 || v.chars().any(char::is_control) {
-            return Err(invalid("invalid OnCall filter"));
-        }
-        q.insert(name, v.into());
+    if let Some(value) = value {
+        validate_filter_value(value, kind)?;
+        query.insert(name, value.to_owned());
     }
     Ok(())
+}
+
+fn validate_filter_value(value: &str, kind: OnCallFilterKind) -> Result<(), HandError> {
+    match kind {
+        OnCallFilterKind::Identifier => uid(value),
+        OnCallFilterKind::Text
+            if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) =>
+        {
+            Err(invalid("invalid OnCall filter"))
+        }
+        OnCallFilterKind::Text => Ok(()),
+    }
 }
 async fn one(c: &JsonHttp, resource: &str, id: &str) -> Result<Value, HandError> {
     uid(id)?;
@@ -186,26 +230,49 @@ async fn one(c: &JsonHttp, resource: &str, id: &str) -> Result<Value, HandError>
     Ok(v)
 }
 async fn list(
-    c: &JsonHttp,
+    client: &JsonHttp,
     resource: &str,
-    q: BTreeMap<&str, String>,
+    query: BTreeMap<&'static str, String>,
     labels: &[String],
     project: fn(&Value) -> Result<Value, HandError>,
 ) -> Result<Value, HandError> {
-    let mut pairs = q.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>();
-    pairs.extend(labels.iter().map(|v| ("label", v.as_str())));
-    let v = c
+    let pairs = list_query_pairs(&query, labels);
+    let response = client
         .json_trailing(Method::GET, &[resource], &pairs, None)
         .await?;
-    let rows = v["results"].as_array().ok_or(HandError::InvalidResponse)?;
+    project_list_response(&response, project)
+}
+
+fn list_query_pairs<'a>(
+    query: &'a BTreeMap<&'static str, String>,
+    labels: &'a [String],
+) -> Vec<(&'static str, &'a str)> {
+    let mut pairs = query
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect::<Vec<_>>();
+    pairs.extend(labels.iter().map(|label| ("label", label.as_str())));
+    pairs
+}
+
+fn project_list_response(
+    response: &Value,
+    project: fn(&Value) -> Result<Value, HandError>,
+) -> Result<Value, HandError> {
+    let rows = response["results"]
+        .as_array()
+        .ok_or(HandError::InvalidResponse)?;
     let items = rows
         .iter()
         .take(500)
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(
-        json!({"items":items,"hasMore":v["next"].as_str().is_some_and(|s|!s.is_empty())||rows.len()>500,"truncated":rows.len()>500}),
-    )
+    let truncated = rows.len() > 500;
+    let has_more = truncated
+        || response["next"]
+            .as_str()
+            .is_some_and(|cursor| !cursor.is_empty());
+    Ok(json!({"items":items,"hasMore":has_more,"truncated":truncated}))
 }
 fn validate_time(s: &str) -> Result<(), HandError> {
     let (a, b) = s
@@ -221,10 +288,118 @@ fn validate_time(s: &str) -> Result<(), HandError> {
     }
     Ok(())
 }
+const ONCALL_SHIFT_FIELDS: &[&str] = &[
+    "id",
+    "team_id",
+    "type",
+    "name",
+    "level",
+    "start",
+    "duration",
+    "until",
+    "frequency",
+    "users",
+    "interval",
+    "week_start",
+    "by_day",
+    "rolling_users",
+    "time_zone",
+];
+
+fn validate_alert_group_state_and_time(input: &AlertGroups) -> Result<(), HandError> {
+    if input
+        .state
+        .as_deref()
+        .is_some_and(|state| !matches!(state, "new" | "acknowledged" | "resolved" | "silenced"))
+    {
+        return Err(invalid("invalid alert group state"));
+    }
+    if let Some(started_at) = &input.started_at {
+        validate_time(started_at)?;
+    }
+    Ok(())
+}
+
+fn validate_alert_group_labels(input: &AlertGroups) -> Result<(), HandError> {
+    if input.labels.len() > 50
+        || input.labels.iter().any(|label| {
+            label.len() > 512 || !label.contains(':') || label.chars().any(char::is_control)
+        })
+    {
+        return Err(invalid("invalid alert labels"));
+    }
+    Ok(())
+}
+
+fn alert_group_query(input: &AlertGroups) -> Result<BTreeMap<&'static str, String>, HandError> {
+    let mut query = page(input.page)?;
+    append_identifier_filters(&mut query, input)?;
+    validate_alert_group_state_and_time(input)?;
+    append_text_filters(&mut query, input)?;
+    validate_alert_group_labels(input)?;
+    Ok(query)
+}
+
+fn append_identifier_filters(
+    query: &mut BTreeMap<&'static str, String>,
+    input: &AlertGroups,
+) -> Result<(), HandError> {
+    for (name, value) in [
+        ("id", &input.id),
+        ("route_id", &input.route_id),
+        ("integration_id", &input.integration_id),
+        ("team_id", &input.team_id),
+    ] {
+        filter(query, name, value.as_deref(), OnCallFilterKind::Identifier)?;
+    }
+    Ok(())
+}
+
+fn append_text_filters(
+    query: &mut BTreeMap<&'static str, String>,
+    input: &AlertGroups,
+) -> Result<(), HandError> {
+    for (name, value) in [
+        ("state", &input.state),
+        ("started_at", &input.started_at),
+        ("name", &input.name),
+    ] {
+        filter(query, name, value.as_deref(), OnCallFilterKind::Text)?;
+    }
+    Ok(())
+}
+
+fn alert_group_action(state: &str) -> Result<&'static str, HandError> {
+    match state {
+        "acknowledged" => Ok("acknowledge"),
+        "unacknowledged" => Ok("unacknowledge"),
+        "resolved" => Ok("resolve"),
+        "unresolved" => Ok("unresolve"),
+        _ => Err(invalid("invalid transition")),
+    }
+}
+
+fn alert_group_update_result(id: &str, action: &str, readback: Result<Value, HandError>) -> Value {
+    match readback {
+        Ok(value) => json!({
+            "alertGroupId":id, "action":action, "updated":true, "state":value["state"],
+        }),
+        Err(_) => json!({
+            "alertGroupId":id, "action":action, "updated":true,
+            "stateWarning":"action accepted; readback failed; do not retry automatically",
+        }),
+    }
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn oncall_schedules(&self, p: &OnCallSchedules) -> Result<Value, HandError> {
         let mut q = page(p.page)?;
-        filter(&mut q, "team_id", p.team_id.as_deref(), true)?;
+        filter(
+            &mut q,
+            "team_id",
+            p.team_id.as_deref(),
+            OnCallFilterKind::Identifier,
+        )?;
         if let Some(id) = &p.schedule_id {
             uid(id)?;
         }
@@ -236,28 +411,12 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         }
         list(&c, "schedules", q, &[], schedule).await
     }
-    pub async fn oncall_shift(&self, p: &OnCallShift) -> Result<Value, HandError> {
-        uid(&p.shift_id)?;
-        let c = self.oncall_client(&p.account_id).await?;
+    pub async fn oncall_shift(&self, input: &OnCallShift) -> Result<Value, HandError> {
+        uid(&input.shift_id)?;
+        let client = self.oncall_client(&input.account_id).await?;
         projection(
-            &one(&c, "on_call_shifts", &p.shift_id).await?,
-            &[
-                "id",
-                "team_id",
-                "type",
-                "name",
-                "level",
-                "start",
-                "duration",
-                "until",
-                "frequency",
-                "users",
-                "interval",
-                "week_start",
-                "by_day",
-                "rolling_users",
-                "time_zone",
-            ],
+            &one(&client, "on_call_shifts", &input.shift_id).await?,
+            ONCALL_SHIFT_FIELDS,
         )
     }
     pub async fn current_oncall_users(&self, p: &CurrentUsers) -> Result<Value, HandError> {
@@ -290,7 +449,12 @@ impl<D: AccountDirectory> GrafanaApi<D> {
     }
     pub async fn oncall_users(&self, p: &OnCallUsers) -> Result<Value, HandError> {
         let mut q = page(p.page)?;
-        filter(&mut q, "username", p.username.as_deref(), false)?;
+        filter(
+            &mut q,
+            "username",
+            p.username.as_deref(),
+            OnCallFilterKind::Text,
+        )?;
         if let Some(id) = &p.user_id {
             uid(id)?;
         }
@@ -300,47 +464,10 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         }
         list(&c, "users", q, &[], user).await
     }
-    pub async fn alert_groups(&self, p: &AlertGroups) -> Result<Value, HandError> {
-        let mut q = page(p.page)?;
-        for (k, v) in [
-            ("id", &p.id),
-            ("route_id", &p.route_id),
-            ("integration_id", &p.integration_id),
-            ("team_id", &p.team_id),
-        ] {
-            filter(&mut q, k, v.as_deref(), true)?;
-        }
-        if p.state
-            .as_deref()
-            .is_some_and(|s| !matches!(s, "new" | "acknowledged" | "resolved" | "silenced"))
-        {
-            return Err(invalid("invalid alert group state"));
-        }
-        if let Some(s) = &p.started_at {
-            validate_time(s)?;
-        }
-        for (k, v) in [
-            ("state", &p.state),
-            ("started_at", &p.started_at),
-            ("name", &p.name),
-        ] {
-            filter(&mut q, k, v.as_deref(), false)?;
-        }
-        if p.labels.len() > 50
-            || p.labels
-                .iter()
-                .any(|s| s.len() > 512 || !s.contains(':') || s.chars().any(char::is_control))
-        {
-            return Err(invalid("invalid alert labels"));
-        }
-        list(
-            &self.oncall_client(&p.account_id).await?,
-            "alert_groups",
-            q,
-            &p.labels,
-            group,
-        )
-        .await
+    pub async fn alert_groups(&self, input: &AlertGroups) -> Result<Value, HandError> {
+        let query = alert_group_query(input)?;
+        let client = self.oncall_client(&input.account_id).await?;
+        list(&client, "alert_groups", query, &input.labels, group).await
     }
     pub async fn alert_group(&self, p: &AlertGroup) -> Result<Value, HandError> {
         uid(&p.alert_group_id)?;
@@ -353,34 +480,25 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             .await?,
         )
     }
-    pub async fn update_alert_group(&self, p: &UpdateAlertGroup) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        uid(&p.alert_group_id)?;
-        let action = match p.state.as_str() {
-            "acknowledged" => "acknowledge",
-            "unacknowledged" => "unacknowledge",
-            "resolved" => "resolve",
-            "unresolved" => "unresolve",
-            _ => return Err(invalid("invalid transition")),
-        };
-        let c = self.oncall_client(&p.account_id).await?;
-        // Upstream public actions have no trailing slash; never retry a write.
-        c.json(
-            Method::POST,
-            &["alert_groups", &p.alert_group_id, action],
-            &[],
-            None,
-        )
-        .await?;
-        let result = one(&c, "alert_groups", &p.alert_group_id).await;
-        Ok(match result {
-            Ok(v) => {
-                json!({"alertGroupId":p.alert_group_id,"action":action,"updated":true,"state":v["state"]})
-            }
-            Err(_) => {
-                json!({"alertGroupId":p.alert_group_id,"action":action,"updated":true,"stateWarning":"action accepted; readback failed; do not retry automatically"})
-            }
-        })
+    pub async fn update_alert_group(&self, input: &UpdateAlertGroup) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        uid(&input.alert_group_id)?;
+        let action = alert_group_action(&input.state)?;
+        let client = self.oncall_client(&input.account_id).await?;
+        client
+            .json(
+                Method::POST,
+                &["alert_groups", &input.alert_group_id, action],
+                &[],
+                None,
+            )
+            .await?;
+        let readback = one(&client, "alert_groups", &input.alert_group_id).await;
+        Ok(alert_group_update_result(
+            &input.alert_group_id,
+            action,
+            readback,
+        ))
     }
 }
 #[cfg(test)]
@@ -394,8 +512,79 @@ mod tests {
                 .as_str(),
             "https://g.test/oncall/api/v1"
         );
-        assert!(same_origin_endpoint("https://g.test", "https://other.test/oncall").is_err());
+        let cross_origin =
+            same_origin_endpoint("https://g.test", "https://other.test/oncall").unwrap_err();
+        assert!(cross_origin.to_string().contains("cross-origin"));
         assert!(same_origin_endpoint("https://g.test", "http://g.test/oncall").is_err());
         assert!(same_origin_endpoint("https://g.test", "https://g.test/oncall?x=y").is_err());
+    }
+
+    #[test]
+    fn api_v1_prefix_is_idempotent_and_path_segments_are_restricted() {
+        let url = same_origin_endpoint("https://g.test", "https://g.test/oncall/api/v1/").unwrap();
+        assert_eq!(url.path(), "/oncall/api/v1");
+        assert!(same_origin_endpoint("https://g.test", "https://g.test/oncall/%2Fadmin").is_err());
+    }
+
+    fn alert_group_request() -> AlertGroups {
+        AlertGroups {
+            account_id: "grafana".into(),
+            id: Some("group_1".into()),
+            route_id: Some("route-1".into()),
+            integration_id: Some("integration-1".into()),
+            state: Some("acknowledged".into()),
+            team_id: Some("team-1".into()),
+            started_at: Some("2026-12-01T00:00:00_2026-12-02T00:00:00".into()),
+            labels: vec!["service:api".into()],
+            name: Some("checkout".into()),
+            page: Some(2),
+        }
+    }
+
+    #[test]
+    fn alert_group_query_preserves_typed_filters() {
+        let query = alert_group_query(&alert_group_request()).unwrap();
+        assert_eq!(query.get("id").map(String::as_str), Some("group_1"));
+        assert_eq!(query.get("state").map(String::as_str), Some("acknowledged"));
+        assert_eq!(query.get("page").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn alert_group_query_rejects_invalid_identifiers_and_labels() {
+        let mut request = alert_group_request();
+        request.id = Some("invalid id".into());
+        assert!(alert_group_query(&request).is_err());
+        request.id = None;
+        request.labels.push("missing-separator".into());
+        assert!(alert_group_query(&request).is_err());
+    }
+
+    #[test]
+    fn list_query_pairs_preserve_repeated_labels() {
+        let query = BTreeMap::from([("page", "2".to_owned())]);
+        let labels = vec!["env:prod".to_owned(), "team:ops".to_owned()];
+        assert_eq!(
+            list_query_pairs(&query, &labels),
+            vec![("page", "2"), ("label", "env:prod"), ("label", "team:ops")]
+        );
+    }
+
+    #[test]
+    fn list_projection_caps_items_and_marks_truncation() {
+        let rows = (0..501)
+            .map(|index| json!({"id":format!("user-{index}"),"username":"operator"}))
+            .collect::<Vec<_>>();
+        let projected = project_list_response(&json!({"results":rows}), user).unwrap();
+        assert_eq!(projected["items"].as_array().unwrap().len(), 500);
+        assert_eq!(projected["hasMore"], true);
+        assert_eq!(projected["truncated"], true);
+    }
+
+    #[test]
+    fn list_projection_preserves_provider_cursor() {
+        let response = json!({"results":[{"id":"user-1","username":"operator"}],"next":"cursor"});
+        let projected = project_list_response(&response, user).unwrap();
+        assert_eq!(projected["hasMore"], true);
+        assert_eq!(projected["truncated"], false);
     }
 }

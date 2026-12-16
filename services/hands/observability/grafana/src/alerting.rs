@@ -254,6 +254,9 @@ pub struct RoutingRead {
     pub name: Option<String>,
     pub contact_point_title: Option<String>,
     pub time_interval_name: Option<String>,
+    /// Grafana 13 receiver UID, distinct from the user-visible contact-point title.
+    pub receiver_uid: Option<String>,
+    pub namespace: Option<String>,
     #[serde(default = "hundred")]
     pub limit: usize,
 }
@@ -341,43 +344,85 @@ pub struct SilencesWrite {
     #[serde(default)]
     pub confirm: bool,
 }
-fn silence_body(p: &SilencesWrite) -> Result<Value, HandError> {
-    if p.matchers.is_empty() || p.matchers.len() > 50 {
+fn validate_silence_matchers(matchers: &[SilenceMatcher]) -> Result<(), HandError> {
+    if matchers.is_empty() || matchers.len() > 50 {
         return Err(invalid("1..50 matchers required"));
     }
-    for m in &p.matchers {
-        m.validate()?;
+    for matcher in matchers {
+        matcher.validate()?;
     }
-    let parse = |s: Option<&str>| {
-        chrono::DateTime::parse_from_rfc3339(s.unwrap_or(""))
-            .map_err(|_| invalid("starts_at and ends_at must be RFC3339 timestamps"))
-    };
-    let a = parse(p.starts_at.as_deref())?;
-    let b = parse(p.ends_at.as_deref())?;
-    if b <= a || b <= chrono::Utc::now() || b.signed_duration_since(a) > chrono::Duration::days(31)
-    {
-        return Err(invalid(
-            "silence must end in the future and last <= 31 days",
-        ));
+    Ok(())
+}
+
+struct SilenceWindow {
+    starts_at: chrono::DateTime<chrono::FixedOffset>,
+    ends_at: chrono::DateTime<chrono::FixedOffset>,
+}
+
+impl SilenceWindow {
+    fn parse(input: &SilencesWrite) -> Result<Self, HandError> {
+        let parse = |value: Option<&str>| {
+            chrono::DateTime::parse_from_rfc3339(value.unwrap_or(""))
+                .map_err(|_| invalid("starts_at and ends_at must be RFC3339 timestamps"))
+        };
+        let starts_at = parse(input.starts_at.as_deref())?;
+        let ends_at = parse(input.ends_at.as_deref())?;
+        if ends_at <= starts_at
+            || ends_at <= chrono::Utc::now()
+            || ends_at.signed_duration_since(starts_at) > chrono::Duration::days(31)
+        {
+            return Err(invalid(
+                "silence must end in the future and last <= 31 days",
+            ));
+        }
+        Ok(Self { starts_at, ends_at })
     }
-    let comment = p
+}
+
+fn silence_metadata(input: &SilencesWrite) -> Result<(&str, &str), HandError> {
+    let comment = input
         .comment
         .as_deref()
-        .filter(|v| !v.trim().is_empty() && v.len() <= 4096)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 4096)
         .ok_or_else(|| invalid("comment required"))?;
-    let author = p.created_by.as_deref().unwrap_or("grafana-assistant");
+    let author = input.created_by.as_deref().unwrap_or("grafana-assistant");
     if author.is_empty() || author.len() > 128 {
         return Err(invalid("invalid created_by"));
     }
-    let mut result = json!({"matchers":p.matchers,"startsAt":a.to_rfc3339(),"endsAt":b.to_rfc3339(),"comment":comment,"createdBy":author});
-    if let Some(id) = &p.silence_id {
-        uid(id)?;
-        result["id"] = json!(id);
-    }
-    Ok(result)
+    Ok((comment, author))
 }
-fn rule_group_path<'a>(folder: &'a str, group: &'a str) -> Result<Vec<ApiSegment<'a>>, HandError> {
-    uid(folder)?;
+
+struct ContactPointWrite<'a> {
+    operation: &'a str,
+    method: Method,
+    path: Vec<&'a str>,
+    body: Option<Value>,
+    uid: Option<&'a str>,
+}
+
+struct TimeIntervalWrite<'a> {
+    operation: &'a str,
+    method: Method,
+    name: &'a str,
+    path: Vec<ApiSegment<'a>>,
+    body: Option<&'a Value>,
+}
+
+fn silence_body(input: &SilencesWrite) -> Result<Value, HandError> {
+    validate_silence_matchers(&input.matchers)?;
+    let window = SilenceWindow::parse(input)?;
+    let (comment, author) = silence_metadata(input)?;
+    let mut body = json!({
+        "matchers":input.matchers, "startsAt":window.starts_at.to_rfc3339(),
+        "endsAt":window.ends_at.to_rfc3339(), "comment":comment, "createdBy":author,
+    });
+    if let Some(id) = &input.silence_id {
+        uid(id)?;
+        body["id"] = json!(id);
+    }
+    Ok(body)
+}
+fn validate_rule_group_name(group: &str) -> Result<(), HandError> {
     if group.trim().is_empty()
         || group.len() > 256
         || group.chars().any(char::is_control)
@@ -386,11 +431,17 @@ fn rule_group_path<'a>(folder: &'a str, group: &'a str) -> Result<Vec<ApiSegment
     {
         return Err(invalid("invalid rule group name"));
     }
-    let mut path = PROVISION
-        .iter()
-        .copied()
-        .map(ApiSegment::Literal)
-        .collect::<Vec<_>>();
+    Ok(())
+}
+
+fn provisioning_prefix<'a>() -> Vec<ApiSegment<'a>> {
+    PROVISION.iter().copied().map(ApiSegment::Literal).collect()
+}
+
+fn rule_group_path<'a>(folder: &'a str, group: &'a str) -> Result<Vec<ApiSegment<'a>>, HandError> {
+    uid(folder)?;
+    validate_rule_group_name(group)?;
+    let mut path = provisioning_prefix();
     path.extend([
         ApiSegment::Literal("folder"),
         ApiSegment::Literal(folder),
@@ -400,28 +451,42 @@ fn rule_group_path<'a>(folder: &'a str, group: &'a str) -> Result<Vec<ApiSegment
     Ok(path)
 }
 
-fn validate_policy_tree(v: &Value, depth: usize, count: &mut usize) -> Result<(), HandError> {
-    *count += 1;
+fn validate_policy_receiver(value: &Value, depth: usize, count: usize) -> Result<(), HandError> {
     if depth > 16
-        || *count > 500
-        || !v.is_object()
-        || v["receiver"]
+        || count > 500
+        || !value.is_object()
+        || value["receiver"]
             .as_str()
-            .is_none_or(|s| s.trim().is_empty() || s.len() > 256)
+            .is_none_or(|receiver| receiver.trim().is_empty() || receiver.len() > 256)
     {
         return Err(invalid(
             "policy must contain a receiver on each route; maximum depth 16 and 500 routes",
         ));
     }
-    if let Some(routes) = v.get("routes").filter(|v| !v.is_null()) {
-        for child in routes
-            .as_array()
-            .ok_or_else(|| invalid("routes must be an array"))?
-        {
-            validate_policy_tree(child, depth + 1, count)?;
-        }
+    Ok(())
+}
+
+fn validate_policy_children(
+    value: &Value,
+    depth: usize,
+    count: &mut usize,
+) -> Result<(), HandError> {
+    let Some(routes) = value.get("routes").filter(|routes| !routes.is_null()) else {
+        return Ok(());
+    };
+    for child in routes
+        .as_array()
+        .ok_or_else(|| invalid("routes must be an array"))?
+    {
+        validate_policy_tree(child, depth + 1, count)?;
     }
     Ok(())
+}
+
+fn validate_policy_tree(value: &Value, depth: usize, count: &mut usize) -> Result<(), HandError> {
+    *count += 1;
+    validate_policy_receiver(value, depth, *count)?;
+    validate_policy_children(value, depth, count)
 }
 
 async fn read_rule_group(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
@@ -544,6 +609,243 @@ async fn list_rules(c: &JsonHttp, p: &RulesRead) -> Result<Value, HandError> {
     }
     Ok(data)
 }
+fn validate_local_routing(input: &RoutingRead) -> Result<(), HandError> {
+    if input.datasource_uid.is_some() {
+        return Err(invalid(
+            "external alertmanager routing is not yet supported",
+        ));
+    }
+    Ok(())
+}
+
+fn contact_point_name(input: &RoutingRead) -> Result<Option<&str>, HandError> {
+    match input.operation.as_str() {
+        "get_contact_point" => input
+            .contact_point_title
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(Some)
+            .ok_or_else(|| invalid("contact_point_title required")),
+        "get_contact_points" => Ok(input.name.as_deref()),
+        _ => Err(invalid("unknown contact point read operation")),
+    }
+}
+
+fn validate_contact_point_limit(limit: usize) -> Result<(), HandError> {
+    if !(1..=500).contains(&limit) {
+        return Err(invalid("invalid contact point limit"));
+    }
+    Ok(())
+}
+
+fn project_contact_points(
+    data: &Value,
+    name: Option<&str>,
+    limit: usize,
+    require_one: bool,
+) -> Result<Value, HandError> {
+    let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
+    let results: Vec<_> = rows
+        .iter()
+        .filter(|row| name.is_none_or(|name| row["name"].as_str() == Some(name)))
+        .take(limit)
+        .map(|row| {
+            project(
+                row,
+                &["uid", "name", "type", "disableResolveMessage", "provenance"],
+            )
+        })
+        .collect();
+    if require_one && results.is_empty() {
+        return Err(invalid("contact point not found"));
+    }
+    Ok(json!(results))
+}
+
+async fn read_contact_points(client: &JsonHttp, input: &RoutingRead) -> Result<Value, HandError> {
+    validate_contact_point_limit(input.limit)?;
+    let name = contact_point_name(input)?;
+    let query = name.map(|name| vec![("name", name)]).unwrap_or_default();
+    let data = client
+        .json(
+            Method::GET,
+            &route(PROVISION, &["contact-points"]),
+            &query,
+            None,
+        )
+        .await?;
+    project_contact_points(
+        &data,
+        name,
+        input.limit,
+        input.operation == "get_contact_point",
+    )
+}
+
+fn time_interval_name(input: &RoutingRead) -> Result<&str, HandError> {
+    input
+        .time_interval_name
+        .as_deref()
+        .filter(|name| !name.is_empty() && name.len() <= 256)
+        .ok_or_else(|| invalid("time_interval_name required"))
+}
+
+fn time_interval_path(name: &str) -> Vec<ApiSegment<'_>> {
+    let mut path = PROVISION
+        .iter()
+        .copied()
+        .map(ApiSegment::Literal)
+        .collect::<Vec<_>>();
+    path.extend([
+        ApiSegment::Literal("mute-timings"),
+        ApiSegment::Opaque(name),
+    ]);
+    path
+}
+
+async fn read_time_interval(client: &JsonHttp, input: &RoutingRead) -> Result<Value, HandError> {
+    let name = time_interval_name(input)?;
+    Ok(client
+        .json_response(Method::GET, &time_interval_path(name), &[], None)
+        .await?
+        .body)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RuleWriteOperation {
+    Create,
+    Update,
+    Delete,
+    SetGroupInterval,
+}
+
+impl RuleWriteOperation {
+    fn parse(value: &str) -> Result<Self, HandError> {
+        match value {
+            "create" => Ok(Self::Create),
+            "update" => Ok(Self::Update),
+            "delete" => Ok(Self::Delete),
+            "set_group_interval" => Ok(Self::SetGroupInterval),
+            _ => Err(invalid(
+                "operation must be create, update, delete or set_group_interval",
+            )),
+        }
+    }
+}
+
+fn rule_write_body(input: &RulesWrite) -> Result<Value, HandError> {
+    if input.managed_by != "grafana" {
+        return Err(invalid(
+            "datasource-managed rule writes are not yet supported",
+        ));
+    }
+    rule_body(input)
+}
+
+fn rule_write_route(
+    operation: RuleWriteOperation,
+    input: &RulesWrite,
+) -> Result<Vec<&str>, HandError> {
+    match operation {
+        RuleWriteOperation::Create => Ok(route(PROVISION, &["alert-rules"])),
+        RuleWriteOperation::Update | RuleWriteOperation::Delete => Ok(route(
+            PROVISION,
+            &["alert-rules", selected(input.rule_uid.as_deref())?],
+        )),
+        RuleWriteOperation::SetGroupInterval => {
+            Err(invalid("group interval uses a separate operation"))
+        }
+    }
+}
+
+fn require_grafana_managed_rules(input: &RulesWrite) -> Result<(), HandError> {
+    if input.managed_by != "grafana" {
+        return Err(invalid(
+            "datasource-managed rule writes are not yet supported",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_contact_point(input: &RoutingWrite) -> Result<(), HandError> {
+    if input.name.trim().is_empty()
+        || input.name.len() > 256
+        || input.kind.trim().is_empty()
+        || input.kind.len() > 128
+    {
+        return Err(invalid("contact point name and type required"));
+    }
+    object(&input.settings)?;
+    if input
+        .settings
+        .as_object()
+        .is_none_or(|settings| settings.is_empty())
+    {
+        return Err(invalid("complete contact point settings required"));
+    }
+    Ok(())
+}
+
+fn contact_point_method(input: &RoutingWrite) -> Result<Method, HandError> {
+    match input.operation.as_str() {
+        "create_contact_point" => Ok(Method::POST),
+        "update_contact_point" => Ok(Method::PUT),
+        "delete_contact_point" => Ok(Method::DELETE),
+        _ => Err(invalid("unknown contact point operation")),
+    }
+}
+
+fn contact_point_uid(input: &RoutingWrite) -> Result<Option<&str>, HandError> {
+    if let Some(id) = &input.uid {
+        uid(id)?;
+        if id.len() > 40 {
+            return Err(invalid("contact point UID too long"));
+        }
+    }
+    Ok(input.uid.as_deref())
+}
+
+fn contact_point_path<'a>(method: &Method, id: Option<&'a str>) -> Result<Vec<&'a str>, HandError> {
+    let mut path = route(PROVISION, &["contact-points"]);
+    if method != Method::POST {
+        path.push(id.ok_or_else(|| invalid("contact point UID required"))?);
+    }
+    Ok(path)
+}
+
+fn time_interval_method(input: &RoutingWrite) -> Result<Method, HandError> {
+    match input.operation.as_str() {
+        "create_time_interval" => Ok(Method::POST),
+        "update_time_interval" => Ok(Method::PUT),
+        "delete_time_interval" => Ok(Method::DELETE),
+        _ => Err(invalid("unknown time interval operation")),
+    }
+}
+
+fn write_time_interval_name<'a>(
+    input: &'a RoutingWrite,
+    method: &Method,
+) -> Result<&'a str, HandError> {
+    if method == Method::POST {
+        input
+            .interval
+            .as_ref()
+            .and_then(|value| value["name"].as_str())
+            .ok_or_else(|| invalid("interval name required"))
+    } else {
+        Ok(&input.name)
+    }
+}
+
+fn write_time_interval_path<'a>(method: &Method, name: &'a str) -> Vec<ApiSegment<'a>> {
+    let mut path = provisioning_prefix();
+    path.push(ApiSegment::Literal("mute-timings"));
+    if method != Method::POST {
+        path.push(ApiSegment::Opaque(name));
+    }
+    path
+}
+
 impl<D: AccountDirectory> GrafanaApi<D> {
     pub async fn alert_rules_read(&self, p: &RulesRead) -> Result<Value, HandError> {
         let client = self.client(&p.account_id).await?;
@@ -557,169 +859,165 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             )),
         }
     }
-    pub async fn alert_rules_write(&self, p: &RulesWrite) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        if p.managed_by != "grafana" {
-            return Err(invalid(
-                "datasource-managed rule writes are not yet supported",
-            ));
-        }
-        match p.operation.as_str() {
-            "set_group_interval" => self.set_group_interval(p).await,
-            "create" | "update" => {
-                let body = rule_body(p)?;
-                let client = self
-                    .client_for_write(&p.account_id, p.disable_provenance)
-                    .await?;
-                if p.operation == "create" {
-                    client
-                        .json(
-                            Method::POST,
-                            &route(PROVISION, &["alert-rules"]),
-                            &[],
-                            Some(&body),
-                        )
-                        .await
-                } else {
-                    let id = selected(p.rule_uid.as_deref())?;
-                    client
-                        .json(
-                            Method::PUT,
-                            &route(PROVISION, &["alert-rules", id]),
-                            &[],
-                            Some(&body),
-                        )
-                        .await
-                }
+    async fn write_rule_definition(
+        &self,
+        input: &RulesWrite,
+        operation: RuleWriteOperation,
+    ) -> Result<Value, HandError> {
+        let body = rule_write_body(input)?;
+        let client = self
+            .client_for_write(&input.account_id, input.disable_provenance)
+            .await?;
+        let method = if operation == RuleWriteOperation::Create {
+            Method::POST
+        } else {
+            Method::PUT
+        };
+        let path = rule_write_route(operation, input)?;
+        client.json(method, &path, &[], Some(&body)).await
+    }
+
+    async fn delete_rule_definition(&self, input: &RulesWrite) -> Result<Value, HandError> {
+        let id = selected(input.rule_uid.as_deref())?;
+        let path = route(PROVISION, &["alert-rules", id]);
+        self.client(&input.account_id)
+            .await?
+            .json(Method::DELETE, &path, &[], None)
+            .await?;
+        Ok(json!({"status":"deleted","rule_uid":id}))
+    }
+
+    pub async fn alert_rules_write(&self, input: &RulesWrite) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        let operation = RuleWriteOperation::parse(&input.operation)?;
+        require_grafana_managed_rules(input)?;
+        match operation {
+            RuleWriteOperation::SetGroupInterval => self.set_group_interval(input).await,
+            RuleWriteOperation::Delete => self.delete_rule_definition(input).await,
+            RuleWriteOperation::Create | RuleWriteOperation::Update => {
+                self.write_rule_definition(input, operation).await
             }
-            "delete" => {
-                let id = selected(p.rule_uid.as_deref())?;
-                self.client(&p.account_id)
-                    .await?
-                    .json(
-                        Method::DELETE,
-                        &route(PROVISION, &["alert-rules", id]),
-                        &[],
-                        None,
-                    )
-                    .await?;
-                Ok(json!({"status":"deleted","rule_uid":id}))
-            }
-            _ => Err(invalid(
-                "operation must be create, update, delete or set_group_interval",
-            )),
         }
     }
-    async fn set_group_interval(&self, p: &RulesWrite) -> Result<Value, HandError> {
-        let interval = p
+    fn group_interval_request(
+        input: &RulesWrite,
+    ) -> Result<(u64, &Value, Vec<ApiSegment<'_>>), HandError> {
+        let interval = input
             .interval_seconds
-            .filter(|n| (10..=86400).contains(n))
+            .filter(|seconds| (10..=86400).contains(seconds))
             .ok_or_else(|| invalid("interval_seconds must be 10..86400"))?;
-        let expected = p
+        let expected = input
             .expected_group
             .as_ref()
             .ok_or_else(|| invalid("expected_group from get_group required"))?;
         object(expected)?;
-        let path = rule_group_path(&p.folder_uid, &p.rule_group)?;
-        let c = self
-            .client_for_write(&p.account_id, p.disable_provenance)
-            .await?;
-        let mut current = c.json_response(Method::GET, &path, &[], None).await?.body;
-        if &current != expected
-            || current["folderUid"].as_str() != Some(&p.folder_uid)
-            || current["title"].as_str() != Some(&p.rule_group)
+        Ok((
+            interval,
+            expected,
+            rule_group_path(&input.folder_uid, &input.rule_group)?,
+        ))
+    }
+
+    fn verify_group_snapshot(
+        current: &Value,
+        expected: &Value,
+        folder: &str,
+        group: &str,
+    ) -> Result<(), HandError> {
+        if current != expected
+            || current["folderUid"].as_str() != Some(folder)
+            || current["title"].as_str() != Some(group)
             || !current["rules"].is_array()
         {
             return Err(invalid("rule group changed or identity mismatch; reload"));
         }
-        // Preserve the entire existing rule list. The API replaces the group,
-        // so never send a partial list or caller-supplied rule mutations here.
+        Ok(())
+    }
+
+    async fn replace_group_interval(
+        client: &JsonHttp,
+        path: &[ApiSegment<'_>],
+        mut current: Value,
+        interval: u64,
+    ) -> Result<Value, HandError> {
         current["interval"] = json!(interval);
-        c.json_response(Method::PUT, &path, &[], Some(&current))
+        client
+            .json_response(Method::PUT, path, &[], Some(&current))
             .await?;
-        let saved = c.json_response(Method::GET, &path, &[], None).await?.body;
+        Ok(client
+            .json_response(Method::GET, path, &[], None)
+            .await?
+            .body)
+    }
+
+    async fn set_group_interval(&self, input: &RulesWrite) -> Result<Value, HandError> {
+        let (interval, expected, path) = Self::group_interval_request(input)?;
+        let client = self
+            .client_for_write(&input.account_id, input.disable_provenance)
+            .await?;
+        let current = client
+            .json_response(Method::GET, &path, &[], None)
+            .await?
+            .body;
+        Self::verify_group_snapshot(&current, expected, &input.folder_uid, &input.rule_group)?;
+        // Provisioning replaces the group; preserve every existing rule verbatim.
+        let saved = Self::replace_group_interval(&client, &path, current, interval).await?;
         Ok(json!({"group":saved,"preflightCompared":true}))
     }
 
-    pub async fn alert_routing_read(&self, p: &RoutingRead) -> Result<Value, HandError> {
-        if p.datasource_uid.is_some() {
-            return Err(invalid(
-                "external alertmanager routing is not yet supported",
-            ));
-        }
-        let client = self.client(&p.account_id).await?;
-        match p.operation.as_str() {
+    async fn read_receiver_resource(
+        &self,
+        input: &RoutingRead,
+        specific: bool,
+    ) -> Result<Value, HandError> {
+        let uid = if specific {
+            Some(
+                input
+                    .receiver_uid
+                    .as_deref()
+                    .ok_or_else(|| invalid("receiver_uid required"))?,
+            )
+        } else {
+            None
+        };
+        self.read_receivers(
+            &input.account_id,
+            input.namespace.as_deref().unwrap_or("default"),
+            uid,
+        )
+        .await
+    }
+
+    async fn read_routing_configuration(
+        client: &JsonHttp,
+        input: &RoutingRead,
+    ) -> Result<Value, HandError> {
+        match input.operation.as_str() {
             "get_notification_policies" => {
                 client
                     .json(Method::GET, &route(PROVISION, &["policies"]), &[], None)
                     .await
             }
-            "get_contact_points" | "get_contact_point" => {
-                if !(1..=500).contains(&p.limit) {
-                    return Err(invalid("invalid contact point limit"));
-                }
-                let name = if p.operation == "get_contact_point" {
-                    Some(
-                        p.contact_point_title
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .ok_or_else(|| invalid("contact_point_title required"))?,
-                    )
-                } else {
-                    p.name.as_deref()
-                };
-                let q = name.map(|v| vec![("name", v)]).unwrap_or_default();
-                let data = client
-                    .json(
-                        Method::GET,
-                        &route(PROVISION, &["contact-points"]),
-                        &q,
-                        None,
-                    )
-                    .await?;
-                let rows = data.as_array().ok_or(HandError::InvalidResponse)?;
-                let results = rows
-                    .iter()
-                    .filter(|v| name.is_none_or(|n| v["name"].as_str() == Some(n)))
-                    .take(p.limit)
-                    .map(|v| {
-                        project(
-                            v,
-                            &["uid", "name", "type", "disableResolveMessage", "provenance"],
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if p.operation == "get_contact_point" && results.is_empty() {
-                    return Err(invalid("contact point not found"));
-                }
-                Ok(json!(results))
-            }
+            "get_contact_points" | "get_contact_point" => read_contact_points(client, input).await,
             "get_time_intervals" => {
                 client
                     .json(Method::GET, &route(PROVISION, &["mute-timings"]), &[], None)
                     .await
             }
-            "get_time_interval" => {
-                let name = p
-                    .time_interval_name
-                    .as_deref()
-                    .filter(|n| !n.is_empty() && n.len() <= 256)
-                    .ok_or_else(|| invalid("time_interval_name required"))?;
-                let mut path = PROVISION
-                    .iter()
-                    .copied()
-                    .map(ApiSegment::Literal)
-                    .collect::<Vec<_>>();
-                path.extend([
-                    ApiSegment::Literal("mute-timings"),
-                    ApiSegment::Opaque(name),
-                ]);
-                Ok(client
-                    .json_response(Method::GET, &path, &[], None)
-                    .await?
-                    .body)
-            }
+            "get_time_interval" => read_time_interval(client, input).await,
             _ => Err(invalid("unknown routing read operation")),
+        }
+    }
+
+    pub async fn alert_routing_read(&self, input: &RoutingRead) -> Result<Value, HandError> {
+        validate_local_routing(input)?;
+        match input.operation.as_str() {
+            "list_receivers" => self.read_receiver_resource(input, false).await,
+            "get_receiver" => self.read_receiver_resource(input, true).await,
+            _ => {
+                let client = self.client(&input.account_id).await?;
+                Self::read_routing_configuration(&client, input).await
+            }
         }
     }
     pub async fn alert_routing_write(&self, p: &RoutingWrite) -> Result<Value, HandError> {
@@ -741,77 +1039,87 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         }
     }
 
-    async fn contact_write(&self, p: &RoutingWrite) -> Result<Value, HandError> {
-        let id = p.uid.as_deref();
+    fn contact_point_body(
+        input: &RoutingWrite,
+        id: Option<&str>,
+    ) -> Result<Option<Value>, HandError> {
+        if input.operation == "delete_contact_point" {
+            return Ok(None);
+        }
+        validate_contact_point(input)?;
+        let mut body = json!({
+            "name":input.name, "type":input.kind, "settings":input.settings,
+            "disableResolveMessage":input.disable_resolve_message,
+        });
         if let Some(id) = id {
-            uid(id)?;
-            if id.len() > 40 {
-                return Err(invalid("contact point UID too long"));
-            }
+            body["uid"] = json!(id);
         }
-        let operation = p.operation.as_str();
-        let method = match operation {
-            "create_contact_point" => Method::POST,
-            "update_contact_point" => Method::PUT,
-            "delete_contact_point" => Method::DELETE,
-            _ => return Err(invalid("unknown contact point operation")),
-        };
-        let mut path = route(PROVISION, &["contact-points"]);
-        if method != Method::POST {
-            path.push(id.ok_or_else(|| invalid("contact point UID required"))?);
-        }
-        let body = if method == Method::DELETE {
-            None
-        } else {
-            if p.name.trim().is_empty()
-                || p.name.len() > 256
-                || p.kind.trim().is_empty()
-                || p.kind.len() > 128
-            {
-                return Err(invalid("contact point name and type required"));
-            }
-            object(&p.settings)?;
-            if p.settings.as_object().is_none_or(|v| v.is_empty()) {
-                return Err(invalid("complete contact point settings required"));
-            }
-            let mut value = json!({"name":p.name,"type":p.kind,"settings":p.settings,"disableResolveMessage":p.disable_resolve_message});
-            if let Some(id) = id {
-                value["uid"] = json!(id);
-            }
-            Some(value)
-        };
-        let client = self
-            .client_for_write(&p.account_id, p.disable_provenance)
-            .await?;
-        let result = client.json(method, &path, &[], body.as_ref()).await?;
-        let mut output = project(&result, &["uid", "name", "type"]);
-        output["operation"] = json!(operation);
-        if let Some(id) = id {
-            output["uid"] = json!(id);
-        }
-        Ok(output)
+        Ok(Some(body))
     }
 
-    async fn policy_write(&self, p: &RoutingWrite) -> Result<Value, HandError> {
-        let expected = p
+    fn contact_point_write_plan(input: &RoutingWrite) -> Result<ContactPointWrite<'_>, HandError> {
+        let method = contact_point_method(input)?;
+        let id = contact_point_uid(input)?;
+        let path = contact_point_path(&method, id)?;
+        let body = Self::contact_point_body(input, id)?;
+        Ok(ContactPointWrite {
+            operation: &input.operation,
+            method,
+            path,
+            body,
+            uid: id,
+        })
+    }
+
+    fn contact_point_write_result(result: &Value, plan: &ContactPointWrite<'_>) -> Value {
+        let mut output = project(result, &["uid", "name", "type"]);
+        output["operation"] = json!(plan.operation);
+        if let Some(id) = plan.uid {
+            output["uid"] = json!(id);
+        }
+        output
+    }
+
+    async fn contact_write(&self, input: &RoutingWrite) -> Result<Value, HandError> {
+        let plan = Self::contact_point_write_plan(input)?;
+        let client = self
+            .client_for_write(&input.account_id, input.disable_provenance)
+            .await?;
+        let result = client
+            .json(plan.method.clone(), &plan.path, &[], plan.body.as_ref())
+            .await?;
+        Ok(Self::contact_point_write_result(&result, &plan))
+    }
+
+    fn policy_write_input(input: &RoutingWrite) -> Result<(&Value, Option<&Value>), HandError> {
+        let expected = input
             .expected_policy
             .as_ref()
             .ok_or_else(|| invalid("expected_policy from get_notification_policies is required"))?;
         object(expected)?;
-        let replacement = if p.operation == "update_notification_policies" {
-            let value = p
-                .policy
-                .as_ref()
-                .ok_or_else(|| invalid("complete policy tree required"))?;
-            object(value)?;
-            validate_policy_tree(value, 0, &mut 0)?;
-            Some(value)
-        } else {
-            None
+        let replacement = match input.operation.as_str() {
+            "update_notification_policies" => Some(Self::policy_replacement(input)?),
+            "reset_notification_policies" => None,
+            _ => return Err(invalid("unknown notification policy operation")),
         };
-        let client = self
-            .client_for_write(&p.account_id, p.disable_provenance)
-            .await?;
+        Ok((expected, replacement))
+    }
+
+    fn policy_replacement(input: &RoutingWrite) -> Result<&Value, HandError> {
+        let value = input
+            .policy
+            .as_ref()
+            .ok_or_else(|| invalid("complete policy tree required"))?;
+        object(value)?;
+        validate_policy_tree(value, 0, &mut 0)?;
+        Ok(value)
+    }
+
+    async fn apply_policy_replacement(
+        client: &JsonHttp,
+        expected: &Value,
+        replacement: Option<&Value>,
+    ) -> Result<Value, HandError> {
         let path = route(PROVISION, &["policies"]);
         let current = client.json(Method::GET, &path, &[], None).await?;
         if &current != expected {
@@ -825,28 +1133,22 @@ impl<D: AccountDirectory> GrafanaApi<D> {
             Method::DELETE
         };
         client.json(method, &path, &[], replacement).await?;
-        // Grafana's provisioning API has no documented CAS token here.
-        // Return current state, not an assertion of atomic conflict detection.
-        let current = client.json(Method::GET, &path, &[], None).await?;
-        Ok(json!({"operation":p.operation,"policy":current,"preflightCompared":true}))
+        // The provisioning API has no documented CAS token; this is a preflight comparison.
+        client.json(Method::GET, &path, &[], None).await
     }
 
-    async fn interval_write(&self, p: &RoutingWrite) -> Result<Value, HandError> {
-        let operation = p.operation.as_str();
-        let method = match operation {
-            "create_time_interval" => Method::POST,
-            "update_time_interval" => Method::PUT,
-            "delete_time_interval" => Method::DELETE,
-            _ => return Err(invalid("unknown time interval operation")),
-        };
-        let name = if method == Method::POST {
-            p.interval
-                .as_ref()
-                .and_then(|v| v["name"].as_str())
-                .ok_or_else(|| invalid("interval name required"))?
-        } else {
-            p.name.as_str()
-        };
+    async fn policy_write(&self, input: &RoutingWrite) -> Result<Value, HandError> {
+        let (expected, replacement) = Self::policy_write_input(input)?;
+        let client = self
+            .client_for_write(&input.account_id, input.disable_provenance)
+            .await?;
+        let policy = Self::apply_policy_replacement(&client, expected, replacement).await?;
+        Ok(json!({
+            "operation":input.operation, "policy":policy, "preflightCompared":true,
+        }))
+    }
+
+    fn validate_time_interval_name(name: &str) -> Result<(), HandError> {
         if name.trim().is_empty()
             || name.len() > 256
             || name.chars().any(char::is_control)
@@ -855,114 +1157,205 @@ impl<D: AccountDirectory> GrafanaApi<D> {
         {
             return Err(invalid("invalid interval name"));
         }
-        let body = if method == Method::DELETE {
-            None
-        } else {
-            let interval = p
-                .interval
-                .as_ref()
-                .ok_or_else(|| invalid("complete interval object required"))?;
-            object(interval)?;
-            if interval["name"].as_str() != Some(name)
-                || interval["time_intervals"]
-                    .as_array()
-                    .is_none_or(|a| a.is_empty() || a.len() > 100)
-            {
-                return Err(invalid(
-                    "interval name and 1..100 time_intervals required; rename is not supported",
-                ));
-            }
-            Some(interval)
-        };
-        let mut path = PROVISION
-            .iter()
-            .copied()
-            .map(ApiSegment::Literal)
-            .collect::<Vec<_>>();
-        path.push(ApiSegment::Literal("mute-timings"));
-        if method != Method::POST {
-            path.push(ApiSegment::Opaque(name));
-        }
-        let result = self
-            .client_for_write(&p.account_id, p.disable_provenance)
-            .await?
-            .json_response(method, &path, &[], body)
-            .await?;
-        Ok(json!({"operation":operation,"name":name,"status":result.status}))
+        Ok(())
     }
-    pub async fn alert_silences_read(&self, p: &SilencesRead) -> Result<Value, HandError> {
-        let client = self.client(&p.account_id).await?;
-        match p.operation.as_str() {
-            "get" => {
-                client
-                    .json(
-                        Method::GET,
-                        &route(SILENCES, &["silence", selected(p.silence_id.as_deref())?]),
-                        &[],
-                        None,
-                    )
-                    .await
+
+    fn time_interval_write_plan(input: &RoutingWrite) -> Result<TimeIntervalWrite<'_>, HandError> {
+        let method = time_interval_method(input)?;
+        let name = write_time_interval_name(input, &method)?;
+        Self::validate_time_interval_name(name)?;
+        let body = Self::validated_time_interval(input, method.clone(), name)?;
+        let path = write_time_interval_path(&method, name);
+        Ok(TimeIntervalWrite {
+            operation: &input.operation,
+            method,
+            name,
+            path,
+            body,
+        })
+    }
+
+    fn validated_time_interval<'a>(
+        input: &'a RoutingWrite,
+        method: Method,
+        name: &str,
+    ) -> Result<Option<&'a Value>, HandError> {
+        if method == Method::DELETE {
+            return Ok(None);
+        }
+        let interval = input
+            .interval
+            .as_ref()
+            .ok_or_else(|| invalid("complete interval object required"))?;
+        object(interval)?;
+        if interval["name"].as_str() != Some(name)
+            || interval["time_intervals"]
+                .as_array()
+                .is_none_or(|entries| entries.is_empty() || entries.len() > 100)
+        {
+            return Err(invalid(
+                "interval name and 1..100 time_intervals required; rename is not supported",
+            ));
+        }
+        Ok(Some(interval))
+    }
+
+    async fn interval_write(&self, input: &RoutingWrite) -> Result<Value, HandError> {
+        let plan = Self::time_interval_write_plan(input)?;
+        let client = self
+            .client_for_write(&input.account_id, input.disable_provenance)
+            .await?;
+        let response = client
+            .json_response(plan.method, &plan.path, &[], plan.body)
+            .await?;
+        Ok(json!({
+            "operation":plan.operation, "name":plan.name, "status":response.status,
+        }))
+    }
+    fn silence_list_filters(input: &SilencesRead) -> Result<Vec<String>, HandError> {
+        if input.matchers.len() > 50 {
+            return Err(invalid("too many matchers"));
+        }
+        let mut filters = input
+            .matchers
+            .iter()
+            .map(SilenceMatcher::filter)
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(id) = &input.rule_uid {
+            uid(id)?;
+            filters.push(format!("__alert_rule_uid__={}", json!(id)));
+        }
+        Ok(filters)
+    }
+
+    async fn read_silence_list(
+        client: &JsonHttp,
+        input: &SilencesRead,
+    ) -> Result<Value, HandError> {
+        let filters = Self::silence_list_filters(input)?;
+        let query = filters
+            .iter()
+            .map(|filter| ("filter", filter.as_str()))
+            .collect::<Vec<_>>();
+        client
+            .json(Method::GET, &route(SILENCES, &["silences"]), &query, None)
+            .await
+    }
+
+    async fn read_silence(client: &JsonHttp, input: &SilencesRead) -> Result<Value, HandError> {
+        let id = selected(input.silence_id.as_deref())?;
+        client
+            .json(Method::GET, &route(SILENCES, &["silence", id]), &[], None)
+            .await
+    }
+
+    fn validated_silence_write(input: &SilencesWrite) -> Result<Value, HandError> {
+        match input.operation.as_str() {
+            "create" if input.silence_id.is_some() => {
+                Err(invalid("create must not include a silence ID"))
             }
-            "list" => {
-                if p.matchers.len() > 50 {
-                    return Err(invalid("too many matchers"));
-                }
-                let mut filters = p
-                    .matchers
-                    .iter()
-                    .map(SilenceMatcher::filter)
-                    .collect::<Result<Vec<_>, _>>()?;
-                if let Some(id) = &p.rule_uid {
-                    uid(id)?;
-                    filters.push(format!("__alert_rule_uid__={}", json!(id)));
-                }
-                let q = filters
-                    .iter()
-                    .map(|v| ("filter", v.as_str()))
-                    .collect::<Vec<_>>();
-                client
-                    .json(Method::GET, &route(SILENCES, &["silences"]), &q, None)
-                    .await
+            "create" => silence_body(input),
+            "update" => {
+                selected(input.silence_id.as_deref())?;
+                silence_body(input)
             }
+            _ => Err(invalid("operation must be create or update")),
+        }
+    }
+
+    pub async fn alert_silences_read(&self, input: &SilencesRead) -> Result<Value, HandError> {
+        let client = self.client(&input.account_id).await?;
+        match input.operation.as_str() {
+            "get" => Self::read_silence(&client, input).await,
+            "list" => Self::read_silence_list(&client, input).await,
             _ => Err(invalid("operation must be list or get")),
         }
     }
-    pub async fn alert_silences_write(&self, p: &SilencesWrite) -> Result<Value, HandError> {
-        self.authorize_write(p.confirm)?;
-        match p.operation.as_str() {
-            "create" | "update" => {
-                if p.operation == "create" && p.silence_id.is_some() {
-                    return Err(invalid("create must not include a silence ID"));
-                }
-                if p.operation == "update" {
-                    selected(p.silence_id.as_deref())?;
-                }
-                let body = silence_body(p)?;
-                self.client(&p.account_id)
-                    .await?
-                    .json(
-                        Method::POST,
-                        &route(SILENCES, &["silences"]),
-                        &[],
-                        Some(&body),
-                    )
-                    .await
-            }
-            "delete" => {
-                let id = selected(p.silence_id.as_deref())?;
-                self.client(&p.account_id)
-                    .await?
-                    .json(
-                        Method::DELETE,
-                        &route(SILENCES, &["silence", id]),
-                        &[],
-                        None,
-                    )
-                    .await?;
-                Ok(json!({"status":"deleted","silence_id":id}))
-            }
+    async fn create_or_update_silence(&self, input: &SilencesWrite) -> Result<Value, HandError> {
+        let body = Self::validated_silence_write(input)?;
+        self.client(&input.account_id)
+            .await?
+            .json(
+                Method::POST,
+                &route(SILENCES, &["silences"]),
+                &[],
+                Some(&body),
+            )
+            .await
+    }
+
+    async fn delete_silence(&self, input: &SilencesWrite) -> Result<Value, HandError> {
+        let id = selected(input.silence_id.as_deref())?;
+        self.client(&input.account_id)
+            .await?
+            .json(
+                Method::DELETE,
+                &route(SILENCES, &["silence", id]),
+                &[],
+                None,
+            )
+            .await?;
+        Ok(json!({"status":"deleted","silence_id":id}))
+    }
+
+    pub async fn alert_silences_write(&self, input: &SilencesWrite) -> Result<Value, HandError> {
+        self.authorize_write(input.confirm)?;
+        match input.operation.as_str() {
+            "create" | "update" => self.create_or_update_silence(input).await,
+            "delete" => self.delete_silence(input).await,
             _ => Err(invalid("operation must be create, update or delete")),
         }
+    }
+}
+
+#[cfg(test)]
+mod routing_read_contracts {
+    use super::*;
+
+    fn request(operation: &str) -> RoutingRead {
+        RoutingRead {
+            account_id: "fixture".into(),
+            operation: operation.into(),
+            datasource_uid: None,
+            name: None,
+            contact_point_title: None,
+            time_interval_name: None,
+            receiver_uid: None,
+            namespace: None,
+            limit: 100,
+        }
+    }
+
+    #[test]
+    fn contact_point_reads_validate_names_and_project_safe_fields() {
+        let mut input = request("get_contact_point");
+        assert!(contact_point_name(&input).is_err());
+        input.contact_point_title = Some("PagerDuty".into());
+        assert_eq!(contact_point_name(&input).unwrap(), Some("PagerDuty"));
+        assert!(validate_contact_point_limit(0).is_err());
+        assert!(validate_contact_point_limit(501).is_err());
+
+        let data = json!([
+            {"uid":"pd","name":"PagerDuty","type":"pagerduty","secureSettings":{"token":"secret"}},
+            {"uid":"slack","name":"Slack","type":"slack"}
+        ]);
+        let projected = project_contact_points(&data, Some("PagerDuty"), 10, true).unwrap();
+        assert_eq!(projected.as_array().unwrap().len(), 1);
+        assert!(projected[0].get("secureSettings").is_none());
+        assert!(project_contact_points(&data, Some("Missing"), 10, true).is_err());
+    }
+
+    #[test]
+    fn routing_reads_reject_external_datasources_and_bound_interval_names() {
+        let mut input = request("get_time_interval");
+        assert!(time_interval_name(&input).is_err());
+        input.time_interval_name = Some("quiet-hours".into());
+        assert_eq!(time_interval_name(&input).unwrap(), "quiet-hours");
+        input.time_interval_name = Some("x".repeat(257));
+        assert!(time_interval_name(&input).is_err());
+        input.datasource_uid = Some("external".into());
+        assert!(validate_local_routing(&input).is_err());
+        assert_eq!(time_interval_path("quiet-hours").len(), PROVISION.len() + 2);
     }
 }
 

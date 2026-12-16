@@ -90,6 +90,38 @@ pub struct WebhookUpdate {
 
 type StoredConfig = (i64, bool, String, String, String, i64);
 
+#[derive(Default)]
+struct DeliveryInfo {
+    status: Option<String>,
+    error: Option<String>,
+    at: Option<i64>,
+}
+
+impl DeliveryInfo {
+    fn attach(self, public: &mut WebhookPublic) {
+        public.last_delivery_status = self.status;
+        public.last_delivery_error = self.error;
+        public.last_delivery_at = self.at;
+    }
+}
+
+macro_rules! save_webhook {
+    ($pool:expr, $sql:expr, $source:expr, $change:expr, $encrypted:expr, $updated_at:expr) => {
+        sqlx::query($sql)
+            .bind($source)
+            .bind($change.enabled)
+            .bind("")
+            .bind(&$change.branch)
+            .bind($encrypted)
+            .bind($updated_at)
+            .bind($change.revision)
+            .execute($pool)
+            .await
+            .map_err(|_| SkillError::Storage)?
+            .rows_affected()
+    };
+}
+
 fn time_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -121,6 +153,121 @@ fn valid_secret(value: &str) -> bool {
     (32..=256).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_graphic())
 }
 
+fn webhook_public(
+    source: &str,
+    info: SourceInfo,
+    row: Option<StoredConfig>,
+    delivery: DeliveryInfo,
+    crypto: &WebhookCrypto,
+) -> Result<WebhookPublic> {
+    match row {
+        Some(row) => configured_webhook(source, info, row, delivery, crypto),
+        None => Ok(unconfigured_webhook(source, info, delivery)),
+    }
+}
+
+fn configured_webhook(
+    source: &str,
+    info: SourceInfo,
+    row: StoredConfig,
+    delivery: DeliveryInfo,
+    crypto: &WebhookCrypto,
+) -> Result<WebhookPublic> {
+    let (revision, enabled, _, branch, encrypted, updated_at) = row;
+    if !valid_branch(&branch) {
+        return Err(SkillError::Integrity);
+    }
+    let usable = crypto
+        .decrypt(&encrypted)
+        .is_ok_and(|secret| valid_secret(&secret));
+    let mut public = unconfigured_webhook(source, info, delivery);
+    public.revision = revision;
+    public.configured = usable;
+    public.auto_update_enabled = enabled;
+    public.enabled = enabled && usable && public.ready;
+    public.needs_rekey = !usable;
+    public.branch = branch;
+    public.updated_at = updated_at;
+    Ok(public)
+}
+
+fn unconfigured_webhook(source: &str, info: SourceInfo, delivery: DeliveryInfo) -> WebhookPublic {
+    let ready = source_ready(&info);
+    let mut public = WebhookPublic {
+        source: source.into(),
+        repository: info.source.repository,
+        revision: 0,
+        configured: false,
+        auto_update_enabled: true,
+        enabled: false,
+        ready,
+        needs_rekey: false,
+        branch: String::new(),
+        updated_at: 0,
+        last_delivery_status: None,
+        last_delivery_error: None,
+        last_delivery_at: None,
+    };
+    delivery.attach(&mut public);
+    public
+}
+
+fn validate_webhook_update(source: &str, change: &WebhookUpdate) -> Result<()> {
+    if !slug(source) || change.revision < 0 || !valid_branch(&change.branch) {
+        return Err(SkillError::InvalidSource);
+    }
+    Ok(())
+}
+
+fn validate_webhook_source(info: &SourceInfo, change: &WebhookUpdate) -> Result<()> {
+    if info.generation != change.source_generation {
+        return Err(SkillError::Conflict);
+    }
+    if info.source.kind != SourceKind::Github {
+        return Err(SkillError::InvalidSource);
+    }
+    Ok(())
+}
+
+fn seal_webhook_secret(
+    old: Option<&StoredConfig>,
+    secret: Option<&str>,
+    crypto: &WebhookCrypto,
+) -> Result<String> {
+    match (old, secret) {
+        (_, Some(secret)) if valid_secret(secret) => Ok(crypto.encrypt(secret)),
+        (Some((_, _, _, _, previous, _)), None) => {
+            let saved = crypto.decrypt(previous)?;
+            Ok(crypto.encrypt(&saved))
+        }
+        _ => Err(SkillError::InvalidSource),
+    }
+}
+
+fn validate_webhook_revision(old: Option<&StoredConfig>, revision: i64) -> Result<()> {
+    if old.map_or(revision != 0, |row| row.0 != revision) {
+        return Err(SkillError::Conflict);
+    }
+    Ok(())
+}
+
+async fn persist_webhook(
+    db: &Database,
+    source: &str,
+    change: &WebhookUpdate,
+    encrypted: &str,
+    updated_at: i64,
+) -> Result<()> {
+    let sql = "INSERT INTO skill_webhook_configs (source_id,revision,enabled,workflow_path,branch,encrypted_secret,updated_at) VALUES ($1,1,$2,$3,$4,$5,$6) ON CONFLICT(source_id) DO UPDATE SET revision=skill_webhook_configs.revision+1,enabled=excluded.enabled,workflow_path=excluded.workflow_path,branch=excluded.branch,encrypted_secret=excluded.encrypted_secret,updated_at=excluded.updated_at WHERE skill_webhook_configs.revision=$7";
+    let affected = match db {
+        Database::Postgres(pool) => save_webhook!(pool, sql, source, change, encrypted, updated_at),
+        Database::Sqlite(pool) => save_webhook!(pool, sql, source, change, encrypted, updated_at),
+    };
+    if affected != 1 {
+        return Err(SkillError::Conflict);
+    }
+    Ok(())
+}
 impl SkillStore {
     pub(crate) async fn configured_branch(&self, source: &str) -> Result<Option<String>> {
         match self.stored_webhook(source).await? {
@@ -148,6 +295,17 @@ impl SkillStore {
         result.map_err(|_| SkillError::Storage)
     }
 
+    async fn delivery_info(&self, source: &str) -> Result<DeliveryInfo> {
+        let Some((status, error, at)) = self.last_webhook_delivery(source).await? else {
+            return Ok(DeliveryInfo::default());
+        };
+        Ok(DeliveryInfo {
+            status: Some(status),
+            error: (!error.is_empty()).then_some(error),
+            at: Some(at),
+        })
+    }
+
     pub async fn webhook_info(
         &self,
         source: &str,
@@ -160,55 +318,9 @@ impl SkillStore {
         if info.source.kind != SourceKind::Github {
             return Err(SkillError::InvalidSource);
         }
-        let ready = source_ready(&info);
         let row = self.stored_webhook(source).await?;
-        let (last_delivery_status, last_delivery_error, last_delivery_at) =
-            match self.last_webhook_delivery(source).await? {
-                Some((status, error, at)) => (
-                    Some(status),
-                    if error.is_empty() { None } else { Some(error) },
-                    Some(at),
-                ),
-                None => (None, None, None),
-            };
-        if let Some((revision, enabled, _workflow_path, branch, encrypted, updated_at)) = row {
-            let usable = crypto
-                .decrypt(&encrypted)
-                .is_ok_and(|secret| valid_secret(&secret));
-            if !valid_branch(&branch) {
-                return Err(SkillError::Integrity);
-            }
-            return Ok(WebhookPublic {
-                source: source.into(),
-                repository: info.source.repository,
-                revision,
-                configured: usable,
-                auto_update_enabled: enabled,
-                enabled: enabled && usable && ready,
-                ready,
-                needs_rekey: !usable,
-                branch,
-                updated_at,
-                last_delivery_status,
-                last_delivery_error,
-                last_delivery_at,
-            });
-        }
-        Ok(WebhookPublic {
-            source: source.into(),
-            repository: info.source.repository,
-            revision: 0,
-            configured: false,
-            auto_update_enabled: true,
-            enabled: false,
-            ready,
-            needs_rekey: false,
-            branch: String::new(),
-            updated_at: 0,
-            last_delivery_status,
-            last_delivery_error,
-            last_delivery_at,
-        })
+        let delivery = self.delivery_info(source).await?;
+        webhook_public(source, info, row, delivery, crypto)
     }
 
     /// Hand-owned write. The operator supplies one write-only secret through the
@@ -219,59 +331,14 @@ impl SkillStore {
         change: WebhookUpdate,
         crypto: &WebhookCrypto,
     ) -> Result<WebhookPublic> {
-        if !slug(source) || change.revision < 0 || !valid_branch(&change.branch) {
-            return Err(SkillError::InvalidSource);
-        }
+        validate_webhook_update(source, &change)?;
         let _lock = self.writes.lock().await;
         let info = self.info(source).await?;
-        if info.generation != change.source_generation {
-            return Err(SkillError::Conflict);
-        }
-        if info.source.kind != SourceKind::Github {
-            return Err(SkillError::InvalidSource);
-        }
+        validate_webhook_source(&info, &change)?;
         let old = self.stored_webhook(source).await?;
-        let encrypted = match (old.as_ref(), change.secret) {
-            (_, Some(secret)) if valid_secret(&secret) => crypto.encrypt(&secret),
-            (Some((_, _, _, _, previous, _)), None) => {
-                // A settings-only save also re-seals pre-fix ciphertext under
-                // the canonical raw service-token key without exposing it.
-                let saved = crypto.decrypt(previous)?;
-                crypto.encrypt(&saved)
-            }
-            _ => return Err(SkillError::InvalidSource),
-        };
-        if old
-            .as_ref()
-            .map_or(change.revision != 0, |row| row.0 != change.revision)
-        {
-            return Err(SkillError::Conflict);
-        }
-        let updated_at = time_now();
-        let sql = "INSERT INTO skill_webhook_configs (source_id,revision,enabled,workflow_path,branch,encrypted_secret,updated_at) VALUES ($1,1,$2,$3,$4,$5,$6) ON CONFLICT(source_id) DO UPDATE SET revision=skill_webhook_configs.revision+1,enabled=excluded.enabled,workflow_path=excluded.workflow_path,branch=excluded.branch,encrypted_secret=excluded.encrypted_secret,updated_at=excluded.updated_at WHERE skill_webhook_configs.revision=$7";
-        macro_rules! save {
-            ($pool:expr) => {
-                sqlx::query(sql)
-                    .bind(source)
-                    .bind(change.enabled)
-                    .bind("")
-                    .bind(&change.branch)
-                    .bind(&encrypted)
-                    .bind(updated_at)
-                    .bind(change.revision)
-                    .execute($pool)
-                    .await
-                    .map_err(|_| SkillError::Storage)?
-                    .rows_affected()
-            };
-        }
-        let affected = match &self.db {
-            Database::Postgres(pool) => save!(pool),
-            Database::Sqlite(pool) => save!(pool),
-        };
-        if affected != 1 {
-            return Err(SkillError::Conflict);
-        }
+        let encrypted = seal_webhook_secret(old.as_ref(), change.secret.as_deref(), crypto)?;
+        validate_webhook_revision(old.as_ref(), change.revision)?;
+        persist_webhook(&self.db, source, &change, &encrypted, time_now()).await?;
         self.webhook_info(source, crypto).await
     }
 
@@ -358,145 +425,263 @@ mod tests {
         SourceSpec,
         database::{Database, DatabaseSettings},
     };
+    use tokio::task::JoinHandle;
 
-    #[tokio::test]
-    async fn private_api_and_public_reader_use_the_same_raw_token_key() {
+    const TOKEN: &str = "synthetic-node-service-token-for-tests";
+    const SECRET: &str = "example-synthetic-webhook-secret-123456789";
+
+    struct WebhookFixture {
+        db: Database,
+        store: SkillStore,
+        generation: u64,
+    }
+
+    impl WebhookFixture {
+        async fn start() -> Self {
+            let db = test_database().await;
+            let store = SkillStore::new(db.clone());
+            let info = store.create(source_spec()).await.unwrap();
+            Self {
+                db,
+                store,
+                generation: info.generation,
+            }
+        }
+
+        fn update(&self, revision: i64, enabled: bool, secret: Option<&str>) -> WebhookUpdate {
+            WebhookUpdate {
+                revision,
+                source_generation: self.generation,
+                enabled,
+                branch: "main".into(),
+                secret: secret.map(str::to_owned),
+            }
+        }
+
+        async fn save(
+            &self,
+            crypto: &WebhookCrypto,
+            revision: i64,
+            enabled: bool,
+            secret: Option<&str>,
+        ) -> WebhookPublic {
+            self.store
+                .set_webhook("fixture", self.update(revision, enabled, secret), crypto)
+                .await
+                .unwrap()
+        }
+
+        async fn stored(&self) -> StoredConfig {
+            self.store.stored_webhook("fixture").await.unwrap().unwrap()
+        }
+
+        async fn info(&self, crypto: &WebhookCrypto) -> WebhookPublic {
+            self.store.webhook_info("fixture", crypto).await.unwrap()
+        }
+
+        async fn secret(&self, crypto: &WebhookCrypto) -> Option<Zeroizing<String>> {
+            self.store.webhook_secret("fixture", crypto).await.unwrap()
+        }
+
+        async fn close(self) {
+            self.db.close().await;
+        }
+    }
+
+    fn source_spec() -> SourceSpec {
+        SourceSpec {
+            id: "fixture".into(),
+            kind: SourceKind::Github,
+            repository: "Example/Skills".into(),
+            marketplace_root: String::new(),
+        }
+    }
+
+    async fn test_database() -> Database {
         let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
             .await
             .unwrap();
         db.initialize_empty().await.unwrap();
         db.prepare_webhooks().await.unwrap();
-        let store = SkillStore::new(db.clone());
-        let info = store
-            .create(SourceSpec {
-                id: "fixture".into(),
-                kind: SourceKind::Github,
-                repository: "Example/Skills".into(),
-                marketplace_root: String::new(),
-            })
-            .await
-            .unwrap();
-        let token = "synthetic-node-service-token-for-tests";
-        let router = crate::routes::router(store.clone(), token).unwrap();
+        db
+    }
+
+    async fn start_private_server(fixture: &WebhookFixture) -> (String, JoinHandle<()>) {
+        let router = crate::routes::router(fixture.store.clone(), TOKEN).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let address = listener.local_addr().unwrap().to_string();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let result = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
+        (address, server)
+    }
+
+    fn private_update_request(
+        client: &reqwest::Client,
+        address: &str,
+        generation: u64,
+        secret: &str,
+    ) -> reqwest::RequestBuilder {
+        client
             .put(format!(
                 "http://{address}/private/skills/sources/fixture/webhook"
             ))
-            .bearer_auth(token)
+            .bearer_auth(TOKEN)
             .header(
                 briareus_skills_contracts::SKILLS_OPERATOR_HEADER,
                 "a".repeat(64),
             )
             .json(&serde_json::json!({
-                "revision": 0,
-                "source_generation": info.generation,
-                "enabled": false,
-                "branch": "main",
-                "secret": "synthetic-signing-secret-for-routing-test-12345"
+                "revision": 0, "source_generation": generation,
+                "enabled": false, "branch": "main", "secret": secret
             }))
+    }
+
+    async fn send_update_request(address: &str, generation: u64, secret: &str) -> u16 {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        private_update_request(&client, address, generation, secret)
             .send()
             .await
-            .unwrap();
-        assert_eq!(result.status().as_u16(), 200);
-        let crypto = WebhookCrypto::from_service_token(token).unwrap();
-        let row = store.stored_webhook("fixture").await.unwrap().unwrap();
-        assert!(crypto.current.decrypt(&row.4).is_ok());
-        assert!(
-            store
-                .webhook_info("fixture", &crypto)
-                .await
-                .unwrap()
-                .configured
-        );
-        server.abort();
-        db.close().await;
+            .unwrap()
+            .status()
+            .as_u16()
     }
 
-    #[tokio::test]
-    async fn legacy_bearer_ciphertext_remains_usable_and_reseals_on_save() {
-        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
-            .await
-            .unwrap();
-        db.initialize_empty().await.unwrap();
-        db.prepare_webhooks().await.unwrap();
-        let store = SkillStore::new(db.clone());
-        let info = store
-            .create(SourceSpec {
-                id: "fixture".into(),
-                kind: SourceKind::Github,
-                repository: "Example/Skills".into(),
-                marketplace_root: String::new(),
-            })
-            .await
-            .unwrap();
-        let token = "synthetic-node-service-token-for-tests";
-        let old_crypto = WebhookCrypto::from_service_token(&format!("Bearer {token}")).unwrap();
-        let new_crypto = WebhookCrypto::from_service_token(token).unwrap();
-        let old = store
-            .set_webhook(
-                "fixture",
-                WebhookUpdate {
-                    revision: 0,
-                    source_generation: info.generation,
-                    enabled: false,
-                    branch: "main".into(),
-                    secret: Some("synthetic-signing-secret-for-migration-12345".into()),
-                },
-                &old_crypto,
-            )
-            .await
-            .unwrap();
-        let before = store.stored_webhook("fixture").await.unwrap().unwrap();
-        assert!(new_crypto.current.decrypt(&before.4).is_err());
-        assert!(new_crypto.legacy_bearer.decrypt(&before.4).is_ok());
-        assert!(
-            store
-                .webhook_info("fixture", &new_crypto)
-                .await
-                .unwrap()
-                .configured
-        );
-        let updated = store
-            .set_webhook(
-                "fixture",
-                WebhookUpdate {
-                    revision: old.revision,
-                    source_generation: info.generation,
-                    enabled: true,
-                    branch: "main".into(),
-                    secret: None,
-                },
-                &new_crypto,
-            )
-            .await
-            .unwrap();
-        assert!(updated.configured);
-        let after = store.stored_webhook("fixture").await.unwrap().unwrap();
-        assert!(new_crypto.current.decrypt(&after.4).is_ok());
-        assert!(old_crypto.current.decrypt(&after.4).is_err());
-        db.close().await;
+    async fn send_private_update(fixture: &WebhookFixture, secret: &str) -> (u16, JoinHandle<()>) {
+        let (address, server) = start_private_server(fixture).await;
+        (
+            send_update_request(&address, fixture.generation, secret).await,
+            server,
+        )
     }
 
-    #[test]
-    fn source_readiness_requires_enabled_current_content() {
-        let mut info = SourceInfo {
-            source: SourceSpec {
-                id: "fixture".into(),
-                kind: SourceKind::Github,
-                repository: "Example/Skills".into(),
-                marketplace_root: String::new(),
-            },
+    fn source_info() -> SourceInfo {
+        SourceInfo {
+            source: source_spec(),
             generation: 1,
             active: None,
             commit: None,
             settings: crate::Settings::default(),
-        };
+        }
+    }
+
+    fn assert_initial_state(initial: &WebhookPublic) {
+        assert!(initial.auto_update_enabled);
+        assert!(!initial.enabled);
+        assert!(!initial.ready);
+    }
+
+    fn assert_saved_state(status: &WebhookPublic) {
+        assert_eq!(status.repository, "Example/Skills");
+        assert!(!status.enabled);
+        assert!(!status.auto_update_enabled);
+        assert!(!status.ready);
+        assert!(status.configured);
+    }
+
+    fn assert_secret_not_serialized(status: &WebhookPublic, row: &StoredConfig) {
+        let public = serde_json::to_string(status).unwrap();
+        assert!(!public.contains("synthetic-webhook-secret"));
+        assert!(!row.4.contains("synthetic-webhook-secret"));
+    }
+
+    fn assert_legacy_ciphertext(
+        old_crypto: &WebhookCrypto,
+        new_crypto: &WebhookCrypto,
+        row: &StoredConfig,
+    ) {
+        assert!(old_crypto.current.decrypt(&row.4).is_ok());
+        assert!(new_crypto.current.decrypt(&row.4).is_err());
+        assert!(new_crypto.legacy_bearer.decrypt(&row.4).is_ok());
+    }
+
+    fn assert_resealed_ciphertext(
+        old_crypto: &WebhookCrypto,
+        new_crypto: &WebhookCrypto,
+        row: &StoredConfig,
+    ) {
+        assert!(new_crypto.current.decrypt(&row.4).is_ok());
+        assert!(old_crypto.current.decrypt(&row.4).is_err());
+    }
+
+    async fn assert_private_api_ciphertext(fixture: &WebhookFixture, crypto: &WebhookCrypto) {
+        let row = fixture.stored().await;
+        assert!(crypto.current.decrypt(&row.4).is_ok());
+        assert!(
+            fixture
+                .store
+                .webhook_info("fixture", crypto)
+                .await
+                .unwrap()
+                .configured
+        );
+    }
+
+    async fn assert_legacy_is_readable(fixture: &WebhookFixture, crypto: &WebhookCrypto) {
+        assert!(
+            fixture
+                .store
+                .webhook_info("fixture", crypto)
+                .await
+                .unwrap()
+                .configured
+        );
+    }
+
+    async fn assert_secret_roundtrip(fixture: &WebhookFixture, crypto: &WebhookCrypto) {
+        let secret = fixture.secret(crypto).await;
+        assert_eq!(secret.as_deref().map(String::as_str), Some(SECRET));
+    }
+
+    async fn assert_rotation_needs_rekey(fixture: &WebhookFixture) {
+        let different =
+            WebhookCrypto::from_service_token("different-service-token-12345678901234567890")
+                .unwrap();
+        let rotated = fixture.info(&different).await;
+        assert!(rotated.needs_rekey);
+        assert!(!rotated.enabled);
+        assert!(!rotated.configured);
+    }
+
+    async fn assert_legacy_reseal(fixture: &WebhookFixture) {
+        let old_crypto = WebhookCrypto::from_service_token(&format!("Bearer {TOKEN}")).unwrap();
+        let new_crypto = WebhookCrypto::from_service_token(TOKEN).unwrap();
+        let old = fixture
+            .save(
+                &old_crypto,
+                0,
+                false,
+                Some("synthetic-signing-secret-for-migration-12345"),
+            )
+            .await;
+        let before = fixture.stored().await;
+        assert_legacy_ciphertext(&old_crypto, &new_crypto, &before);
+        assert_legacy_is_readable(fixture, &new_crypto).await;
+        let updated = fixture.save(&new_crypto, old.revision, true, None).await;
+        assert!(updated.configured);
+        assert_resealed_ciphertext(&old_crypto, &new_crypto, &fixture.stored().await);
+    }
+
+    #[tokio::test]
+    async fn private_api_and_public_reader_use_the_same_raw_token_key() {
+        let fixture = WebhookFixture::start().await;
+        let (status, server) =
+            send_private_update(&fixture, "synthetic-signing-secret-for-routing-test-12345").await;
+        assert_eq!(status, 200);
+        let crypto = WebhookCrypto::from_service_token(TOKEN).unwrap();
+        assert_private_api_ciphertext(&fixture, &crypto).await;
+        server.abort();
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn legacy_bearer_ciphertext_remains_usable_and_reseals_on_save() {
+        let fixture = WebhookFixture::start().await;
+        assert_legacy_reseal(&fixture).await;
+        fixture.close().await;
+    }
+
+    #[test]
+    fn source_readiness_requires_enabled_current_content() {
+        let mut info = source_info();
         assert!(!source_ready(&info));
         info.active = Some("a".repeat(64));
         info.commit = Some("b".repeat(40));
@@ -508,67 +693,17 @@ mod tests {
 
     #[tokio::test]
     async fn cipher_and_metadata_hide_and_persist_secret() {
-        let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))
-            .await
-            .unwrap();
-        db.initialize_empty().await.unwrap();
-        db.prepare_webhooks().await.unwrap();
-        let store = SkillStore::new(db.clone());
-        let info = store
-            .create(SourceSpec {
-                id: "fixture".into(),
-                kind: SourceKind::Github,
-                repository: "Example/Skills".into(),
-                marketplace_root: String::new(),
-            })
-            .await
-            .unwrap();
+        let fixture = WebhookFixture::start().await;
         let crypto =
             WebhookCrypto::from_service_token("synthetic-service-token-12345678901234567890")
                 .unwrap();
-        let initial = store.webhook_info("fixture", &crypto).await.unwrap();
-        assert!(initial.auto_update_enabled);
-        assert!(!initial.enabled);
-        assert!(!initial.ready);
-        let status = store
-            .set_webhook(
-                "fixture",
-                WebhookUpdate {
-                    revision: 0,
-                    source_generation: info.generation,
-                    enabled: false,
-                    branch: "main".into(),
-                    secret: Some("example-synthetic-webhook-secret-123456789".into()),
-                },
-                &crypto,
-            )
-            .await
-            .unwrap();
-        assert_eq!(status.repository, "Example/Skills");
-        assert!(!status.enabled);
-        assert!(!status.auto_update_enabled);
-        assert!(!status.ready);
-        assert!(status.configured);
-        let public = serde_json::to_string(&status).unwrap();
-        assert!(!public.contains("synthetic-webhook-secret"));
-        let row = store.stored_webhook("fixture").await.unwrap().unwrap();
-        assert!(!row.4.contains("synthetic-webhook-secret"));
-        assert_eq!(
-            store
-                .webhook_secret("fixture", &crypto)
-                .await
-                .unwrap()
-                .as_deref()
-                .map(String::as_str),
-            Some("example-synthetic-webhook-secret-123456789")
-        );
-        let different =
-            WebhookCrypto::from_service_token("different-service-token-12345678901234567890")
-                .unwrap();
-        let rotated = store.webhook_info("fixture", &different).await.unwrap();
-        assert!(rotated.needs_rekey);
-        assert!(!rotated.enabled);
-        assert!(!rotated.configured);
-        db.close().await;
+        assert_initial_state(&fixture.info(&crypto).await);
+        let status = fixture.save(&crypto, 0, false, Some(SECRET)).await;
+        assert_saved_state(&status);
+        let row = fixture.stored().await;
+        assert_secret_not_serialized(&status, &row);
+        assert_secret_roundtrip(&fixture, &crypto).await;
+        assert_rotation_needs_rekey(&fixture).await;
+        fixture.close().await;
     }
 }

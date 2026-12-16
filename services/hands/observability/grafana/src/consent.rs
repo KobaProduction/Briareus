@@ -59,58 +59,78 @@ fn approval_confirmed(result: &ElicitResult) -> bool {
             .and_then(Value::as_bool)
             == Some(true)
 }
-// Show a bounded, allowlisted target preview without copying raw mutation
-// payloads, query text, credentials, or arbitrary nested JSON into the UI.
+const MAX_PREVIEW_FIELDS: usize = 8;
+const MAX_PREVIEW_CHARS: usize = 96;
+
+// Safe projection is shared by MCP Apps cards and inline proposals. Raw arguments
+// never cross the consent presentation boundary.
+#[derive(Default)]
+struct SafePreview(Vec<Value>);
+
+impl SafePreview {
+    fn push(&mut self, label: &str, value: Option<&Value>) {
+        if self.0.len() >= MAX_PREVIEW_FIELDS {
+            return;
+        }
+        let text = match value {
+            Some(Value::String(value)) => value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_PREVIEW_CHARS)
+                .collect(),
+            Some(Value::Bool(value)) => if *value { "да" } else { "нет" }.to_owned(),
+            Some(Value::Number(value)) => value.to_string(),
+            _ => String::new(),
+        };
+        if !text.trim().is_empty() {
+            self.0.push(json!({"label": label, "value": text}));
+        }
+    }
+
+    fn targets(&mut self, args: &serde_json::Map<String, Value>) {
+        for (key, label) in [
+            ("title", "Название"),
+            ("uid", "UID"),
+            ("dashboardUid", "UID дашборда"),
+            ("folderUid", "Папка"),
+            ("datasourceUid", "Источник данных"),
+            ("ruleUid", "Правило"),
+            ("name", "Имя"),
+            ("id", "ID"),
+            ("expectedResourceVersion", "Версия"),
+            ("overwrite", "Перезапись"),
+        ] {
+            self.push(label, args.get(key));
+        }
+    }
+
+    fn dashboard(&mut self, args: &serde_json::Map<String, Value>) {
+        if let Some(value) = args.get("dashboard").and_then(Value::as_object) {
+            self.push("Дашборд", value.get("title"));
+            self.push("UID дашборда", value.get("uid"));
+        }
+    }
+
+    fn patch_count(&mut self, args: &serde_json::Map<String, Value>) {
+        for key in ["patches", "jsonPathPatches", "operations"] {
+            if let Some(changes) = args.get(key).and_then(Value::as_array) {
+                self.push("Количество изменений", Some(&json!(changes.len())));
+                break;
+            }
+        }
+    }
+}
+
+// Show only bounded, allowlisted target fields; never echo raw mutation content.
 fn approval_preview(request: &CallToolRequestParams) -> Vec<Value> {
     let Some(args) = request.arguments.as_ref() else {
         return Vec::new();
     };
-    let mut fields = Vec::new();
-    let mut add = |label: &str, value: Option<&Value>| {
-        if fields.len() >= 8 {
-            return;
-        }
-        let text = match value {
-            Some(Value::String(s)) => s.chars().filter(|c| !c.is_control()).take(96).collect(),
-            Some(Value::Bool(v)) => {
-                if *v {
-                    "да".to_owned()
-                } else {
-                    "нет".to_owned()
-                }
-            }
-            Some(Value::Number(v)) => v.to_string(),
-            _ => String::new(),
-        };
-        if !text.trim().is_empty() {
-            fields.push(json!({"label":label,"value":text}));
-        }
-    };
-    for (key, label) in [
-        ("title", "Название"),
-        ("uid", "UID"),
-        ("dashboardUid", "UID дашборда"),
-        ("folderUid", "Папка"),
-        ("datasourceUid", "Источник данных"),
-        ("ruleUid", "Правило"),
-        ("name", "Имя"),
-        ("id", "ID"),
-        ("expectedResourceVersion", "Версия"),
-        ("overwrite", "Перезапись"),
-    ] {
-        add(label, args.get(key));
-    }
-    if let Some(dashboard) = args.get("dashboard").and_then(Value::as_object) {
-        add("Дашборд", dashboard.get("title"));
-        add("UID дашборда", dashboard.get("uid"));
-    }
-    for key in ["patches", "jsonPathPatches", "operations"] {
-        if let Some(changes) = args.get(key).and_then(Value::as_array) {
-            add("Количество изменений", Some(&json!(changes.len())));
-            break;
-        }
-    }
-    fields
+    let mut preview = SafePreview::default();
+    preview.targets(args);
+    preview.dashboard(args);
+    preview.patch_count(args);
+    preview.0
 }
 
 /// Project a bounded account identifier consistently across the agent
@@ -160,6 +180,66 @@ fn consent_message(request: &CallToolRequestParams) -> String {
         request.name, safe_account
     )
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ApprovalPresentation {
+    PreferApp,
+    PreferForm,
+}
+
+fn has_approval_response(request: &CallToolRequestParams) -> bool {
+    request.request_state.is_some() || request.input_responses.is_some()
+}
+
+fn can_request_app(request: &CallToolRequestParams, context: &RequestContext<RoleServer>) -> bool {
+    !has_approval_response(request) && ConsentChallenges::supports_apps(context)
+}
+
+fn supports_form(context: &RequestContext<RoleServer>) -> bool {
+    let version = context.protocol_version();
+    context
+        .client_capabilities()
+        .as_ref()
+        .and_then(|caps| caps.elicitation.as_ref())
+        .is_some_and(|caps| {
+            version
+                .as_ref()
+                .is_some_and(|v| *v < ProtocolVersion::V_2025_11_25)
+                || caps.form.is_some()
+        })
+}
+
+fn app_response(request: &CallToolRequestParams, nonce: &str) -> Decision {
+    let metadata = MetaObject(
+        json!({
+            "ui":{"resourceUri":APPROVAL_URI},
+            "grafanaApproval":{"nonce":nonce,"preview":approval_preview(request)}
+        })
+        .as_object()
+        .expect("fixed approval metadata")
+        .clone(),
+    );
+    let summary = json!({
+        "status":"approval_required", "executed":false,
+        "tool":request.name,
+        "account_id":approval_account_id(request, "unresolved"),
+        "message":"Awaiting the user's decision in the Grafana approval card. No provider operation has executed."
+    });
+    Decision::Pending(CallToolResponse::Complete(
+        CallToolResult::structured(json!({"result":summary})).with_meta(Some(metadata)),
+    ))
+}
+
+fn form_approval_confirmed(request: &CallToolRequestParams) -> bool {
+    let Some(responses) = request.input_responses.as_ref() else {
+        return false;
+    };
+    responses.len() == 1
+        && responses
+            .get("approval")
+            .and_then(|value| serde_json::from_value::<ElicitResult>(value.clone()).ok())
+            .is_some_and(|result| approval_confirmed(&result))
+}
+
 impl ConsentChallenges {
     async fn issue(&self, request: &CallToolRequestParams, revision: i32) -> Option<String> {
         let digest = digest(request, revision)?;
@@ -191,21 +271,16 @@ impl ConsentChallenges {
         challenge.expires > Instant::now() && digest(request, revision) == Some(challenge.digest)
     }
     async fn resume(&self, request: &CallToolRequestParams, revision: i32) -> Decision {
-        let (Some(nonce), Some(responses)) = (
-            request.request_state.as_deref(),
-            request.input_responses.as_ref(),
-        ) else {
+        let Some(nonce) = request.request_state.as_deref() else {
             return Decision::Denied("Incomplete Grafana approval response");
         };
+        if request.input_responses.is_none() {
+            return Decision::Denied("Incomplete Grafana approval response");
+        }
         if !self.consume(nonce, request, revision).await {
             return Decision::Denied("Grafana approval expired, changed or already used");
         }
-        let approved = responses.len() == 1
-            && responses
-                .get("approval")
-                .and_then(|v| serde_json::from_value::<ElicitResult>(v.clone()).ok())
-                .is_some_and(|result| approval_confirmed(&result));
-        if approved {
+        if form_approval_confirmed(request) {
             Decision::Approved
         } else {
             Decision::Denied("Grafana operation was not approved by the user")
@@ -242,9 +317,18 @@ impl ConsentChallenges {
         })
     }
 
+    async fn store_app_request(&self, nonce: &str, request: &CallToolRequestParams) -> bool {
+        let mut pending = self.pending.lock().await;
+        let Some(entry) = pending.get_mut(nonce) else {
+            return false;
+        };
+        entry.app_request = Some(request.clone());
+        entry.expires = Instant::now() + APP_PENDING_TTL;
+        true
+    }
+
     async fn request_app(&self, request: &CallToolRequestParams, revision: i32) -> Decision {
-        // Bounded full-request storage and a widget-only nonce keep the
-        // write intent out of the model's follow-up arguments.
+        // Retain a bounded exact request, never a mutable widget-supplied payload.
         if !serde_json::to_vec(request).is_ok_and(|bytes| bytes.len() <= MAX_APP_ARGS_BYTES) {
             return Decision::Denied(
                 "Grafana approval request is too large for an in-chat confirmation",
@@ -253,30 +337,10 @@ impl ConsentChallenges {
         let Some(nonce) = self.issue(request, revision).await else {
             return Decision::Denied("Grafana approval capacity exceeded; retry later");
         };
-        let mut pending = self.pending.lock().await;
-        let Some(entry) = pending.get_mut(&nonce) else {
+        if !self.store_app_request(&nonce, request).await {
             return Decision::Denied("Grafana approval unavailable");
-        };
-        entry.app_request = Some(request.clone());
-        entry.expires = Instant::now() + APP_PENDING_TTL;
-        let metadata = MetaObject(
-            json!({
-                "ui":{"resourceUri":APPROVAL_URI},
-                "grafanaApproval":{"nonce":nonce,"preview":approval_preview(request)}
-            })
-            .as_object()
-            .expect("fixed approval metadata")
-            .clone(),
-        );
-        let safe_account = approval_account_id(request, "unresolved");
-        let summary = json!({
-            "status":"approval_required", "executed":false,
-            "tool":request.name, "account_id":safe_account,
-            "message":"Awaiting the user's decision in the Grafana approval card. No provider operation has executed."
-        });
-        Decision::Pending(CallToolResponse::Complete(
-            CallToolResult::structured(json!({"result":summary})).with_meta(Some(metadata)),
-        ))
+        }
+        app_response(request, &nonce)
     }
 
     pub(crate) async fn consume_app(&self, nonce: &str) -> Option<(CallToolRequestParams, i32)> {
@@ -313,58 +377,54 @@ impl ConsentChallenges {
             Decision::Denied("Grafana operation was not approved by the user")
         }
     }
+    async fn request_form(
+        &self,
+        request: &CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+        revision: i32,
+    ) -> Decision {
+        let message = consent_message(request);
+        if context
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+        {
+            self.request_modern(request, revision, &message).await
+        } else {
+            Self::request_legacy(context, &message).await
+        }
+    }
+
+    async fn unavailable_form(
+        &self,
+        request: &CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+        revision: i32,
+    ) -> Decision {
+        if can_request_app(request, context) {
+            return self.request_app(request, revision).await;
+        }
+        Decision::Denied(
+            "Grafana Ask requires MCP form elicitation, which this client does not advertise. ChatGPT's native write-tool confirmation is a separate client permission and cannot be verified as Grafana consent. The administrator may explicitly allow this operation in Briareus Control Panel if they trust the client's own write-approval controls.",
+        )
+    }
+
     pub(crate) async fn check(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
         revision: i32,
-        prefer_app: bool,
+        presentation: ApprovalPresentation,
     ) -> Decision {
-        // Ask + Inline keeps the native MCP Apps card when supported. Do not
-        // replace it with an agent-message proposal or a form-only fallback.
-        if prefer_app
-            && Self::supports_apps(context)
-            && request.request_state.is_none()
-            && request.input_responses.is_none()
-        {
+        if presentation == ApprovalPresentation::PreferApp && can_request_app(request, context) {
             return self.request_app(request, revision).await;
         }
-        let version = context.protocol_version();
-        let capabilities = context.client_capabilities();
-        // An in-band input_required response is not a request for ChatGPT's
-        // native *tool-call* approval. On either protocol era, first verify
-        // that this caller actually advertises MCP form elicitation. Without
-        // this check, modern callers lacking it get a transport-level
-        // UNAVAILABLE error rather than a standard, actionable tool denial.
-        let form_supported = capabilities
-            .as_ref()
-            .and_then(|c| c.elicitation.as_ref())
-            .is_some_and(|c| {
-                version
-                    .as_ref()
-                    .is_some_and(|v| *v < ProtocolVersion::V_2025_11_25)
-                    || c.form.is_some()
-            });
-        if !form_supported {
-            if request.request_state.is_none()
-                && request.input_responses.is_none()
-                && Self::supports_apps(context)
-            {
-                return self.request_app(request, revision).await;
-            }
-            return Decision::Denied(
-                "Grafana Ask requires MCP form elicitation, which this client does not advertise. ChatGPT's native write-tool confirmation is a separate client permission and cannot be verified as Grafana consent. The administrator may explicitly allow this operation in Briareus Control Panel if they trust the client's own write-approval controls.",
-            );
+        if !supports_form(context) {
+            return self.unavailable_form(request, context, revision).await;
         }
-        if request.request_state.is_some() || request.input_responses.is_some() {
+        if has_approval_response(request) {
             return self.resume(request, revision).await;
         }
-        let message = consent_message(request);
-        if version.is_some_and(|v| v >= ProtocolVersion::V_2026_07_28) {
-            self.request_modern(request, revision, &message).await
-        } else {
-            Self::request_legacy(context, &message).await
-        }
+        self.request_form(request, context, revision).await
     }
 }
 
@@ -389,14 +449,18 @@ mod tests {
         assert!(!rendered.contains("sensitive"));
     }
 
-    #[test]
-    fn approval_surfaces_share_the_same_bounded_account_identifier() {
-        let request = CallToolRequestParams::new("grafana_update_dashboard").with_arguments(
+    fn account_projection_request() -> CallToolRequestParams {
+        CallToolRequestParams::new("grafana_update_dashboard").with_arguments(
             serde_json::from_value(json!({
                 "account_id":"account_name.42!@#$", "credential":"private-token"
             }))
             .unwrap(),
-        );
+        )
+    }
+
+    #[test]
+    fn approval_surfaces_share_the_same_bounded_account_identifier() {
+        let request = account_projection_request();
         assert_eq!(approval_account_id(&request, ""), "account_name.42");
         assert_eq!(
             approval_account_id(&request, "unresolved"),
@@ -431,26 +495,43 @@ mod tests {
         assert!(store.consume_app(&nonce).await.is_none());
     }
 
-    #[tokio::test]
-    async fn one_use_bound_to_exact_arguments_and_revision() {
-        let store = ConsentChallenges::default();
+    fn dashboard_consent_request() -> CallToolRequestParams {
         let mut request = CallToolRequestParams::new("grafana_update_dashboard");
         request.arguments =
             Some(serde_json::from_value(json!({"account_id":"first","title":"A"})).unwrap());
+        request
+    }
+
+    #[tokio::test]
+    async fn revision_mismatch_consumes_challenge() {
+        let store = ConsentChallenges::default();
+        let request = dashboard_consent_request();
         let token = store.issue(&request, 7).await.unwrap();
         assert!(!store.consume(&token, &request, 8).await);
         assert!(!store.consume(&token, &request, 7).await);
-        let next = store.issue(&request, 7).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn argument_mismatch_consumes_challenge() {
+        let store = ConsentChallenges::default();
+        let request = dashboard_consent_request();
+        let token = store.issue(&request, 7).await.unwrap();
         let mut other = request.clone();
         other
             .arguments
             .as_mut()
             .unwrap()
             .insert("account_id".into(), json!("second"));
-        assert!(!store.consume(&next, &other, 7).await);
-        assert!(!store.consume(&next, &request, 7).await);
-        let next = store.issue(&request, 7).await.unwrap();
-        assert!(store.consume(&next, &request, 7).await);
-        assert!(!store.consume(&next, &request, 7).await);
+        assert!(!store.consume(&token, &other, 7).await);
+        assert!(!store.consume(&token, &request, 7).await);
+    }
+
+    #[tokio::test]
+    async fn successful_challenge_is_single_use() {
+        let store = ConsentChallenges::default();
+        let request = dashboard_consent_request();
+        let token = store.issue(&request, 7).await.unwrap();
+        assert!(store.consume(&token, &request, 7).await);
+        assert!(!store.consume(&token, &request, 7).await);
     }
 }

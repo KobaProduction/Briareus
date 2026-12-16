@@ -55,9 +55,51 @@ to Rust. See [upstream port inventory](https://github.com/KobaProduction/Briareu
   capability-checked MCP App resource.
 - List configured Briareus accounts and their safe connection metadata.
 
-The 145 registered tools cover all 142 upstream tool names; many implement
+The 149 registered tools cover all 142 upstream tool names; many implement
 restricted subsets. No arbitrary HTTP method/path or arbitrary SQL is exposed. Datasource credentials
 are not accepted; configure them in Grafana UI. Tool-name coverage is complete; full behavior parity and release acceptance remain incomplete.
+
+## Grafana 13 alert notifications (Briareus #618)
+
+The Hand exposes four native MCP tools in the existing **Alerting** module:
+
+- `grafana_notification_templates`: list/get named template groups from the
+  selected Grafana account and namespace (`default`, `org-N`, `stacks-N`).
+- `grafana_notification_template_preview`: validate/render an **unsaved**
+  Grafana Go template against 1–16 bounded synthetic `firing`/`resolved` alerts,
+  including groups. It uses Grafana's own templates-test endpoint; no active
+  alert rule, notification routing or saved configuration is modified.
+- `grafana_notification_templates_write`: create, update and delete named
+  template groups, with an explicit caller confirmation. Updates require a
+  current `metadata.resourceVersion`, checked by the provider atomically on PUT;
+  deletion has a freshness preflight, not a provider-side atomic CAS.
+- `grafana_test_contact_point`: send a **marked synthetic test** to one existing
+  receiver and one chosen saved integration UID. Choose the receiver UID using
+  the expanded `grafana_alerting_manage_routing` read operations `list_receivers`
+  and `get_receiver` (these only expose safe metadata). The test POST references
+  the saved integration without returning or transmitting its secret settings.
+  The Hand returns provider acceptance, **not confirmation of Telegram delivery**.
+  A supplied UUID request ID is fenced against accidental repetition within the
+  running Hand, and an ambiguous send result is never retried automatically;
+  no cross-restart exactly-once guarantee is claimed.
+
+The core Alerting module publishes the four tools, but **write execution
+is denied by default**. The Hand rechecks its authoritative revisioned
+Deny/Ask/Allow policy, disabled-tool overrides and any interactive approval on
+invocation, and requires a separate `confirm: true` for writes. Grafana's
+provider RBAC still controls template read/write/delete, template preview,
+and `alert.notifications.receivers.test:create`. Sender identity, existing
+receiver and integration selection and an unambiguous synthetic payload are
+required. No arbitrary HTTP, bot token, webhook credentials, source alert rule
+mutation or separate Alerts Hand is introduced.
+
+The Grafana 13 notification resources use
+`/apis/notifications.alerting.grafana.app/v1beta1/namespaces/{namespace}/...`;
+preview uses the distinct `/api/alertmanager/grafana/config/api/v1/templates/test`.
+Version 13.0.2 is the requested target. The in-memory/provider fixture and
+Rust wire contracts do not prove the configured service account's actual RBAC,
+the installed Grafana release's preview behavior or physical message receipt.
+No live test notification is sent during automated validation.
 
 ## Runtime policy and safety
 
@@ -77,8 +119,8 @@ owns the classified catalog and common admission predicate. `tools/list`
 publishes **all read/write tools in enabled modules**, independently of
 write permissions and individual tool-execution exclusions. Disabled modules
 remove every one of their tools from discovery. The current default modules
-publish 31 tools (24 allowed reads and seven denied writes), not the complete
-145-tool inventory. `tools/call` checks current policy and rejects disabled
+publish 35 tools (26 allowed reads and nine denied writes), not the complete
+149-tool inventory. `tools/call` checks current policy and rejects disabled
 modules, forbidden individual tools and unapproved writes before contacting
 Grafana. In Ask mode an eligible write requires an interactive consent response: declared
 MCP form Elicitation is used when supported, otherwise clients advertising
@@ -105,8 +147,8 @@ The connection editor shows compact rows for enabled modules; disabled modules
 are available only under expandable **Add modules**, and per-tool overrides
 appear within an expanded enabled module. Each edit is revision-checked and
 automatically saved; stale revisions require reload. The owner inventory
-remains 145 tools. The default 8 modules publish 31 tools (24 allowed reads,
-seven visible but denied writes) for ordinary clients. When Ask is active,
+remains 149 tools. The default 8 modules publish 35 tools (26 allowed reads,
+nine visible but denied writes) for ordinary clients. When Ask is active,
 MCP Apps-capable clients additionally receive one **app-only** completion tool
 that must remain hidden from the model. Individual execution denials do not
 hide tools in enabled modules. Changes to tool visibility require the MCP
@@ -188,8 +230,8 @@ cargo build --locked
 
 The native `tests/native_wire.rs` suite launches the real Grafana Rust
 binary with isolated SQLite policy stores, an in-process synthetic provider,
-private account lookup and optional OTLP collector. Its 17 integrated tests
-replace the retired Python contract groups: all 145 MCP tools, provider
+private account lookup and optional OTLP collector. Its 27 integrated tests
+replace the retired Python contract groups: all 149 MCP tools, provider
 read/write routes, dashboard v2, revision/preflight checks, safe datasource
 schemas, alerting, OnCall origin restrictions, SQL, notebook/incident writes,
 MCP App, Assistant and correlated telemetry. It exercises both all-enabled

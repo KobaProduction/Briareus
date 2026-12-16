@@ -44,6 +44,49 @@ pub(super) struct SessionBoundary {
     closed: watch::Sender<bool>,
 }
 
+fn expire_idle_sessions(state: &mut State, now: Instant) {
+    state
+        .owners
+        .retain(|_, entry| now.duration_since(entry.last_used) < IDLE_TTL);
+}
+
+fn touch_owned_session(
+    state: &mut State,
+    id: &str,
+    owner: &SessionOwner,
+    now: Instant,
+) -> Result<(), StatusCode> {
+    let record = state
+        .owners
+        .get_mut(id)
+        .filter(|record| &record.owner == owner)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    record.last_used = now;
+    Ok(())
+}
+
+fn reserve_new_session(state: &mut State) -> Result<(), StatusCode> {
+    if state.owners.len() + state.pending >= MAX_SESSIONS {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.pending += 1;
+    Ok(())
+}
+
+fn new_admission(
+    boundary: &Arc<SessionBoundary>,
+    id: Option<&str>,
+    owner: &SessionOwner,
+    reserved: bool,
+) -> Admission {
+    Admission {
+        boundary: boundary.clone(),
+        id: id.map(str::to_owned),
+        owner: owner.clone(),
+        reserved,
+    }
+}
+
 impl SessionBoundary {
     pub(super) fn new() -> Self {
         Self {
@@ -72,29 +115,14 @@ impl SessionBoundary {
             .lock()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let now = Instant::now();
-        state
-            .owners
-            .retain(|_, entry| now.duration_since(entry.last_used) < IDLE_TTL);
-        let reserve = id.is_none() && *method == Method::POST;
-        if let Some(id) = id {
-            let record = state
-                .owners
-                .get_mut(id)
-                .filter(|r| &r.owner == owner)
-                .ok_or(StatusCode::NOT_FOUND)?;
-            record.last_used = now;
-        } else if reserve {
-            if state.owners.len() + state.pending >= MAX_SESSIONS {
-                return Err(StatusCode::SERVICE_UNAVAILABLE);
-            }
-            state.pending += 1;
+        expire_idle_sessions(&mut state, now);
+        let reserved = id.is_none() && *method == Method::POST;
+        match id {
+            Some(id) => touch_owned_session(&mut state, id, owner, now)?,
+            None if reserved => reserve_new_session(&mut state)?,
+            None => {}
         }
-        Ok(Admission {
-            boundary: self.clone(),
-            id: id.map(str::to_owned),
-            owner: owner.clone(),
-            reserved: reserve,
-        })
+        Ok(new_admission(self, id, owner, reserved))
     }
 }
 
@@ -113,6 +141,49 @@ impl Drop for Admission {
         }
     }
 }
+fn complete_existing_session(
+    state: &mut State,
+    id: &str,
+    returned: Option<&str>,
+    status: StatusCode,
+    method: &Method,
+) -> Result<(), StatusCode> {
+    if returned.is_some_and(|returned| returned != id) {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    if status == StatusCode::NOT_FOUND || (*method == Method::DELETE && status.is_success()) {
+        state.owners.remove(id);
+    }
+    Ok(())
+}
+
+fn complete_new_session(
+    state: &mut State,
+    owner: &SessionOwner,
+    returned: Option<&str>,
+    status: StatusCode,
+    method: &Method,
+) -> Result<(), StatusCode> {
+    let Some(id) = returned else {
+        return Ok(());
+    };
+    if *method != Method::POST
+        || !status.is_success()
+        || state.owners.contains_key(id)
+        || state.owners.len() >= MAX_SESSIONS
+    {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    state.owners.insert(
+        id.to_owned(),
+        OwnerRecord {
+            owner: owner.clone(),
+            last_used: Instant::now(),
+        },
+    );
+    Ok(())
+}
+
 impl Admission {
     pub(super) fn complete(
         mut self,
@@ -132,30 +203,9 @@ impl Admission {
         if *self.boundary.closed.borrow() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        if let Some(id) = self.id.as_deref() {
-            if returned.is_some_and(|returned| returned != id) {
-                return Err(StatusCode::BAD_GATEWAY);
-            }
-            if status == StatusCode::NOT_FOUND || (*method == Method::DELETE && status.is_success())
-            {
-                state.owners.remove(id);
-            }
-        } else if let Some(id) = returned {
-            if *method != Method::POST
-                || !status.is_success()
-                || state.owners.contains_key(id)
-                || state.owners.len() >= MAX_SESSIONS
-            {
-                return Err(StatusCode::BAD_GATEWAY);
-            }
-            state.owners.insert(
-                id.to_owned(),
-                OwnerRecord {
-                    owner: self.owner.clone(),
-                    last_used: Instant::now(),
-                },
-            );
+        match self.id.as_deref() {
+            Some(id) => complete_existing_session(&mut state, id, returned, status, method),
+            None => complete_new_session(&mut state, &self.owner, returned, status, method),
         }
-        Ok(())
     }
 }
