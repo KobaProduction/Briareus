@@ -24,10 +24,7 @@ pub struct Analyzer {
 }
 
 fn needs_catalog_refresh(name: &str) -> bool {
-    matches!(
-        name,
-        "search_tools" | "check_tools" | "list_tool_groups" | "load_tool_group"
-    )
+    name == "diagnostics"
 }
 
 fn project_text_content(content: &mut ContentBlock) -> Result<(), ErrorData> {
@@ -548,11 +545,13 @@ mod tests {
         async fn assert_initial_catalog(&self) {
             let tools = self.client.peer().list_all_tools().await.unwrap();
             assert!(tools.iter().any(|tool| tool.name == "list_actions"));
+            assert!(tools.iter().any(|tool| tool.name == "diagnostics"));
             assert!(!tools.iter().any(|tool| tool.name == "list_functions"));
+            assert!(!tools.iter().any(|tool| tool.name == "load_tool_group"));
             let missing = self
                 .structured(
-                    "check_tools",
-                    json!({"tools":"get_firmware_guid_relations"}),
+                    "diagnostics",
+                    json!({"topic":"check","subject":"get_firmware_guid_relations"}),
                 )
                 .await;
             assert_eq!(
@@ -561,16 +560,42 @@ mod tests {
             );
         }
 
+        async fn assert_retired_and_incomplete_calls_never_reach_native(&self) {
+            let count = self.native.calls.load(Ordering::SeqCst);
+            let rejected = [
+                ("load_tool_group", json!({"group":"analysis"})),
+                ("list_tool_groups", json!({})),
+                ("check_tools", json!({"tools":"list_actions"})),
+                ("list_actions", json!({"project_id":"alpha"})),
+            ];
+            for (name, args) in rejected {
+                let response = self
+                    .client
+                    .peer()
+                    .call_tool(Self::request(name, args))
+                    .await;
+                assert!(
+                    response.is_err() || response.is_ok_and(|value| value.is_error == Some(true))
+                );
+            }
+            assert_eq!(self.native.calls.load(Ordering::SeqCst), count);
+        }
+
         async fn assert_catalog_added(&self) {
             self.native.catalog_generation.store(1, Ordering::SeqCst);
             let found = self
-                .structured("search_tools", json!({"query":"firmware_guid_relations"}))
+                .structured(
+                    "diagnostics",
+                    json!({"topic":"search","subject":"firmware_guid_relations"}),
+                )
                 .await;
             assert_eq!(found["matches"][0]["name"], "get_firmware_guid_relations");
         }
 
         async fn assert_group_views(&self) {
-            let groups = self.structured("list_tool_groups", json!({})).await;
+            let groups = self
+                .structured("diagnostics", json!({"topic":"capabilities"}))
+                .await;
             assert!(
                 groups["groups"]
                     .as_array()
@@ -578,10 +603,20 @@ mod tests {
                     .iter()
                     .any(Self::contains_guid_tool)
             );
-            let group = self
-                .structured("load_tool_group", json!({"group":"analysis"}))
+            self.assert_public_help().await;
+        }
+
+        async fn assert_public_help(&self) {
+            let help = self
+                .structured(
+                    "diagnostics",
+                    json!({
+                        "topic":"help", "subject":"get_firmware_guid_relations"
+                    }),
+                )
                 .await;
-            assert!(Self::contains_guid_tool(&group));
+            assert_eq!(help["owner"], "ghidra");
+            assert_eq!(help["name"], "get_firmware_guid_relations");
         }
 
         fn contains_guid_tool(group: &Value) -> bool {
@@ -596,8 +631,8 @@ mod tests {
             self.native.catalog_generation.store(0, Ordering::SeqCst);
             let removed = self
                 .structured(
-                    "check_tools",
-                    json!({"tools":"get_firmware_guid_relations"}),
+                    "diagnostics",
+                    json!({"topic":"check","subject":"get_firmware_guid_relations"}),
                 )
                 .await;
             assert_eq!(
@@ -666,6 +701,9 @@ mod tests {
     async fn two_independent_mcp_services_forward_once_and_keep_concurrency() {
         let fixture = WireFixture::start().await;
         fixture.assert_initial_catalog().await;
+        fixture
+            .assert_retired_and_incomplete_calls_never_reach_native()
+            .await;
         fixture.assert_catalog_added().await;
         fixture.assert_group_views().await;
         fixture

@@ -23,10 +23,15 @@ Report unresolved native analysis; do not invent recovery algorithms.
    `open_project_program(project_id, path)` for the existing artifact.
    Losing a worker handle is **not** evidence that the saved program is gone.
    Reimport only on actual missing/corrupt persistent program evidence.
-4. Use `list_tool_groups` and discover schemas at call time. The native
-   Rust runtime publishes implemented categories eagerly;
-   `load_tool_group(group)` reports already available tools. Older deployed
-   versions may lazy-load groups. Do not invent unavailable tools.
+4. Inspect the published tools at call time. Use `diagnostics(topic="capabilities")`
+   for currently available groups, `diagnostics(topic="help", subject="<tool>")`
+   for a specific schema, and `diagnostics(topic="search", subject="<query>")`
+   to find operations. `diagnostics(topic="check", subject="tool1,tool2")`
+   checks current publication, not permissions. The old `list_tool_groups`,
+   `load_tool_group`, `search_tools`, `check_tools` and
+   `get_analysis_vocabulary` public entries are retired; refresh the MCP
+   client catalog instead of calling an obsolete method. The native Ghidra
+   Hand still owns its separate internal catalog.
 
 ## Analyzer-G action nodes, high and low views
 

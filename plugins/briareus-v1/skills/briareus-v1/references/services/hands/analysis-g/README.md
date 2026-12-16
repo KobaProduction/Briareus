@@ -23,12 +23,19 @@ Ghidra Hand exposes native names through its ordinary `/mcp`.
 Analyzer-G maps those names, for example `list_functions` to
 `list_actions`, without exposing an additional native MCP endpoint.
 Project lifecycle, transfer, supervisor and job APIs are forwarded to
-the sole Ghidra owner. Catalog search and terminology are presentation
-operations over the projected public catalog. Direct synchronous script
-execution is not a public capability: only Ghidra-owned managed job tools
-may execute scripts, subject to their native authorization. MCP `tools/list`
-and explicit catalog discovery (`search_tools`, `check_tools`, `list_tool_groups`,
-`load_tool_group`) refresh it from the current Ghidra Hand. A rolling
+the sole Ghidra owner. Read-only catalog search, vocabulary and capability
+inspection are exposed through `diagnostics(topic, subject?, limit?)`:
+`topic=capabilities|vocabulary|help|search|check`. `help` accepts an exact
+published tool name; `search` accepts a bounded query; `check` accepts a
+comma-separated list of names. The previous `search_tools`, `check_tools`,
+`list_tool_groups`, `load_tool_group` and `get_analysis_vocabulary` public
+entries are retired; stale client calls are rejected before native dispatch.
+`load_tool_group` was not lazy loading: the catalog is eager. The Ghidra
+Hand's native catalog remains unchanged. Required project and program selectors
+are enforced before forwarding, with no silent current-program fallback.
+Direct synchronous script execution is not public: only Ghidra-owned managed
+job tools may execute scripts, subject to native authorization. MCP `tools/list`
+and public `diagnostics` refresh from the current Ghidra Hand. A rolling
 deployment may update Analyzer-G before its upstream; discovery must not
 retain an earlier schema or replay native operations. During startup only,
 transient Ghidra MCP transport unavailability gets a bounded 90-second
