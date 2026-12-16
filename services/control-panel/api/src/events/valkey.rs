@@ -75,6 +75,62 @@ pub(super) struct Valkey {
     admission: Semaphore,
     telemetry: Option<Arc<TelemetryProviders>>,
 }
+enum ConnectionDecision {
+    Reuse(Arc<MultiplexedConnection>),
+    Cooldown,
+    Connect,
+}
+
+enum TransportStatus {
+    Recovered,
+    Unavailable,
+}
+
+impl TransportStatus {
+    fn description(&self) -> (&'static str, &'static str, Severity) {
+        match self {
+            Self::Recovered => ("INFO", "Valkey transport recovered", Severity::Info),
+            Self::Unavailable => ("WARNING", "Valkey transport unavailable", Severity::Warn),
+        }
+    }
+}
+
+struct TransportEvent {
+    status: TransportStatus,
+    channel: &'static str,
+    reason: &'static str,
+    attempts: u64,
+    elapsed: Duration,
+}
+
+impl TransportEvent {
+    fn attributes(&self) -> [(&'static str, AnyValue); 4] {
+        [
+            ("valkey.channel", AnyValue::from(self.channel)),
+            ("valkey.reason", AnyValue::from(self.reason)),
+            (
+                "valkey.failed_attempts",
+                AnyValue::from(i64::try_from(self.attempts).unwrap_or(i64::MAX)),
+            ),
+            (
+                "valkey.outage_seconds",
+                AnyValue::from(self.elapsed.as_secs_f64()),
+            ),
+        ]
+    }
+
+    fn emit_telemetry(&self, telemetry: &TelemetryProviders) {
+        let (level, body, severity) = self.status.description();
+        let logger = telemetry.logger("briareus.valkey");
+        let mut record = logger.create_log_record();
+        record.set_body(body.into());
+        record.set_severity_number(severity);
+        record.set_severity_text(level);
+        record.add_attributes(self.attributes());
+        logger.emit(record);
+    }
+}
+
 impl Valkey {
     pub(super) fn new(client: redis::Client, telemetry: Option<Arc<TelemetryProviders>>) -> Self {
         Self {
@@ -86,59 +142,62 @@ impl Valkey {
         }
     }
 
-    fn emit(
+    pub(super) async fn subscribe(
         &self,
-        recovery: bool,
-        channel: &'static str,
-        reason: &'static str,
-        attempts: u64,
-        elapsed: Duration,
-    ) {
-        let (level, body, severity) = if recovery {
-            ("INFO", "Valkey transport recovered", Severity::Info)
-        } else {
-            ("WARNING", "Valkey transport unavailable", Severity::Warn)
+        channel: &str,
+    ) -> Result<redis::aio::PubSub, &'static str> {
+        let mut sub = match tokio::time::timeout(
+            Duration::from_secs(3),
+            self.client.get_async_pubsub(),
+        )
+        .await
+        {
+            Ok(Ok(sub)) => sub,
+            Ok(Err(_)) => return Err("connect"),
+            Err(_) => return Err("connect_timeout"),
         };
+        match tokio::time::timeout(Duration::from_secs(2), sub.subscribe(channel)).await {
+            Ok(Ok(())) => Ok(sub),
+            Ok(Err(_)) => Err("subscribe"),
+            Err(_) => Err("subscribe_timeout"),
+        }
+    }
+
+    fn emit(&self, event: TransportEvent) {
+        let (level, body, _) = event.status.description();
         eprintln!(
-            "{level} {body} channel={channel} reason={reason} attempts={attempts} outage_seconds={:.1}",
-            elapsed.as_secs_f64()
+            "{level} {body} channel={} reason={} attempts={} outage_seconds={:.1}",
+            event.channel,
+            event.reason,
+            event.attempts,
+            event.elapsed.as_secs_f64()
         );
         if let Some(telemetry) = &self.telemetry {
-            let logger = telemetry.logger("briareus.valkey");
-            let mut record = logger.create_log_record();
-            record.set_body(body.into());
-            record.set_severity_number(severity);
-            record.set_severity_text(level);
-            record.add_attributes([
-                ("valkey.channel", AnyValue::from(channel)),
-                ("valkey.reason", AnyValue::from(reason)),
-                (
-                    "valkey.failed_attempts",
-                    AnyValue::from(i64::try_from(attempts).unwrap_or(i64::MAX)),
-                ),
-                (
-                    "valkey.outage_seconds",
-                    AnyValue::from(elapsed.as_secs_f64()),
-                ),
-            ]);
-            logger.emit(record);
+            event.emit_telemetry(telemetry);
         }
     }
 
     pub(super) fn failed(&self, episode: &mut Outage, channel: &'static str, reason: &'static str) {
         if episode.failed(Instant::now()) {
-            self.emit(
-                false,
+            self.emit(TransportEvent {
+                status: TransportStatus::Unavailable,
                 channel,
                 reason,
-                episode.attempts,
-                episode.started.unwrap().elapsed(),
-            );
+                attempts: episode.attempts,
+                elapsed: episode.started.unwrap().elapsed(),
+            });
         }
     }
+
     pub(super) fn recovered(&self, episode: &mut Outage, channel: &'static str) {
         if let Some((attempts, elapsed)) = episode.recovered() {
-            self.emit(true, channel, "success", attempts, elapsed);
+            self.emit(TransportEvent {
+                status: TransportStatus::Recovered,
+                channel,
+                reason: "success",
+                attempts,
+                elapsed,
+            });
         }
     }
 
@@ -156,27 +215,35 @@ impl Valkey {
         // A separate async gate serializes connection establishment. State is
         // never held across network I/O; completing an old command cannot
         // wait on a new socket's handshake beyond its own deadline.
-        {
-            let state = self.commands.lock().ok()?;
-            if let Some(socket) = &state.socket {
-                return Some(socket.clone());
-            }
-            if Self::cooling_down(&state, operation) {
-                return None;
-            }
+        match self.connection_decision(operation)? {
+            ConnectionDecision::Reuse(socket) => return Some(socket),
+            ConnectionDecision::Cooldown => return None,
+            ConnectionDecision::Connect => {}
         }
         let _connect = timeout_at(deadline, self.connecting.lock()).await.ok()?;
-        {
-            let state = self.commands.lock().ok()?;
-            if let Some(socket) = &state.socket {
-                return Some(socket.clone());
-            }
-            if Self::cooling_down(&state, operation) {
-                return None;
-            }
+        match self.connection_decision(operation)? {
+            ConnectionDecision::Reuse(socket) => Some(socket),
+            ConnectionDecision::Cooldown => None,
+            ConnectionDecision::Connect => self.establish_connection(deadline, operation).await,
         }
-        // Policy writes retain their prior best-effort attempt on every
-        // database read/update; realtime cooldown must not suppress them.
+    }
+
+    fn connection_decision(&self, operation: Operation) -> Option<ConnectionDecision> {
+        let state = self.commands.lock().ok()?;
+        Some(if let Some(socket) = &state.socket {
+            ConnectionDecision::Reuse(socket.clone())
+        } else if Self::cooling_down(&state, operation) {
+            ConnectionDecision::Cooldown
+        } else {
+            ConnectionDecision::Connect
+        })
+    }
+
+    async fn establish_connection(
+        &self,
+        deadline: Instant,
+        operation: Operation,
+    ) -> Option<Arc<MultiplexedConnection>> {
         let result = timeout_at(deadline, self.client.get_multiplexed_async_connection()).await;
         let mut state = self.commands.lock().ok()?;
         match result {
@@ -197,6 +264,8 @@ impl Valkey {
         }
     }
 
+    // Policy writes retain their prior best-effort attempt on every database
+    // read/update; realtime cooldown must not suppress them.
     fn cooling_down(state: &CommandState, operation: Operation) -> bool {
         !matches!(operation, Operation::Policy)
             && state.retry_at.is_some_and(|at| Instant::now() < at)
@@ -215,20 +284,30 @@ impl Valkey {
         let socket = self.connection(deadline, operation).await?;
         let mut connection = (*socket).clone();
         let result = timeout_at(deadline, action(&mut connection)).await;
-        // A late failure from an obsolete socket must not invalidate a
-        // replacement. Never replay a possibly committed command.
+        self.record_command_outcome(&socket, operation, &result)?;
+        result.ok()?.ok()
+    }
+
+    fn record_command_outcome<T>(
+        &self,
+        socket: &Arc<MultiplexedConnection>,
+        operation: Operation,
+        result: &Result<redis::RedisResult<T>, tokio::time::error::Elapsed>,
+    ) -> Option<()> {
+        // A late failure from an obsolete socket must not invalidate a replacement.
+        // Never replay a possibly committed command.
         let mut state = self.commands.lock().ok()?;
         if state
             .socket
             .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &socket))
+            .is_some_and(|current| Arc::ptr_eq(current, socket))
         {
-            match &result {
+            match result {
                 Ok(Ok(_)) => self.recovered(&mut state.outage, operation.name()),
                 Ok(Err(_)) => self.invalidate(&mut state, "command", operation),
                 Err(_) => self.invalidate(&mut state, "command_timeout", operation),
             }
         }
-        result.ok()?.ok()
+        Some(())
     }
 }

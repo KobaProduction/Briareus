@@ -112,7 +112,7 @@ async fn apply_plan(
     finalize_migration(conn, &states.current).await
 }
 
-async fn apply_identity_migrations(
+async fn apply_legacy_identity_steps(
     conn: &mut PgConnection,
     revision: MigrationRevision,
     states: &SchemaStates,
@@ -132,7 +132,14 @@ async fn apply_identity_migrations(
         &states.native,
         RENAME_ANALYZER_R,
     )
-    .await?;
+    .await
+}
+
+async fn apply_provider_identity_steps(
+    conn: &mut PgConnection,
+    revision: MigrationRevision,
+    states: &SchemaStates,
+) -> Result<()> {
     apply_step(
         conn,
         revision,
@@ -148,11 +155,19 @@ async fn apply_identity_migrations(
         &states.provider_identity,
         ADD_ACCOUNT_COMMIT_IDENTITY,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
-async fn apply_owner_migrations(
+async fn apply_identity_migrations(
+    conn: &mut PgConnection,
+    revision: MigrationRevision,
+    states: &SchemaStates,
+) -> Result<()> {
+    apply_legacy_identity_steps(conn, revision, states).await?;
+    apply_provider_identity_steps(conn, revision, states).await
+}
+
+async fn apply_owner_policy_steps(
     conn: &mut PgConnection,
     revision: MigrationRevision,
     states: &SchemaStates,
@@ -172,7 +187,14 @@ async fn apply_owner_migrations(
         &states.skills,
         CREATE_SIGNOZ_POLICY,
     )
-    .await?;
+    .await
+}
+
+async fn retire_legacy_owner_state(
+    conn: &mut PgConnection,
+    revision: MigrationRevision,
+    states: &SchemaStates,
+) -> Result<()> {
     if revision <= MigrationRevision::SignozPolicy {
         retire_pg(conn, &states.signoz, &states.audit).await?;
     }
@@ -180,6 +202,15 @@ async fn apply_owner_migrations(
         compat_pg(conn, &states.audit, &states.current).await?;
     }
     Ok(())
+}
+
+async fn apply_owner_migrations(
+    conn: &mut PgConnection,
+    revision: MigrationRevision,
+    states: &SchemaStates,
+) -> Result<()> {
+    apply_owner_policy_steps(conn, revision, states).await?;
+    retire_legacy_owner_state(conn, revision, states).await
 }
 
 async fn apply_step(

@@ -64,12 +64,13 @@ async fn collect_health(client: &ManagementClient) -> Result<HealthSnapshot, Api
     })
 }
 
+async fn current_health(state: &AdminState) -> Result<HealthSnapshot, ApiError> {
+    let client = ManagementClient::new(&state.core.token)?;
+    collect_health(&client).await
+}
+
 async fn publish_health(state: &AdminState) {
-    let health = match ManagementClient::new(&state.core.token) {
-        Ok(client) => collect_health(&client).await,
-        Err(error) => Err(error),
-    };
-    match health {
+    match current_health(state).await {
         Ok(snapshot) => {
             state
                 .publish("appium.health", "snapshot", json!(snapshot))
@@ -100,9 +101,8 @@ pub(crate) async fn run_health_projection(state: AdminState) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn approved_server_is_checked_once_without_exposing_other_device_fields() {
-        let profiles = ["first", "second"].map(|id| Profile {
+    fn fixture_profile(id: &str) -> Profile {
+        Profile {
             id: id.into(),
             platform: "android".into(),
             server_url: "http://127.0.0.1:4723".into(),
@@ -110,19 +110,26 @@ mod tests {
             device_name: id.into(),
             app_id: "com.android.settings".into(),
             activity: Some(".Settings".into()),
-        });
-        let grouped = approved_servers(profiles.to_vec());
-        assert_eq!(grouped.len(), 1);
-        assert_eq!(grouped.values().next().unwrap(), &vec!["first", "second"]);
-        let encoded = json!(HealthSnapshot {
+        }
+    }
+
+    fn fixture_health_snapshot() -> HealthSnapshot {
+        HealthSnapshot {
             revision: 1,
             checked_at: Utc::now(),
             servers: vec![ServerStatus {
                 profile_id: "first".into(),
-                ready: Some(true)
+                ready: Some(true),
             }],
-        })
-        .to_string();
+        }
+    }
+
+    #[test]
+    fn approved_server_is_checked_once_without_exposing_other_device_fields() {
+        let grouped = approved_servers(["first", "second"].map(fixture_profile).to_vec());
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped.values().next().unwrap(), &vec!["first", "second"]);
+        let encoded = json!(fixture_health_snapshot()).to_string();
         assert!(!encoded.contains("server_url") && !encoded.contains("emulator-"));
     }
 }

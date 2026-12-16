@@ -9,6 +9,27 @@ delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
 [native schema](https://github.com/KobaProduction/Briareus/blob/v1/services/control-panel/api/migrations/README.md). No Python implementation runtime is used by this Rust API.
 
+## Source boundaries
+
+The API is an **optional administrator**, not a runtime dependency of Gateway
+or any Hand. Modules follow their actual owner and use-case boundaries rather
+than an artificial uniform directory hierarchy:
+
+| Boundary | Source modules | Responsibility |
+| --- | --- | --- |
+| HTTP/WebSocket presentation | **admin.rs**, **admin/**, **admin_hands/**, **skills/routes.rs**, **realtime.rs** | Authenticate Gateway principals, validate requests, dispatch fixed owner operations and project results. |
+| Application orchestration | **admin/account_management.rs**, **runtime_reconciliation.rs**, **snapshots.rs**, **frontend_telemetry.rs** | Coordinate owner decisions, stale/unavailable snapshots, bounded delivery and change notifications without owning runtime enforcement. |
+| Account/policy rules | **accounts.rs**, **policies.rs**, **provider_verify/diagnostics.rs**, **provider_verify/identity.rs**, **provider_verify/projection.rs**, **wire.rs** | Validate account identities, credentials, revisions, provider errors, Git identity previews and wire invariants. Persistence-specific code remains scoped to this crate. |
+| Infrastructure adapters | **private_http.rs**, **provider_verify/transport.rs**, owner HTTP clients, **database.rs**, **migrations/**, **events/valkey.rs**, **files.rs** | Use fixed authenticated private endpoints, bounded responses, SQLx, Valkey and confined filesystem operations. No retry after an ambiguous mutation. |
+| Composition and fixtures | **runtime.rs**, **main.rs**, **local_ui_dev.rs**, **acceptance.rs**, **tests/native/** | Wire dependencies and validate isolated SQLite/PostgreSQL and real-process contracts. |
+
+Private transport owns credentials, redirect policy, deadlines and bounded body
+reads. The consuming owner adapter retains its status mapping, typed payload,
+revision checks and semantic operation names. Gateway alone verifies human
+identity and owns public MCP invocation audit; Hands own runtime credentials
+and policies. The Panel must neither query another owner's schema nor become
+an MCP execution dependency.
+
 The [Skills Manager Hand](../../hands/skills-manager/README.md) stores only
 current validated GitHub library contents in its own PostgreSQL schema. The
 Panel API is a typed proxy for source registration/import, current-content

@@ -1,0 +1,402 @@
+//! Analysis-G project, worker and coverage administration.
+use super::{PublishedMutation, array, change, object, valid_id};
+use crate::{
+    admin::{AdminState, ApiError},
+    snapshots::{self, CoverageParameters, OVERVIEW},
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(super) fn routes() -> Router<AdminState> {
+    project_routes().merge(worker_routes())
+}
+fn project_routes() -> Router<AdminState> {
+    Router::new()
+        .route("/admin/api/analysis", get(analysis))
+        .route("/admin/api/analysis/projects", post(create_project))
+        .route(
+            "/admin/api/analysis/projects/{id}",
+            get(project).delete(delete_project),
+        )
+        .route("/admin/api/analysis/projects/{id}/open", post(open_project))
+        .route(
+            "/admin/api/analysis/projects/{id}/release",
+            post(release_project),
+        )
+        .route("/admin/api/analysis/projects/{id}/coverage", get(coverage))
+}
+fn worker_routes() -> Router<AdminState> {
+    Router::new()
+        .route("/admin/api/analysis/workers", get(workers))
+        .route(
+            "/admin/api/analysis/workers/{index}",
+            get(worker).put(set_worker),
+        )
+        .route(
+            "/admin/api/analysis/workers/{index}/heap",
+            get(heap).put(set_heap),
+        )
+        .merge(worker_action_routes())
+}
+
+fn worker_action_routes() -> Router<AdminState> {
+    Router::new()
+        .route(
+            "/admin/api/analysis/workers/{index}/hard-stop",
+            post(hard_stop),
+        )
+        .route(
+            "/admin/api/analysis/workers/{index}/start",
+            post(start_worker),
+        )
+        .route(
+            "/admin/api/analysis/workers/{index}/clear-queue",
+            post(clear_queue),
+        )
+        .route(
+            "/admin/api/analysis/workers/{index}/recover",
+            post(recover_worker),
+        )
+}
+
+async fn analysis(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    let (overview, meta) = s.snapshots.view(OVERVIEW).await?;
+    Ok(Json(json!({"overview":overview,"meta":meta})))
+}
+fn root() -> String {
+    "/".into()
+}
+#[derive(Deserialize)]
+struct Folder {
+    #[serde(default = "root")]
+    folder: String,
+}
+fn project_programs(value: Value) -> Result<Value, ApiError> {
+    if value.is_array() {
+        return Ok(value);
+    }
+    value
+        .get("programs")
+        .or_else(|| value.get("open_programs"))
+        .filter(|value| value.is_array())
+        .cloned()
+        .ok_or_else(ApiError::provider)
+}
+
+async fn active_project_contents(
+    s: &AdminState,
+    id: &str,
+    folder: &str,
+) -> Result<(Value, Value), ApiError> {
+    let (files, programs) = tokio::try_join!(
+        s.hands.call(
+            "analysis-g",
+            "list_project_files",
+            json!({"project_id":id,"folder":folder})
+        ),
+        s.hands.call(
+            "analysis-g",
+            "list_active_programs",
+            json!({"project_id":id})
+        )
+    )?;
+    Ok((object(files)?, project_programs(programs)?))
+}
+
+async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
+    object(
+        s.hands
+            .call(
+                "analysis-g",
+                "project_session_info",
+                json!({"project_id":id}),
+            )
+            .await?,
+    )
+}
+
+async fn project(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    Query(q): Query<Folder>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    let session = project_session(&s, &id).await?;
+    let (files, programs) = if session["session"] == "active" {
+        active_project_contents(&s, &id, &q.folder).await?
+    } else {
+        (json!({}), json!([]))
+    };
+    Ok(Json(
+        json!({"session":session,"files":files,"programs":programs,"folder":q.folder}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateProject {
+    name: String,
+    #[serde(default)]
+    parent_dir: String,
+}
+async fn create_project(
+    State(s): State<AdminState>,
+    crate::admin::Input(p): crate::admin::Input<CreateProject>,
+) -> Result<Json<Value>, ApiError> {
+    if p.name.is_empty() || p.name.chars().count() > 255 {
+        return Err(ApiError::validation("invalid project name"));
+    }
+    change(
+        &s,
+        "analysis-g",
+        "create_project",
+        json!({"name":p.name,"parent_dir":p.parent_dir}),
+        PublishedMutation::new("management.events", "analysis.project.created"),
+    )
+    .await
+}
+async fn open_project(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    change(
+        &s,
+        "analysis-g",
+        "open_project",
+        json!({"project_id":id}),
+        PublishedMutation::new("management.events", "analysis.project.opened"),
+    )
+    .await
+}
+async fn release_project(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    change(
+        &s,
+        "analysis-g",
+        "release_project_session",
+        json!({"project_id":id,"close_project":true}),
+        PublishedMutation::new("management.events", "analysis.project.released"),
+    )
+    .await
+}
+async fn delete_project(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    change(
+        &s,
+        "analysis-g",
+        "delete_project",
+        json!({"project_id":id}),
+        PublishedMutation::new("management.events", "analysis.project.deleted"),
+    )
+    .await
+}
+async fn workers(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    let v = snapshots::overview(&s.hands).await?;
+    let workers = array(&v, "workers")?;
+    Ok(Json(
+        json!({"count":workers.as_array().unwrap().len(),"workers":workers}),
+    ))
+}
+async fn worker_state(s: &AdminState, index: u32) -> Result<Value, ApiError> {
+    let v = snapshots::overview(&s.hands).await?;
+    v["workers"]
+        .as_array()
+        .and_then(|v| {
+            v.iter()
+                .find(|w| w["worker_index"].as_u64() == Some(u64::from(index)))
+        })
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("worker not found"))
+}
+async fn worker(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(worker_state(&s, index).await?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enabled {
+    enabled: bool,
+}
+async fn set_worker(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+    crate::admin::Input(p): crate::admin::Input<Enabled>,
+) -> Result<Json<Value>, ApiError> {
+    change(
+        &s,
+        "analysis-g",
+        "set_worker_enabled",
+        json!({"worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
+        PublishedMutation::new("management.events", "analysis.worker.routing_changed"),
+    )
+    .await
+}
+async fn heap(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call(
+                "analysis-g",
+                "worker_heap_settings",
+                json!({"worker_index":index}),
+            )
+            .await?,
+    )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Heap {
+    max_heap_mb: u32,
+}
+async fn set_heap(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+    crate::admin::Input(p): crate::admin::Input<Heap>,
+) -> Result<Json<Value>, ApiError> {
+    if !(128..=32768).contains(&p.max_heap_mb) {
+        return Err(ApiError::validation("invalid heap size"));
+    }
+    change(
+        &s,
+        "analysis-g",
+        "set_worker_max_heap_mb",
+        json!({"worker_index":index,"max_heap_mb":p.max_heap_mb}),
+        PublishedMutation::new("management.events", "analysis.worker.heap_updated"),
+    )
+    .await
+}
+async fn hard_stop(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+) -> Result<Json<Value>, ApiError> {
+    change(
+        &s,
+        "analysis-g",
+        "hard_stop_worker",
+        json!({"worker_index":index}),
+        PublishedMutation::new("management.events", "analysis.worker.hard_stopped"),
+    )
+    .await
+}
+async fn start_worker(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+) -> Result<Json<Value>, ApiError> {
+    change(
+        &s,
+        "analysis-g",
+        "start_worker",
+        json!({"worker_index":index}),
+        PublishedMutation::new("management.events", "analysis.worker.started"),
+    )
+    .await
+}
+async fn worker_operation(
+    s: &AdminState,
+    index: u32,
+    op: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Json<Value>, ApiError> {
+    let result = object(s.hands.call("analysis-g", tool, args).await?)?;
+    let worker = worker_state(s, index).await?;
+    let response = json!({"operation":op,"result":result,"worker":worker});
+    s.publish(
+        "management.events",
+        &format!("analysis.worker.{op}"),
+        response.clone(),
+    )
+    .await;
+    Ok(Json(response))
+}
+async fn clear_queue(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+) -> Result<Json<Value>, ApiError> {
+    worker_operation(
+        &s,
+        index,
+        "clear_queue",
+        "clear_worker_queue",
+        json!({"worker_index":index}),
+    )
+    .await
+}
+fn recover_timeout() -> f64 {
+    4.0
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recover {
+    #[serde(default = "recover_timeout")]
+    timeout_seconds: f64,
+}
+async fn recover_worker(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+    crate::admin::Input(p): crate::admin::Input<Recover>,
+) -> Result<Json<Value>, ApiError> {
+    if !p.timeout_seconds.is_finite() || !(1.0..=30.0).contains(&p.timeout_seconds) {
+        return Err(ApiError::validation("invalid recovery timeout"));
+    }
+    worker_operation(
+        &s,
+        index,
+        "recover",
+        "recover_worker",
+        json!({"worker_index":index,"timeout_seconds":p.timeout_seconds}),
+    )
+    .await
+}
+#[derive(Deserialize)]
+struct Coverage {
+    program: String,
+    #[serde(default)]
+    full: bool,
+}
+async fn enqueue_coverage(s: &AdminState, params: &CoverageParameters) -> Result<String, ApiError> {
+    let key = snapshots::coverage_key(params);
+    s.snapshots
+        .ensure(
+            &key,
+            "reverse_coverage",
+            json!(params),
+            if params.full { 1800 } else { 600 },
+        )
+        .await?;
+    s.coverage_wake.notify_one();
+    Ok(key)
+}
+
+async fn coverage(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    Query(q): Query<Coverage>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    valid_id(&q.program)?;
+    let params = CoverageParameters {
+        project_id: id,
+        program: q.program,
+        full: q.full,
+    };
+    let key = enqueue_coverage(&s, &params).await?;
+    let (coverage, meta) = s.snapshots.view(&key).await?;
+    Ok(Json(json!({"coverage":coverage,"meta":meta})))
+}

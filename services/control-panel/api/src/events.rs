@@ -80,6 +80,103 @@ pub struct Events {
     terminal_policy_lock: Arc<Mutex<()>>,
     policy_ttl_seconds: u64,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaywrightChange {
+    version: u8,
+    kind: String,
+    revision: i32,
+    session_id: Option<String>,
+}
+
+impl PlaywrightChange {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.revision >= 1
+            && matches!(
+                self.kind.as_str(),
+                "created" | "updated" | "deleted" | "policy" | "admission" | "connection"
+            )
+            && self
+                .session_id
+                .as_ref()
+                .is_none_or(|id| Self::valid_session_id(id))
+    }
+
+    fn valid_session_id(id: &str) -> bool {
+        id.len() <= 64
+            && id.starts_with("bs_")
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SubscriptionKind {
+    Fanout(Duration),
+    Playwright,
+}
+
+impl SubscriptionKind {
+    fn channel(self, bus: &Events) -> String {
+        match self {
+            Self::Fanout(_) => bus.channel(),
+            Self::Playwright => bus.playwright_channel.to_string(),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fanout(_) => "subscriber",
+            Self::Playwright => "playwright_subscriber",
+        }
+    }
+
+    fn heartbeat(self) -> Duration {
+        match self {
+            Self::Fanout(heartbeat) => heartbeat,
+            Self::Playwright => Duration::from_secs(10),
+        }
+    }
+}
+
+struct Subscription {
+    kind: SubscriptionKind,
+    sink: redis::aio::PubSubSink,
+    messages: redis::aio::PubSubStream,
+    ticks: tokio::time::Interval,
+}
+
+impl Subscription {
+    fn new(sub: redis::aio::PubSub, kind: SubscriptionKind) -> Self {
+        let (sink, messages) = sub.split();
+        let heartbeat = kind.heartbeat();
+        let mut ticks =
+            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Self {
+            kind,
+            sink,
+            messages,
+            ticks,
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<redis::Msg>, &'static str> {
+        tokio::select! {
+            // A quiet pubsub connection must prove it is still alive.
+            // No replay of an ambiguously delivered publication.
+            _ = self.ticks.tick() => {
+                match tokio::time::timeout(Duration::from_secs(2), self.sink.ping::<redis::Value>()).await {
+                    Ok(Ok(_)) => Ok(None),
+                    Ok(Err(_)) => Err("heartbeat"),
+                    Err(_) => Err("heartbeat_timeout"),
+                }
+            }
+            message = self.messages.next() => message.map(Some).ok_or("stream_closed"),
+        }
+    }
+}
+
 impl Default for Events {
     fn default() -> Self {
         Self::local()
@@ -107,6 +204,19 @@ impl Events {
         telemetry: Option<Arc<TelemetryProviders>>,
     ) -> anyhow::Result<Self> {
         let mut bus = Self::local();
+        let client = Self::valkey_client(config)?;
+        bus.redis = Some(Arc::new(Valkey::new(client, telemetry)));
+        bus.namespace = config.namespace.trim_end_matches(':').into();
+        bus.playwright_channel = format!(
+            "{}:playwright:{}:sessions:events",
+            bus.namespace, config.environment
+        )
+        .into();
+        bus.policy_ttl_seconds = Self::policy_ttl()?;
+        Ok(bus)
+    }
+
+    fn valkey_client(config: &DiscoveryConfig) -> anyhow::Result<redis::Client> {
         let mut info: redis::ConnectionInfo = config
             .valkey_url
             .parse()
@@ -121,26 +231,18 @@ impl Events {
         );
         info.redis.username = Some(config.username.clone());
         info.redis.password = Some(config.password.clone());
-        let client =
-            redis::Client::open(info).map_err(|_| anyhow::anyhow!("invalid Valkey connection"))?;
-        bus.redis = Some(Arc::new(Valkey::new(client, telemetry)));
-        bus.namespace = config.namespace.trim_end_matches(':').into();
-        bus.playwright_channel = format!(
-            "{}:playwright:{}:sessions:events",
-            bus.namespace, config.environment
-        )
-        .into();
-        bus.policy_ttl_seconds = std::env::var("VALKEY_POLICY_TTL_SECONDS")
+        redis::Client::open(info).map_err(|_| anyhow::anyhow!("invalid Valkey connection"))
+    }
+
+    fn policy_ttl() -> anyhow::Result<u64> {
+        let ttl = std::env::var("VALKEY_POLICY_TTL_SECONDS")
             .unwrap_or_else(|_| "30".into())
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid policy cache TTL"))?;
-        anyhow::ensure!(
-            (1..=600).contains(&bus.policy_ttl_seconds),
-            "invalid policy cache TTL"
-        );
-
-        Ok(bus)
+        anyhow::ensure!((1..=600).contains(&ttl), "invalid policy cache TTL");
+        Ok(ttl)
     }
+
     /// The panel is the sole writer of the Server runtime-policy cache.
     /// Serialize reads/fills and updates in this API process to avoid publishing
     /// an older policy after a newer database commit.
@@ -154,12 +256,17 @@ impl Events {
             Some(p) => policies.set_terminal(p).await?,
             None => policies.terminal().await?,
         };
+        self.cache_terminal_policy(&policy).await;
+        Ok(policy)
+    }
+
+    async fn cache_terminal_policy(&self, policy: &crate::policies::TerminalPolicy) {
         if let Some(client) = &self.redis {
             let _ = client
                 .query(Operation::Policy, async |conn| {
                     redis::cmd("SET")
                         .arg(format!("{}:system:runtime:terminal", self.namespace))
-                        .arg(serde_json::to_string(&policy).expect("serializable terminal policy"))
+                        .arg(serde_json::to_string(policy).expect("serializable terminal policy"))
                         .arg("EX")
                         .arg(self.policy_ttl_seconds)
                         .query_async::<()>(conn)
@@ -167,7 +274,6 @@ impl Events {
                 })
                 .await;
         }
-        Ok(policy)
     }
 
     fn channel(&self) -> String {
@@ -208,36 +314,53 @@ impl Events {
         if let Some(client) = &self.redis {
             let _ = client
                 .query(Operation::Publish, async |conn| {
-                    let envelope = serde_json::to_string(&e).unwrap_or_default();
-                    let fanout = serde_json::to_string(&Fanout {
-                        source: self.source.to_string(),
-                        event: e,
-                    })
-                    .unwrap_or_default();
-                    let _: () = redis::pipe()
-                        .cmd("SET")
-                        .arg(self.key(topic))
-                        .arg(envelope)
-                        .arg("EX")
-                        .arg(60)
-                        .ignore()
-                        .cmd("PUBLISH")
-                        .arg(self.channel())
-                        .arg(fanout)
-                        .ignore()
-                        .query_async(conn)
-                        .await?;
-                    Ok::<_, redis::RedisError>(())
+                    self.publish_fanout(conn, topic, e).await
                 })
                 .await;
         }
     }
+
+    fn fanout_message(&self, event: Envelope) -> String {
+        serde_json::to_string(&Fanout {
+            source: self.source.to_string(),
+            event,
+        })
+        .unwrap_or_default()
+    }
+
+    async fn publish_fanout(
+        &self,
+        conn: &mut redis::aio::MultiplexedConnection,
+        topic: &str,
+        event: Envelope,
+    ) -> redis::RedisResult<()> {
+        let envelope = serde_json::to_string(&event).unwrap_or_default();
+        let fanout = self.fanout_message(event);
+        redis::pipe()
+            .cmd("SET")
+            .arg(self.key(topic))
+            .arg(envelope)
+            .arg("EX")
+            .arg(60)
+            .ignore()
+            .cmd("PUBLISH")
+            .arg(self.channel())
+            .arg(fanout)
+            .ignore()
+            .query_async(conn)
+            .await
+    }
+
     pub async fn snapshot(&self, topic: &str) -> Option<Envelope> {
         if let Some((at, e)) = self.snapshots.lock().await.get(topic)
             && at.elapsed() < Duration::from_secs(60)
         {
             return Some(e.clone());
         }
+        self.remote_snapshot(topic).await
+    }
+
+    async fn remote_snapshot(&self, topic: &str) -> Option<Envelope> {
         let client = self.redis.as_ref()?;
         let data = client
             .query(Operation::Snapshot, async |conn| {
@@ -253,50 +376,21 @@ impl Events {
         let e: Envelope = serde_json::from_str(&data).ok()?;
         (e.valid() && e.topic == topic).then_some(e)
     }
+
     /// Independently consume the Playwright Hand's owner-published changes.
     /// Gateway remains the authenticated websocket ingress; Panel does not
     /// become part of the Hand's MCP data or policy path.
     pub async fn listen_playwright(self) {
-        let Some(client) = self.redis.clone() else {
-            return;
-        };
-        let mut delay = Duration::from_millis(500);
-        let mut episode = Outage::default();
-        loop {
-            let reason = self
-                .listen_playwright_once(&client, &mut episode, &mut delay)
-                .await;
-            client.failed(&mut episode, "playwright_subscriber", reason);
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(5));
-        }
+        self.listen_subscriptions(SubscriptionKind::Playwright)
+            .await;
     }
 
     fn playwright_change(payload: &[u8]) -> Option<Envelope> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Change {
-            version: u8,
-            kind: String,
-            revision: i32,
-            session_id: Option<String>,
-        }
         if payload.len() > 1024 {
             return None;
         }
-        let value: Change = serde_json::from_slice(payload).ok()?;
-        if value.version != 1
-            || value.revision < 1
-            || !matches!(
-                value.kind.as_str(),
-                "created" | "updated" | "deleted" | "policy" | "admission" | "connection"
-            )
-            || value.session_id.as_ref().is_some_and(|id| {
-                id.len() > 64
-                    || !id.starts_with("bs_")
-                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-        {
+        let value: PlaywrightChange = serde_json::from_slice(payload).ok()?;
+        if !value.valid() {
             return None;
         }
         Some(Envelope::new(
@@ -308,63 +402,12 @@ impl Events {
         ))
     }
 
-    async fn listen_playwright_once(
-        &self,
-        client: &Valkey,
-        episode: &mut Outage,
-        delay: &mut Duration,
-    ) -> &'static str {
-        let mut sub =
-            match tokio::time::timeout(Duration::from_secs(3), client.client.get_async_pubsub())
-                .await
-            {
-                Ok(Ok(sub)) => sub,
-                Ok(Err(_)) => return "connect",
-                Err(_) => return "connect_timeout",
-            };
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            sub.subscribe(&*self.playwright_channel),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => return "subscribe",
-            Err(_) => return "subscribe_timeout",
-        }
-        self.local_publish(Envelope::new(
-            "browser.sessions",
-            "reconcile",
-            serde_json::json!({}),
-        ))
-        .await;
-        let (mut sink, mut messages) = sub.split();
-        let heartbeat = Duration::from_secs(10);
-        let mut ticks =
-            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                _=ticks.tick()=>{
-                    match tokio::time::timeout(Duration::from_secs(2), sink.ping::<redis::Value>()).await {
-                        Ok(Ok(_)) => { client.recovered(episode, "playwright_subscriber"); *delay = Duration::from_millis(500); },
-                        Ok(Err(_)) => return "heartbeat", Err(_) => return "heartbeat_timeout",
-                    }
-                }
-                message=messages.next()=>{
-                    let Some(message)=message else {return "stream_closed"};
-                    client.recovered(episode, "playwright_subscriber");
-                    *delay = Duration::from_millis(500);
-                    if message.get_channel_name() == &*self.playwright_channel
-                        && let Some(event) = Self::playwright_change(message.get_payload_bytes()) {
-                        self.local_publish(event).await;
-                    }
-                }
-            }
-        }
+    pub async fn listen(self) {
+        self.listen_subscriptions(SubscriptionKind::Fanout(Duration::from_secs(10)))
+            .await;
     }
 
-    pub async fn listen(self) {
+    async fn listen_subscriptions(self, kind: SubscriptionKind) {
         let Some(client) = self.redis.clone() else {
             return;
         };
@@ -372,66 +415,78 @@ impl Events {
         let mut episode = Outage::default();
         loop {
             let reason = self
-                .listen_once(&client, &mut episode, &mut delay, Duration::from_secs(10))
+                .listen_subscription(&client, &mut episode, &mut delay, kind)
                 .await;
-            client.failed(&mut episode, "subscriber", reason);
+            client.failed(&mut episode, kind.label(), reason);
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_secs(5));
         }
     }
 
-    async fn listen_once(
+    async fn listen_subscription(
         &self,
         client: &Valkey,
         episode: &mut Outage,
         delay: &mut Duration,
-        heartbeat: Duration,
+        kind: SubscriptionKind,
     ) -> &'static str {
-        let mut sub =
-            match tokio::time::timeout(Duration::from_secs(3), client.client.get_async_pubsub())
-                .await
-            {
-                Ok(Ok(sub)) => sub,
-                Ok(Err(_)) => return "connect",
-                Err(_) => return "connect_timeout",
-            };
-        match tokio::time::timeout(Duration::from_secs(2), sub.subscribe(self.channel())).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => return "subscribe",
-            Err(_) => return "subscribe_timeout",
+        let sub = match client.subscribe(&kind.channel(self)).await {
+            Ok(sub) => sub,
+            Err(reason) => return reason,
+        };
+        if matches!(kind, SubscriptionKind::Playwright) {
+            self.local_publish(Envelope::new(
+                "browser.sessions",
+                "reconcile",
+                serde_json::json!({}),
+            ))
+            .await;
         }
-        let (mut sink, mut messages) = sub.split();
-        let mut ticks =
-            tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        self.consume_subscription(Subscription::new(sub, kind), client, episode, delay)
+            .await
+    }
+
+    async fn consume_subscription(
+        &self,
+        mut sub: Subscription,
+        client: &Valkey,
+        episode: &mut Outage,
+        delay: &mut Duration,
+    ) -> &'static str {
         loop {
-            tokio::select! {
-                // A quiet pubsub connection must prove it is still alive.
-                // No replay of an ambiguously delivered publication.
-                _ = ticks.tick() => {
-                    match tokio::time::timeout(Duration::from_secs(2), sink.ping::<redis::Value>()).await {
-                        Ok(Ok(_)) => {
-                            client.recovered(episode, "subscriber");
-                            *delay = Duration::from_millis(500);
-                        },
-                        Ok(Err(_)) => return "heartbeat",
-                        Err(_) => return "heartbeat_timeout",
-                    }
-                }
-                message = messages.next() => {
-                    let Some(message) = message else { return "stream_closed"; };
-                    client.recovered(episode, "subscriber");
-                    *delay = Duration::from_millis(500);
-                    let bytes = message.get_payload_bytes();
-                    if bytes.len() <= 8 * 1024 * 1024
-                        && let Ok(f) = serde_json::from_slice::<Fanout>(bytes)
-                        && f.source != *self.source
-                    {
-                        self.local_publish(f.event).await;
-                    }
-                }
+            let message = match sub.next().await {
+                Ok(message) => message,
+                Err(reason) => return reason,
+            };
+            client.recovered(episode, sub.kind.label());
+            *delay = Duration::from_millis(500);
+            if let Some(message) = message {
+                self.receive_subscription(sub.kind, &message).await;
             }
         }
+    }
+
+    async fn receive_subscription(&self, kind: SubscriptionKind, message: &redis::Msg) {
+        let event = match kind {
+            SubscriptionKind::Playwright
+                if message.get_channel_name() == &*self.playwright_channel =>
+            {
+                Self::playwright_change(message.get_payload_bytes())
+            }
+            SubscriptionKind::Playwright => None,
+            SubscriptionKind::Fanout(_) => self.remote_fanout(message.get_payload_bytes()),
+        };
+        if let Some(event) = event {
+            self.local_publish(event).await;
+        }
+    }
+
+    fn remote_fanout(&self, bytes: &[u8]) -> Option<Envelope> {
+        if bytes.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        let fanout: Fanout = serde_json::from_slice(bytes).ok()?;
+        (fanout.source != *self.source).then_some(fanout.event)
     }
 }
 
@@ -457,10 +512,7 @@ mod tests {
             assert!(Events::playwright_change(bad.to_string().as_bytes()).is_none());
         }
     }
-    #[tokio::test]
-    async fn gateway_activity_snapshot_is_versioned_and_separate_from_legacy_audit() {
-        let bus = Events::local();
-        let mut rx = bus.subscribe();
+    async fn assert_gateway_snapshot(bus: &Events, rx: &mut broadcast::Receiver<Envelope>) {
         let recent = serde_json::json!({"version":1,"records":[],"total_calls":143,"limit":100});
         bus.publish("gateway.calls", "snapshot", recent.clone())
             .await;
@@ -469,6 +521,9 @@ mod tests {
         assert_eq!(emitted.kind, "snapshot");
         assert_eq!(emitted.data, recent);
         assert_eq!(bus.snapshot("gateway.calls").await.unwrap().data, recent);
+    }
+
+    async fn assert_gateway_unavailable(bus: &Events, rx: &mut broadcast::Receiver<Envelope>) {
         bus.publish(
             "gateway.calls",
             "unavailable",
@@ -485,13 +540,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fanout_rejects_invalid_envelopes_and_preserves_wire() {
+    async fn gateway_activity_snapshot_is_versioned_and_separate_from_legacy_audit() {
         let bus = Events::local();
         let mut rx = bus.subscribe();
-        bus.publish("invalid", "batch", serde_json::json!({})).await;
-        bus.publish("gateway.calls", "BAD", serde_json::json!({}))
-            .await;
-        assert!(rx.try_recv().is_err());
+        assert_gateway_snapshot(&bus, &mut rx).await;
+        assert_gateway_unavailable(&bus, &mut rx).await;
+    }
+
+    async fn assert_fanout_wire(bus: &Events, rx: &mut broadcast::Receiver<Envelope>) {
         let payload = serde_json::json!({"events":[],"count":0});
         bus.publish("gateway.calls", "batch", payload.clone()).await;
         let e = rx.recv().await.unwrap();
@@ -504,9 +560,21 @@ mod tests {
             bus.snapshot("gateway.calls").await.unwrap().event_id,
             e.event_id
         );
+    }
+
+    #[tokio::test]
+    async fn fanout_rejects_invalid_envelopes_and_preserves_wire() {
+        let bus = Events::local();
+        let mut rx = bus.subscribe();
+        bus.publish("invalid", "batch", serde_json::json!({})).await;
+        bus.publish("gateway.calls", "BAD", serde_json::json!({}))
+            .await;
+        assert!(rx.try_recv().is_err());
+        assert_fanout_wire(&bus, &mut rx).await;
         let invalid = serde_json::json!({"version":2,"topic":"gateway.calls","type":"batch","event_id":"test","occurred_at":"2026-01-01T00:00:00Z","data":{}});
         assert!(!serde_json::from_value::<Envelope>(invalid).unwrap().valid());
     }
+
     async fn read_redis_command(
         socket: &mut tokio::io::BufReader<tokio::net::TcpStream>,
     ) -> Option<Vec<String>> {
@@ -530,64 +598,93 @@ mod tests {
         Some(args)
     }
 
-    #[tokio::test]
-    async fn playwright_valkey_subscription_forwards_hand_changes_and_reconciles_on_attach() {
-        use tokio::io::{AsyncWriteExt, BufReader};
+    async fn fixture_listener() -> (tokio::net::TcpListener, u16) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            while let Some(args) = read_redis_command(&mut socket).await {
-                match args[0].to_ascii_uppercase().as_str() {
-                    "AUTH" | "CLIENT" => socket.get_mut().write_all(b"+OK\r\n").await.unwrap(),
-                    "SUBSCRIBE" => {
-                        let channel = &args[1];
-                        assert_eq!(channel, "fixture:playwright:fixture:sessions:events");
-                        let reply = format!(
-                            "*3\r\n$9\r\nsubscribe\r\n${}\r\n{}\r\n:1\r\n",
-                            channel.len(),
-                            channel
-                        );
-                        socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
-                        let payload = serde_json::json!({"version":1,"kind":"created","revision":4,"session_id":"bs_fixture"}).to_string();
-                        let notification = format!(
-                            "*3\r\n$7\r\nmessage\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
-                            channel.len(),
-                            channel,
-                            payload.len(),
-                            payload
-                        );
-                        socket
-                            .get_mut()
-                            .write_all(notification.as_bytes())
-                            .await
-                            .unwrap();
-                        std::future::pending::<()>().await;
-                    }
-                    other => panic!("unexpected handshake command: {other}"),
-                }
+        (listener, port)
+    }
+
+    fn subscribe_reply(channel: &str) -> String {
+        format!(
+            "*3\r\n$9\r\nsubscribe\r\n${}\r\n{}\r\n:1\r\n",
+            channel.len(),
+            channel
+        )
+    }
+
+    fn playwright_notification(channel: &str) -> String {
+        let payload = serde_json::json!({"version":1,"kind":"created","revision":4,"session_id":"bs_fixture"}).to_string();
+        format!(
+            "*3\r\n$7\r\nmessage\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+            channel.len(),
+            channel,
+            payload.len(),
+            payload
+        )
+    }
+
+    async fn send_playwright_notification(socket: &mut RedisFixtureSocket, channel: &str) {
+        use tokio::io::AsyncWriteExt;
+        assert_eq!(channel, "fixture:playwright:fixture:sessions:events");
+        socket
+            .get_mut()
+            .write_all(subscribe_reply(channel).as_bytes())
+            .await
+            .unwrap();
+        socket
+            .get_mut()
+            .write_all(playwright_notification(channel).as_bytes())
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    type RedisFixtureSocket = tokio::io::BufReader<tokio::net::TcpStream>;
+
+    async fn playwright_subscriber_fixture(listener: tokio::net::TcpListener) {
+        use tokio::io::AsyncWriteExt;
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = RedisFixtureSocket::new(socket);
+        while let Some(args) = read_redis_command(&mut socket).await {
+            match args[0].to_ascii_uppercase().as_str() {
+                "AUTH" | "CLIENT" => socket.get_mut().write_all(b"+OK\r\n").await.unwrap(),
+                "SUBSCRIBE" => send_playwright_notification(&mut socket, &args[1]).await,
+                other => panic!("unexpected handshake command: {other}"),
             }
-        });
+        }
+    }
+
+    async fn run_playwright_subscription(bus: Events) -> &'static str {
+        let client = bus.redis.clone().unwrap();
+        let mut episode = Outage::default();
+        let mut delay = Duration::from_secs(5);
+        bus.listen_subscription(
+            &client,
+            &mut episode,
+            &mut delay,
+            SubscriptionKind::Playwright,
+        )
+        .await
+    }
+
+    async fn receive_fixture_event(rx: &mut broadcast::Receiver<Envelope>) -> Envelope {
+        tokio::time::timeout(Duration::from_secs(4), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn playwright_valkey_subscription_forwards_hand_changes_and_reconciles_on_attach() {
+        let (listener, port) = fixture_listener().await;
+        let server = tokio::spawn(playwright_subscriber_fixture(listener));
         let bus = valkey_fixture(port);
         let mut rx = bus.subscribe();
-        let client = bus.redis.clone().unwrap();
-        let task = tokio::spawn(async move {
-            let mut episode = Outage::default();
-            let mut delay = Duration::from_secs(5);
-            bus.listen_playwright_once(&client, &mut episode, &mut delay)
-                .await
-        });
-        let first = tokio::time::timeout(Duration::from_secs(4), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let task = tokio::spawn(run_playwright_subscription(bus));
+        let first = receive_fixture_event(&mut rx).await;
         assert_eq!(first.topic, "browser.sessions");
         assert_eq!(first.kind, "reconcile");
-        let second = tokio::time::timeout(Duration::from_secs(4), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let second = receive_fixture_event(&mut rx).await;
         assert_eq!(second.kind, "changed");
         assert_eq!(second.data["session_id"], "bs_fixture");
         assert_eq!(second.data["revision"], 4);
@@ -595,62 +692,114 @@ mod tests {
         server.abort();
     }
 
+    #[derive(Clone, Copy)]
+    enum PublishBehavior {
+        Acknowledge,
+        LoseFirstResponse,
+    }
+
+    #[derive(Default)]
+    struct PublishCounters {
+        accepts: std::sync::atomic::AtomicUsize,
+        publishes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PublishCounters {
+        fn response(&self, command: &str, behavior: PublishBehavior) -> Option<&'static [u8]> {
+            use std::sync::atomic::Ordering;
+            match command {
+                "AUTH" | "CLIENT" | "SET" => Some(b"+OK\r\n"),
+                "PUBLISH" => {
+                    let seen = self.publishes.fetch_add(1, Ordering::SeqCst);
+                    // The provider accepted the publication, but its response was lost.
+                    if matches!(behavior, PublishBehavior::LoseFirstResponse) && seen == 0 {
+                        None
+                    } else {
+                        Some(b":1\r\n")
+                    }
+                }
+                _ => Some(b"-ERR unexpected command\r\n"),
+            }
+        }
+    }
+
+    async fn serve_publish_socket(
+        socket: tokio::net::TcpStream,
+        counters: Arc<PublishCounters>,
+        behavior: PublishBehavior,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let mut socket = RedisFixtureSocket::new(socket);
+        while let Some(args) = read_redis_command(&mut socket).await {
+            let Some(answer) = counters.response(&args[0].to_ascii_uppercase(), behavior) else {
+                break;
+            };
+            if socket.get_mut().write_all(answer).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn serve_publish_fixture(
+        listener: tokio::net::TcpListener,
+        counters: Arc<PublishCounters>,
+        behavior: PublishBehavior,
+    ) {
+        use std::sync::atomic::Ordering;
+        while let Ok((socket, _)) = listener.accept().await {
+            counters.accepts.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(serve_publish_socket(socket, counters.clone(), behavior));
+        }
+    }
+
+    struct PublishFixture {
+        bus: Events,
+        counters: Arc<PublishCounters>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl PublishFixture {
+        async fn start(behavior: PublishBehavior) -> Self {
+            let (listener, port) = fixture_listener().await;
+            let counters = Arc::new(PublishCounters::default());
+            let server = tokio::spawn(serve_publish_fixture(listener, counters.clone(), behavior));
+            Self {
+                bus: valkey_fixture(port),
+                counters,
+                server,
+            }
+        }
+
+        fn accepted(&self) -> usize {
+            self.counters
+                .accepts
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn published(&self) -> usize {
+            self.counters
+                .publishes
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
     #[tokio::test]
     async fn realtime_publish_reuses_valkey_connection() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let accepts = Arc::new(AtomicUsize::new(0));
-        let publishes = Arc::new(AtomicUsize::new(0));
-        let server = tokio::spawn({
-            let accepts = accepts.clone();
-            let publishes = publishes.clone();
-            async move {
-                while let Ok((socket, _)) = listener.accept().await {
-                    accepts.fetch_add(1, Ordering::SeqCst);
-                    let publishes = publishes.clone();
-                    tokio::spawn(async move {
-                        let mut socket = BufReader::new(socket);
-                        while let Some(args) = read_redis_command(&mut socket).await {
-                            let answer = match args[0].to_ascii_uppercase().as_str() {
-                                "AUTH" | "CLIENT" | "SET" => b"+OK\r\n".as_slice(),
-                                "PUBLISH" => {
-                                    publishes.fetch_add(1, Ordering::SeqCst);
-                                    b":1\r\n"
-                                }
-                                _ => b"-ERR unexpected command\r\n",
-                            };
-                            if socket.get_mut().write_all(answer).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                }
-            }
-        });
-        let bus = Events::new(&DiscoveryConfig {
-            enabled: true,
-            valkey_url: format!("redis://127.0.0.1:{port}/0"),
-            username: "default".into(),
-            password: "fixture".into(),
-            namespace: "fixture".into(),
-            environment: "fixture".into(),
-        })
-        .unwrap();
+        let fixture = PublishFixture::start(PublishBehavior::Acknowledge).await;
+        let bus = &fixture.bus;
         let mut receiver = bus.subscribe();
         for _ in 0..3 {
             bus.publish("gateway.calls", "batch", serde_json::json!({"events":[]}))
                 .await;
             assert_eq!(receiver.recv().await.unwrap().topic, "gateway.calls");
         }
-        assert_eq!(publishes.load(Ordering::SeqCst), 3);
+        assert_eq!(fixture.published(), 3);
         assert_eq!(
-            accepts.load(Ordering::SeqCst),
+            fixture.accepted(),
             1,
             "repeated publication must not reconnect"
         );
-        server.abort();
+        fixture.server.abort();
     }
 
     fn valkey_fixture(port: u16) -> Events {
@@ -665,120 +814,84 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn publish_disconnect_preserves_local_delivery_and_does_not_replay() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let accepts = Arc::new(AtomicUsize::new(0));
-        let publishes = Arc::new(AtomicUsize::new(0));
-        let server = tokio::spawn({
-            let accepts = accepts.clone();
-            let publishes = publishes.clone();
-            async move {
-                while let Ok((socket, _)) = listener.accept().await {
-                    accepts.fetch_add(1, Ordering::SeqCst);
-                    let publishes = publishes.clone();
-                    tokio::spawn(async move {
-                        let mut socket = BufReader::new(socket);
-                        while let Some(args) = read_redis_command(&mut socket).await {
-                            let answer = match args[0].to_ascii_uppercase().as_str() {
-                                "AUTH" | "CLIENT" | "SET" => b"+OK\r\n".as_slice(),
-                                "PUBLISH" => {
-                                    let seen = publishes.fetch_add(1, Ordering::SeqCst);
-                                    if seen == 0 {
-                                        break;
-                                    } // accepted, response lost
-                                    b":1\r\n"
-                                }
-                                _ => b"-ERR unexpected command\r\n",
-                            };
-                            if socket.get_mut().write_all(answer).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-                }
-            }
-        });
-        let bus = valkey_fixture(port);
-        let mut rx = bus.subscribe();
-        bus.publish("gateway.calls", "batch", serde_json::json!({"n":1}))
+    async fn publish_numbered(bus: &Events, rx: &mut broadcast::Receiver<Envelope>, n: u32) {
+        bus.publish("gateway.calls", "batch", serde_json::json!({"n":n}))
             .await;
-        assert_eq!(rx.recv().await.unwrap().data["n"], 1);
-        assert_eq!(publishes.load(Ordering::SeqCst), 1);
-        bus.publish("gateway.calls", "batch", serde_json::json!({"n":2}))
-            .await;
-        assert_eq!(rx.recv().await.unwrap().data["n"], 2);
-        assert_eq!(
-            accepts.load(Ordering::SeqCst),
-            1,
-            "bounded reconnect cooldown"
-        );
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        bus.publish("gateway.calls", "batch", serde_json::json!({"n":3}))
-            .await;
-        assert_eq!(rx.recv().await.unwrap().data["n"], 3);
-        assert_eq!(
-            publishes.load(Ordering::SeqCst),
-            2,
-            "lost response must not trigger replay"
-        );
-        assert_eq!(accepts.load(Ordering::SeqCst), 2);
-        server.abort();
+        assert_eq!(rx.recv().await.unwrap().data["n"], n);
     }
 
     #[tokio::test]
-    async fn silent_subscriber_is_detected_by_heartbeat() {
-        use tokio::io::{AsyncWriteExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            while let Some(args) = read_redis_command(&mut socket).await {
-                let response = match args[0].to_ascii_uppercase().as_str() {
-                    "AUTH" | "CLIENT" => "+OK\r\n".to_owned(),
-                    "SUBSCRIBE" => format!(
-                        "*3\r\n$9\r\nsubscribe\r\n${}\r\n{}\r\n:1\r\n",
-                        args[1].len(),
-                        args[1]
-                    ),
-                    "PING" => {
-                        // The socket stays open but never responds to a heartbeat.
-                        std::future::pending::<()>().await;
-                        unreachable!()
-                    }
-                    _ => panic!("unexpected fixture command"),
-                };
-                socket
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
+    async fn publish_disconnect_preserves_local_delivery_and_does_not_replay() {
+        let fixture = PublishFixture::start(PublishBehavior::LoseFirstResponse).await;
+        let mut rx = fixture.bus.subscribe();
+        publish_numbered(&fixture.bus, &mut rx, 1).await;
+        assert_eq!(fixture.published(), 1);
+        publish_numbered(&fixture.bus, &mut rx, 2).await;
+        assert_eq!(fixture.accepted(), 1, "bounded reconnect cooldown");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        publish_numbered(&fixture.bus, &mut rx, 3).await;
+        assert_eq!(
+            fixture.published(),
+            2,
+            "lost response must not trigger replay"
+        );
+        assert_eq!(fixture.accepted(), 2);
+        fixture.server.abort();
+    }
+
+    async fn silent_subscriber_response(args: &[String]) -> String {
+        match args[0].to_ascii_uppercase().as_str() {
+            "AUTH" | "CLIENT" => "+OK\r\n".to_owned(),
+            "SUBSCRIBE" => subscribe_reply(&args[1]),
+            "PING" => {
+                // The socket stays open but never responds to a heartbeat.
+                std::future::pending::<()>().await;
+                unreachable!()
             }
-        });
-        let bus = valkey_fixture(port);
+            _ => panic!("unexpected fixture command"),
+        }
+    }
+
+    async fn silent_subscriber_fixture(listener: tokio::net::TcpListener) {
+        use tokio::io::AsyncWriteExt;
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = RedisFixtureSocket::new(socket);
+        while let Some(args) = read_redis_command(&mut socket).await {
+            let response = silent_subscriber_response(&args).await;
+            socket
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn expect_heartbeat_timeout(bus: &Events) {
         let mut episode = Outage::default();
         let mut delay = Duration::from_secs(5);
-        let reason = tokio::time::timeout(
-            Duration::from_secs(4),
-            bus.listen_once(
-                bus.redis.as_ref().unwrap(),
-                &mut episode,
-                &mut delay,
-                Duration::from_millis(20),
-            ),
-        )
-        .await
-        .unwrap();
+        let subscription = bus.listen_subscription(
+            bus.redis.as_ref().unwrap(),
+            &mut episode,
+            &mut delay,
+            SubscriptionKind::Fanout(Duration::from_millis(20)),
+        );
+        let reason = tokio::time::timeout(Duration::from_secs(4), subscription)
+            .await
+            .unwrap();
         assert_eq!(reason, "heartbeat_timeout");
         assert_eq!(
             delay,
             Duration::from_secs(5),
             "unhealthy subscription must not reset backoff"
         );
+    }
+
+    #[tokio::test]
+    async fn silent_subscriber_is_detected_by_heartbeat() {
+        let (listener, port) = fixture_listener().await;
+        let server = tokio::spawn(silent_subscriber_fixture(listener));
+        let bus = valkey_fixture(port);
+        expect_heartbeat_timeout(&bus).await;
         server.abort();
     }
 

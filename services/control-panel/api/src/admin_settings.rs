@@ -125,13 +125,42 @@ async fn snapshot(s: &AdminState) -> Result<Settings, ApiError> {
     Ok(result)
 }
 
-#[derive(Deserialize)]
+// Typed wire defaults distinguish an omitted legacy setting from an explicit
+// zero. Transparent scalars retain the existing request JSON shape.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct ExecutionTimeoutSeconds(i32);
+impl Default for ExecutionTimeoutSeconds {
+    fn default() -> Self {
+        Self(21600)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct JobRuntimeSeconds(i32);
+impl Default for JobRuntimeSeconds {
+    fn default() -> Self {
+        Self(43200)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct AnalysisIdleSeconds(f64);
+impl Default for AnalysisIdleSeconds {
+    fn default() -> Self {
+        Self(900.0)
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Payload {
     expected_revision: String,
     terminal_max_concurrent_processes: Option<i32>,
-    terminal_max_exec_timeout_seconds: i32,
-    terminal_max_job_runtime_seconds: i32,
+    terminal_max_exec_timeout_seconds: ExecutionTimeoutSeconds,
+    terminal_max_job_runtime_seconds: JobRuntimeSeconds,
     browser_external_enabled: Option<bool>,
     browser_external_mcp_url: Option<String>,
     browser_call_timeout_seconds: Option<i32>,
@@ -148,34 +177,7 @@ struct Payload {
     gitlab_local_git_transport_enabled: Option<bool>,
     gitlab_remote_source_mutations_enabled: Option<bool>,
     gitlab_commit_identity: Option<CommitIdentity>,
-    reverse_idle_timeout_seconds: f64,
-}
-impl Default for Payload {
-    fn default() -> Self {
-        Self {
-            expected_revision: String::new(),
-            terminal_max_concurrent_processes: None,
-            terminal_max_exec_timeout_seconds: 21600,
-            terminal_max_job_runtime_seconds: 43200,
-            browser_external_enabled: None,
-            browser_external_mcp_url: None,
-            browser_call_timeout_seconds: None,
-            browser_auto_disconnect_enabled: None,
-            browser_idle_timeout_seconds: None,
-            browser_profile_dir_name: None,
-            browser_extension_token: Zeroizing::new(String::new()),
-            browser_clear_extension_token: false,
-            github_local_first_guidance: None,
-            github_local_git_transport_enabled: None,
-            github_remote_source_mutations_enabled: None,
-            github_commit_identity: None,
-            gitlab_local_first_guidance: None,
-            gitlab_local_git_transport_enabled: None,
-            gitlab_remote_source_mutations_enabled: None,
-            gitlab_commit_identity: None,
-            reverse_idle_timeout_seconds: 900.0,
-        }
-    }
+    reverse_idle_timeout_seconds: AnalysisIdleSeconds,
 }
 pub fn routes() -> Router<AdminState> {
     Router::new()
@@ -233,8 +235,8 @@ impl Payload {
                 "settings changed since they were loaded; reload before saving",
             ));
         }
-        if !self.reverse_idle_timeout_seconds.is_finite()
-            || !(0.0..=86400.0).contains(&self.reverse_idle_timeout_seconds)
+        if !self.reverse_idle_timeout_seconds.0.is_finite()
+            || !(0.0..=86400.0).contains(&self.reverse_idle_timeout_seconds.0)
             || self.expected_revision.len() > 64
             || self.browser_extension_token.len() > 4096
         {
@@ -248,8 +250,8 @@ impl Payload {
             max_concurrent_processes: self
                 .terminal_max_concurrent_processes
                 .unwrap_or(current.max_concurrent_processes),
-            max_exec_timeout_seconds: self.terminal_max_exec_timeout_seconds,
-            max_job_runtime_seconds: self.terminal_max_job_runtime_seconds,
+            max_exec_timeout_seconds: self.terminal_max_exec_timeout_seconds.0,
+            max_job_runtime_seconds: self.terminal_max_job_runtime_seconds.0,
         }
     }
 
@@ -491,7 +493,7 @@ async fn apply_requested(
     input: &Payload,
 ) -> Result<Settings, ApiError> {
     // Preserve the existing owner mutation order; no unsafe retry after an unknown outcome.
-    let analysis = reverse(s, Some(input.reverse_idle_timeout_seconds)).await?;
+    let analysis = reverse(s, Some(input.reverse_idle_timeout_seconds.0)).await?;
     let terminal = apply_terminal(s, &current.terminal, requested.terminal).await?;
     let browser = apply_browser(s, requested.browser, input).await?;
     let (github, gitlab) = apply_git(s, requested.github, requested.gitlab).await?;
@@ -628,6 +630,38 @@ mod tests {
         };
         settings.revision = settings.revision();
         settings
+    }
+
+    fn assert_omitted_legacy_seconds() {
+        let missing: Payload = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(missing.terminal_max_exec_timeout_seconds.0, 21600);
+        assert_eq!(missing.terminal_max_job_runtime_seconds.0, 43200);
+        assert_eq!(missing.reverse_idle_timeout_seconds.0, 900.0);
+    }
+
+    fn assert_explicit_zero_is_not_the_default() {
+        let explicit_zero: Payload = serde_json::from_value(json!({
+            "terminal_max_exec_timeout_seconds": 0
+        }))
+        .unwrap();
+        assert_eq!(explicit_zero.terminal_max_exec_timeout_seconds.0, 0);
+        assert!(
+            explicit_zero
+                .requested_policies(&settings_fixture())
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Payload>(json!({
+                "terminal_max_exec_timeout_seconds": null
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn omitted_legacy_seconds_retain_defaults_but_explicit_zero_is_rejected() {
+        assert_omitted_legacy_seconds();
+        assert_explicit_zero_is_not_the_default();
     }
 
     #[test]

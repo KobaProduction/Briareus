@@ -1,10 +1,7 @@
 //! Authenticated panel proxy to Playwright-owned persisted configuration.
 //! No panel database access and no runtime dependency in the Hand.
-use crate::{admin::ApiError, identity::ServiceToken};
-use reqwest::{
-    Client, Method, Url,
-    header::{AUTHORIZATION, HeaderMap},
-};
+use crate::{admin::ApiError, identity::ServiceToken, private_http::PrivateHttp};
+use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -70,27 +67,28 @@ pub struct Configuration {
 }
 
 struct ClientConfig {
-    client: Client,
+    http: PrivateHttp,
     base: Url,
 }
+
+fn configuration_rejection(status: StatusCode) -> ApiError {
+    match status.as_u16() {
+        400 | 422 => ApiError::validation("invalid Playwright configuration"),
+        409 => ApiError::conflict("Playwright configuration changed; reload before saving"),
+        404 => ApiError::not_found("browser session not found"),
+        403 => ApiError::bad("browser session is not permitted"),
+        _ => ApiError::unavailable(),
+    }
+}
+
 impl ClientConfig {
     fn new(token: &ServiceToken) -> Result<Self, ApiError> {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            AUTHORIZATION,
-            token.header().map_err(|_| ApiError::unavailable())?,
-        );
-        let client = Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(15))
-            .build()
+        let http = PrivateHttp::new(token, Duration::from_secs(15))
             .map_err(|_| ApiError::unavailable())?;
         let base = Url::parse(ORIGIN).map_err(|_| ApiError::unavailable())?;
-        Ok(Self { client, base })
+        Ok(Self { http, base })
     }
+
     async fn request<T: serde::de::DeserializeOwned, B: Serialize>(
         &self,
         method: Method,
@@ -101,34 +99,13 @@ impl ClientConfig {
             .base
             .join(path)
             .map_err(|_| ApiError::bad("invalid management path"))?;
-        let mut req = self.client.request(method, url);
+        let mut request = self.http.request(method, url);
         if let Some(payload) = payload {
-            req = req.json(payload)
+            request = request.json(payload);
         }
-        let mut res = req.send().await.map_err(|_| ApiError::unavailable())?;
-        if !res.status().is_success() {
-            return Err(match res.status().as_u16() {
-                400 | 422 => ApiError::validation("invalid Playwright configuration"),
-                409 => ApiError::conflict("Playwright configuration changed; reload before saving"),
-                404 => ApiError::not_found("browser session not found"),
-                403 => ApiError::bad("browser session is not permitted"),
-                _ => ApiError::unavailable(),
-            });
-        }
-        if res
-            .content_length()
-            .is_some_and(|s| s > MAX_RESPONSE as u64)
-        {
-            return Err(ApiError::unavailable());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = res.chunk().await.map_err(|_| ApiError::unavailable())? {
-            if chunk.len() > MAX_RESPONSE.saturating_sub(bytes.len()) {
-                return Err(ApiError::unavailable());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| ApiError::unavailable())
+        self.http
+            .json(request, MAX_RESPONSE, configuration_rejection)
+            .await
     }
 }
 pub async fn read(token: &ServiceToken) -> Result<Configuration, ApiError> {
@@ -248,30 +225,41 @@ mod compatibility_tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn panel_proxy_preserves_playwright_owned_external_runtime_metadata() {
-        let rights = json!({
+    fn fixture_rights() -> serde_json::Value {
+        json!({
             "read": true, "navigate": true, "interact": true,
             "developer": false, "files": false, "unsafe_code": false
-        });
-        let value = json!({
+        })
+    }
+
+    fn fixture_external_policy() -> serde_json::Value {
+        json!({
+            "external_enabled": true,
+            "external_mcp_url": "http://127.0.0.1:8931/mcp",
+            "call_timeout_seconds": 300,
+            "auto_disconnect_enabled": false,
+            "idle_timeout_seconds": 300,
+            "profile_dir_name": "Default",
+            "extension_token_configured": false
+        })
+    }
+
+    fn fixture_configuration() -> serde_json::Value {
+        json!({
             "revision": 6,
             "prompt_english": "Use Internal by default.",
             "external_mcp_url": "http://127.0.0.1:8931/mcp",
-            "session_defaults": rights,
+            "session_defaults": fixture_rights(),
             "agent_session_creation_enabled": false,
             "creation_window_until": null,
             "sessions": [],
-            "external_runtime_policy": {
-                "external_enabled": true,
-                "external_mcp_url": "http://127.0.0.1:8931/mcp",
-                "call_timeout_seconds": 300,
-                "auto_disconnect_enabled": false,
-                "idle_timeout_seconds": 300,
-                "profile_dir_name": "Default",
-                "extension_token_configured": false
-            }
-        });
+            "external_runtime_policy": fixture_external_policy()
+        })
+    }
+
+    #[test]
+    fn panel_proxy_preserves_playwright_owned_external_runtime_metadata() {
+        let value = fixture_configuration();
         let parsed: Configuration = serde_json::from_value(value.clone()).unwrap();
         let serialized = serde_json::to_value(parsed).unwrap();
         assert_eq!(serialized, value);

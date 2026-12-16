@@ -88,71 +88,72 @@ impl Directory {
         directory
     }
 
-    async fn probe(&self, id: &ServiceIdentity) -> bool {
-        let Ok(mut r) = self
-            .http
-            .get(format!("{}/health/discovery", id.internal_origin()))
-            .send()
-            .await
-        else {
-            return false;
-        };
-        if !r.status().is_success() {
-            return false;
+    async fn read_probe(mut response: reqwest::Response) -> Option<Probe> {
+        if !response.status().is_success() {
+            return None;
         }
-        let mut b = Vec::new();
+        let mut bytes = Vec::new();
         loop {
-            match r.chunk().await {
-                Ok(Some(c)) if b.len() + c.len() <= 4096 => b.extend_from_slice(&c),
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= 4096usize.saturating_sub(bytes.len()) => {
+                    bytes.extend_from_slice(&chunk)
+                }
                 Ok(None) => break,
-                _ => return false,
+                _ => return None,
             }
         }
-        serde_json::from_slice::<Probe>(&b)
-            .is_ok_and(|p| p.ready && p.environment == *self.environment && p.service == *id)
+        serde_json::from_slice::<Probe>(&bytes).ok()
     }
-    pub async fn snapshot(&self) -> Vec<Availability> {
-        #[cfg(any(test, feature = "local-ui-dev"))]
-        if let Some(active) = &self.fixture {
-            let active = active.lock().await;
-            return self
-                .known
-                .iter()
-                .cloned()
-                .map(|identity| Availability {
-                    mcp_path: identity.mcp_path(),
-                    connected: active.contains(&identity.id),
-                    identity,
-                })
-                .collect();
-        }
 
-        let mut cache = self.cached.lock().await;
-        if let Some((at, v)) = cache.as_ref()
-            && at.elapsed() < Duration::from_secs(5)
-        {
-            return v.clone();
-        }
-        let mut candidates: BTreeMap<_, _> = self
-            .known
+    async fn probe(&self, identity: &ServiceIdentity) -> bool {
+        let response = self
+            .http
+            .get(format!("{}/health/discovery", identity.internal_origin()))
+            .send()
+            .await;
+        let Ok(response) = response else {
+            return false;
+        };
+        Self::read_probe(response).await.is_some_and(|probe| {
+            probe.ready && probe.environment == *self.environment && probe.service == *identity
+        })
+    }
+
+    fn known_candidates(&self) -> BTreeMap<String, ServiceIdentity> {
+        self.known
             .iter()
             .cloned()
-            .map(|s| (s.id.clone(), s))
-            .collect();
-        let mut active = BTreeSet::new();
-        if let Some(reader) = &self.reader
-            && let (Ok(a), Ok(inventory)) =
-                tokio::join!(reader.active_services(), reader.inventory())
-        {
-            active = a;
-            for service in inventory {
-                if briareus_service_catalog::is_retired_service_id(&service.id) {
-                    continue;
-                }
+            .map(|service| (service.id.clone(), service))
+            .collect()
+    }
+
+    fn extend_candidates(
+        candidates: &mut BTreeMap<String, ServiceIdentity>,
+        inventory: Vec<ServiceIdentity>,
+    ) {
+        for service in inventory {
+            if !briareus_service_catalog::is_retired_service_id(&service.id) {
                 candidates.entry(service.id.clone()).or_insert(service);
             }
         }
-        let mut v: Vec<_> = stream::iter(candidates.into_values().take(1024))
+    }
+
+    async fn discovery_candidates(&self) -> (BTreeMap<String, ServiceIdentity>, BTreeSet<String>) {
+        let mut candidates = self.known_candidates();
+        let mut active = BTreeSet::new();
+        if let Some(reader) = &self.reader
+            && let (Ok(ready), Ok(inventory)) =
+                tokio::join!(reader.active_services(), reader.inventory())
+        {
+            active = ready;
+            Self::extend_candidates(&mut candidates, inventory);
+        }
+        (candidates, active)
+    }
+
+    async fn refresh_snapshot(&self) -> Vec<Availability> {
+        let (candidates, active) = self.discovery_candidates().await;
+        let mut availability: Vec<_> = stream::iter(candidates.into_values().take(1024))
             .map(|identity| async {
                 let connected = active.contains(&identity.id) && self.probe(&identity).await;
                 Availability {
@@ -164,10 +165,40 @@ impl Directory {
             .buffer_unordered(12)
             .collect()
             .await;
-        v.sort_by(|a, b| a.identity.id.cmp(&b.identity.id));
-        *cache = Some((Instant::now(), v.clone()));
-        v
+        availability.sort_by(|a, b| a.identity.id.cmp(&b.identity.id));
+        availability
     }
+
+    #[cfg(any(test, feature = "local-ui-dev"))]
+    fn fixture_snapshot(&self, active: &BTreeSet<String>) -> Vec<Availability> {
+        self.known
+            .iter()
+            .cloned()
+            .map(|identity| Availability {
+                mcp_path: identity.mcp_path(),
+                connected: active.contains(&identity.id),
+                identity,
+            })
+            .collect()
+    }
+
+    pub async fn snapshot(&self) -> Vec<Availability> {
+        #[cfg(any(test, feature = "local-ui-dev"))]
+        if let Some(active) = &self.fixture {
+            return self.fixture_snapshot(&*active.lock().await);
+        }
+        // Hold the single node-wide cache gate during reconciliation.
+        let mut cache = self.cached.lock().await;
+        if let Some((at, availability)) = cache.as_ref()
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return availability.clone();
+        }
+        let availability = self.refresh_snapshot().await;
+        *cache = Some((Instant::now(), availability.clone()));
+        availability
+    }
+
     pub async fn connected(&self, id: &str) -> bool {
         self.snapshot()
             .await
@@ -217,57 +248,83 @@ impl Backend {
         *slot = Some(s.clone());
         Ok(s)
     }
+    async fn invalidate_failed_session(&self, session: &Arc<Session>) {
+        let mut slot = self.slot.lock().await;
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            *slot = None;
+        }
+    }
+
+    async fn perform_call(
+        &self,
+        session: &Arc<Session>,
+        request: CallToolRequestParams,
+    ) -> Result<rmcp::model::CallToolResult, ProviderError> {
+        match tokio::time::timeout(self.timeout, session.peer().call_tool(request)).await {
+            Ok(Ok(response)) => Ok(response),
+            _ => {
+                // Unknown provider outcome: invalidate only this session.
+                // Never retry a mutation after an ambiguous acknowledgement.
+                self.invalidate_failed_session(session).await;
+                Err(ProviderError::Failed)
+            }
+        }
+    }
+
+    fn structured_result(response: rmcp::model::CallToolResult) -> Result<Value, ProviderError> {
+        if response.is_error == Some(true) {
+            return Err(ProviderError::Failed);
+        }
+        response
+            .structured_content
+            .or_else(|| {
+                response.content.iter().find_map(|part| {
+                    part.as_text()
+                        .and_then(|text| serde_json::from_str(&text.text).ok())
+                })
+            })
+            .ok_or(ProviderError::Failed)
+    }
+
+    fn next_result_layer(value: &Value) -> Option<Value> {
+        if let Some(inner) = value.get("result").or_else(|| value.get("data")) {
+            return Some(inner.clone());
+        }
+        value
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok())
+    }
+
+    fn unwrap_result(mut value: Value) -> Result<Value, ProviderError> {
+        for _ in 0..8 {
+            if value
+                .get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|error| !error.is_empty())
+            {
+                return Err(ProviderError::Failed);
+            }
+            let Some(inner) = Self::next_result_layer(&value) else {
+                return Ok(value);
+            };
+            value = inner;
+        }
+        Err(ProviderError::Failed)
+    }
+
     async fn call(&self, tool: &str, args: Value) -> Result<Value, ProviderError> {
         let _permit = self
             .limit
             .try_acquire()
             .map_err(|_| ProviderError::Unavailable)?;
-        let s = self.session().await?;
+        let session = self.session().await?;
         let args: Map<String, Value> = args.as_object().cloned().ok_or(ProviderError::Failed)?;
         let request = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
-        let result = tokio::time::timeout(self.timeout, s.peer().call_tool(request)).await;
-        let result = match result {
-            Ok(Ok(v)) => v,
-            _ => {
-                let mut slot = self.slot.lock().await;
-                if slot.as_ref().is_some_and(|v| Arc::ptr_eq(v, &s)) {
-                    *slot = None;
-                }
-                return Err(ProviderError::Failed);
-            }
-        };
-        if result.is_error == Some(true) {
-            return Err(ProviderError::Failed);
-        }
-        let mut v = result
-            .structured_content
-            .or_else(|| {
-                result
-                    .content
-                    .iter()
-                    .find_map(|c| c.as_text().and_then(|t| serde_json::from_str(&t.text).ok()))
-            })
-            .ok_or(ProviderError::Failed)?;
-        for _ in 0..8 {
-            if v.get("error")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-            {
-                return Err(ProviderError::Failed);
-            }
-            if let Some(inner) = v.get("result").or_else(|| v.get("data")) {
-                v = inner.clone();
-                continue;
-            }
-            if let Some(s) = v.as_str()
-                && let Ok(parsed) = serde_json::from_str(s)
-            {
-                v = parsed;
-                continue;
-            }
-            return Ok(v);
-        }
-        Err(ProviderError::Failed)
+        let response = self.perform_call(&session, request).await?;
+        Self::unwrap_result(Self::structured_result(response)?)
     }
 }
 #[derive(Clone)]

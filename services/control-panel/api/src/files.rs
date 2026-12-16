@@ -50,6 +50,49 @@ pub struct Entry {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mime_type: String,
 }
+#[derive(Default)]
+struct WorkspaceUsage {
+    files: u64,
+    size_bytes: u64,
+}
+
+fn inaccessible_descendant(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+    )
+}
+
+impl WorkspaceUsage {
+    fn visit(&mut self, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Ok(());
+        }
+        if kind.is_dir() {
+            return self.walk(&entry.open_dir()?);
+        }
+        if kind.is_file() {
+            let metadata = entry.metadata()?;
+            self.files = self.files.saturating_add(1);
+            self.size_bytes = self.size_bytes.saturating_add(metadata.len());
+        }
+        Ok(())
+    }
+
+    fn walk(&mut self, dir: &Dir) -> io::Result<()> {
+        for entry in dir.entries()? {
+            let result = entry.and_then(|entry| self.visit(&entry));
+            if let Err(error) = result
+                && !inaccessible_descendant(&error)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Files {
     pub fn new(root: PathBuf, max_upload: u64) -> Result<Self, FileError> {
         if !root.is_absolute() {
@@ -64,45 +107,58 @@ impl Files {
             max_upload,
         })
     }
-    pub fn relative(&self, raw: &str, root_allowed: bool) -> Result<PathBuf, FileError> {
+    fn requested_relative_path(&self, raw: &str) -> Result<PathBuf, FileError> {
         let raw = raw.trim().replace('\\', "/");
         if raw.contains('\0') {
             return Err(FileError::Path);
         }
-        let p = Path::new(&raw);
-        let rel = if p.is_absolute() {
-            p.strip_prefix(&self.root)
-                .unwrap_or_else(|_| Path::new(raw.trim_start_matches('/')))
-        } else {
-            p
-        };
-        if rel
+        let input = Path::new(&raw);
+        if !input.is_absolute() {
+            return Ok(input.to_path_buf());
+        }
+        Ok(input
+            .strip_prefix(&self.root)
+            .unwrap_or_else(|_| Path::new(raw.trim_start_matches('/')))
+            .to_path_buf())
+    }
+
+    fn clean_relative_path(path: &Path) -> Result<PathBuf, FileError> {
+        if path
             .components()
-            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
         {
             return Err(FileError::Path);
         }
         let mut clean = PathBuf::new();
-        for c in rel.components() {
-            if let Component::Normal(v) = c {
-                clean.push(v);
-            }
-        }
-        if let Ok(prefix) = self.root.strip_prefix("/")
-            && !prefix.as_os_str().is_empty()
-            && clean.starts_with(prefix)
-        {
-            return Err(FileError::Path);
-        }
-        if clean.as_os_str().is_empty() {
-            if root_allowed {
-                clean.push(".")
-            } else {
-                return Err(FileError::Path);
+        for component in path.components() {
+            if let Component::Normal(name) = component {
+                clean.push(name);
             }
         }
         Ok(clean)
     }
+
+    fn repeats_workspace_root(&self, clean: &Path) -> bool {
+        self.root
+            .strip_prefix("/")
+            .is_ok_and(|prefix| !prefix.as_os_str().is_empty() && clean.starts_with(prefix))
+    }
+
+    pub fn relative(&self, raw: &str, root_allowed: bool) -> Result<PathBuf, FileError> {
+        let requested = self.requested_relative_path(raw)?;
+        let mut clean = Self::clean_relative_path(&requested)?;
+        if self.repeats_workspace_root(&clean) {
+            return Err(FileError::Path);
+        }
+        if clean.as_os_str().is_empty() {
+            if !root_allowed {
+                return Err(FileError::Path);
+            }
+            clean.push(".");
+        }
+        Ok(clean)
+    }
+
     fn check(&self, p: &Path, missing: bool) -> Result<(), FileError> {
         let mut walked = PathBuf::new();
         for c in p.components() {
@@ -116,32 +172,55 @@ impl Files {
         }
         Ok(())
     }
-    fn entry(&self, p: &Path) -> Result<Entry, FileError> {
-        self.check(p, false)?;
-        let m = self.dir.metadata(p).map_err(io_error)?;
-        let kind = if m.is_dir() {
-            "directory"
-        } else if m.is_file() {
-            "file"
-        } else {
-            return Err(FileError::Path);
-        };
+    fn entry_kind(metadata: &cap_std::fs::Metadata) -> Result<&'static str, FileError> {
+        if metadata.is_dir() {
+            return Ok("directory");
+        }
+        if metadata.is_file() {
+            return Ok("file");
+        }
+        Err(FileError::Path)
+    }
+
+    fn entry_modified_ns(metadata: &cap_std::fs::Metadata) -> u128 {
         use cap_std::fs::MetadataExt;
-        let ns =
-            (i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())).max(0) as u128;
+        (i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec())).max(0)
+            as u128
+    }
+
+    fn entry_mime(path: &Path, metadata: &cap_std::fs::Metadata) -> String {
+        if !metadata.is_file() {
+            return String::new();
+        }
+        mime_guess::from_path(path).first_raw().unwrap_or("").into()
+    }
+
+    fn entry_size(metadata: &cap_std::fs::Metadata) -> u64 {
+        if metadata.is_file() {
+            metadata.len()
+        } else {
+            0
+        }
+    }
+
+    fn entry(&self, path: &Path) -> Result<Entry, FileError> {
+        self.check(path, false)?;
+        let metadata = self.dir.metadata(path).map_err(io_error)?;
+        let kind = Self::entry_kind(&metadata)?;
         Ok(Entry {
-            path: display_path(p),
-            name: p.file_name().unwrap_or_default().to_string_lossy().into(),
+            path: display_path(path),
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into(),
             kind,
-            size_bytes: if m.is_file() { m.len() } else { 0 },
-            modified_at_ns: ns,
-            mime_type: if m.is_file() {
-                mime_guess::from_path(p).first_raw().unwrap_or("").into()
-            } else {
-                String::new()
-            },
+            size_bytes: Self::entry_size(&metadata),
+            modified_at_ns: Self::entry_modified_ns(&metadata),
+            mime_type: Self::entry_mime(path, &metadata),
         })
     }
+
     pub fn list(&self, raw: &str, offset: usize, limit: usize) -> Result<Value, FileError> {
         let p = self.relative(raw, true)?;
         self.check(&p, false)?;
@@ -236,58 +315,20 @@ impl Files {
         self.entry(&p)
     }
     pub fn stats(&self) -> Result<Value, FileError> {
-        let stat = rustix::fs::fstatvfs(&*self.dir).map_err(|_| FileError::Io)?;
-        let total = stat.f_blocks.saturating_mul(stat.f_frsize);
-        let free = stat.f_bavail.saturating_mul(stat.f_frsize);
-        let used = total.saturating_sub(stat.f_bfree.saturating_mul(stat.f_frsize));
-        let (mut files, mut size) = (0u64, 0u64);
-        // A service-private or concurrently removed descendant is not an
-        // error in filesystem capacity. Count only readable workspace entries.
-        fn skippable(e: &io::Error) -> bool {
-            matches!(
-                e.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-            )
-        }
-        fn walk(dir: &Dir, files: &mut u64, size: &mut u64) -> io::Result<()> {
-            for entry in dir.entries()? {
-                let e = match entry {
-                    Ok(e) => e,
-                    Err(e) if skippable(&e) => continue,
-                    Err(e) => return Err(e),
-                };
-                let t = match e.file_type() {
-                    Ok(t) => t,
-                    Err(e) if skippable(&e) => continue,
-                    Err(e) => return Err(e),
-                };
-                if t.is_symlink() {
-                    continue;
-                }
-                if t.is_dir() {
-                    let result = e.open_dir().and_then(|d| walk(&d, files, size));
-                    if let Err(e) = result
-                        && !skippable(&e)
-                    {
-                        return Err(e);
-                    }
-                } else if t.is_file() {
-                    match e.metadata() {
-                        Ok(m) => {
-                            *files = files.saturating_add(1);
-                            *size = size.saturating_add(m.len());
-                        }
-                        Err(e) if skippable(&e) => (),
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            Ok(())
-        }
-        walk(&self.dir, &mut files, &mut size).map_err(io_error)?;
-        Ok(
-            json!({"root":self.root,"free_bytes":free,"used_bytes":used,"total_bytes":total,"free_display":size_display(free),"used_display":size_display(used),"total_display":size_display(total),"files":files,"size_bytes":size,"size_display":size_display(size)}),
-        )
+        let filesystem = rustix::fs::fstatvfs(&*self.dir).map_err(|_| FileError::Io)?;
+        let total = filesystem.f_blocks.saturating_mul(filesystem.f_frsize);
+        let free = filesystem.f_bavail.saturating_mul(filesystem.f_frsize);
+        let used = total.saturating_sub(filesystem.f_bfree.saturating_mul(filesystem.f_frsize));
+        // A service-private or concurrently removed descendant does not
+        // invalidate filesystem capacity. Count only readable workspace entries.
+        let mut usage = WorkspaceUsage::default();
+        usage.walk(&self.dir).map_err(io_error)?;
+        Ok(json!({
+            "root": self.root, "free_bytes":free,"used_bytes":used,"total_bytes":total,
+            "free_display":size_display(free),"used_display":size_display(used),
+            "total_display":size_display(total),"files":usage.files,
+            "size_bytes":usage.size_bytes,"size_display":size_display(usage.size_bytes)
+        }))
     }
 }
 pub struct StagedFile {

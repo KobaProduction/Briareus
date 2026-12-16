@@ -91,27 +91,35 @@ struct OwnerSchemaStates {
     current: Vec<Table>,
 }
 
+impl OwnerSchemaStates {
+    fn assemble(
+        self,
+        baseline: Vec<Table>,
+        identity: (Vec<Table>, Vec<Table>, Vec<Table>),
+        predecessor: Vec<Table>,
+    ) -> SchemaStates {
+        let (native, provider_identity, account_identity) = identity;
+        SchemaStates {
+            baseline,
+            native,
+            provider_identity,
+            account_identity,
+            skills: self.skills,
+            signoz: self.signoz,
+            audit: self.audit,
+            current: self.current,
+            predecessor,
+        }
+    }
+}
+
 pub(super) fn schema_states() -> Result<SchemaStates> {
     let baseline = expected_with(marker(MARKER, "version"))?;
-    let (native, provider_identity, account_identity) = identity_schema_states(&baseline);
-    let OwnerSchemaStates {
-        skills,
-        signoz,
-        audit,
-        current,
-    } = owner_schema_states(&account_identity)?;
+    let identity = identity_schema_states(&baseline);
+    let account_identity = &identity.2;
+    let owner = owner_schema_states(account_identity)?;
     let predecessor = expected_with(marker(PREVIOUS_MARKER, "version_num"))?;
-    Ok(SchemaStates {
-        baseline,
-        native,
-        provider_identity,
-        account_identity,
-        skills,
-        signoz,
-        audit,
-        current,
-        predecessor,
-    })
+    Ok(owner.assemble(baseline, identity, predecessor))
 }
 
 fn identity_schema_states(baseline: &[Table]) -> (Vec<Table>, Vec<Table>, Vec<Table>) {

@@ -1,9 +1,9 @@
 //! Authenticated Panel client for the independent, owner-managed Appium registry.
 //! No database access, user-selected upstream host or public MCP tool mutation.
 mod health;
-use crate::{admin::ApiError, identity::ServiceToken};
+use crate::{admin::ApiError, identity::ServiceToken, private_http::PrivateHttp};
 pub(crate) use health::run_health_projection;
-use reqwest::{Client, Method, Url, header};
+use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -62,143 +62,101 @@ pub struct Status {
 }
 
 pub struct ManagementClient {
-    http: Client,
+    http: PrivateHttp,
     url: Url,
 }
+fn valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+}
+
+fn registry_rejection(status: StatusCode) -> ApiError {
+    match status.as_u16() {
+        409 => ApiError::conflict("Appium profile changed or is reserved; reload the registry"),
+        400 | 422 => ApiError::validation("invalid Appium device profile"),
+        _ => ApiError::unavailable(),
+    }
+}
+
+fn verification_rejection(status: StatusCode) -> ApiError {
+    match status.as_u16() {
+        409 => ApiError::conflict("Appium device is reserved or registry revision changed"),
+        400 | 422 => ApiError::validation("invalid or unverified Appium device"),
+        _ => ApiError::unavailable(),
+    }
+}
+
 impl ManagementClient {
     pub fn new(token: &ServiceToken) -> Result<Self, ApiError> {
         Self::new_at(token, ORIGIN)
     }
 
     fn new_at(token: &ServiceToken, origin: &str) -> Result<Self, ApiError> {
-        // The shared Briareus service credential authenticates the Panel as a
-        // private caller. Browser-session authority is checked at the API edge;
-        // the Appium Hand never calls back to the Panel for runtime state.
-        let mut headers = header::HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            token.header().map_err(|_| ApiError::unavailable())?,
-        );
-        let http = Client::builder()
-            .no_proxy()
-            .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .build()
+        // The shared Briareus credential authenticates the Panel as a private
+        // caller. The Hand never calls the Panel for runtime state.
+        let http = PrivateHttp::new(token, Duration::from_secs(10))
             .map_err(|_| ApiError::unavailable())?;
         let url = Url::parse(origin)
-            .map_err(|_| ApiError::unavailable())?
-            .join(MANAGEMENT_PATH)
+            .and_then(|origin| origin.join(MANAGEMENT_PATH))
             .map_err(|_| ApiError::unavailable())?;
         Ok(Self { http, url })
     }
+
+    fn management_url(&self, path: &str) -> Url {
+        let mut url = self.url.clone();
+        url.set_path(path);
+        url
+    }
+
     pub async fn check(&self, profile_id: &str) -> Result<Status, ApiError> {
-        if profile_id.is_empty()
-            || profile_id.len() > 64
-            || !profile_id
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-        {
+        if !valid_profile_id(profile_id) {
             return Err(ApiError::validation("invalid Appium profile ID"));
         }
-        let mut url = self.url.clone();
-        url.set_path(STATUS_PATH);
+        let mut url = self.management_url(STATUS_PATH);
         url.query_pairs_mut().append_pair("profile_id", profile_id);
-        let response = self
+        let request = self
             .http
-            .get(url)
-            .timeout(Duration::from_secs(5))
-            .send()
+            .request(Method::GET, url)
+            .timeout(Duration::from_secs(5));
+        self.http
+            .json(request, 2048, |_| ApiError::unavailable())
             .await
-            .map_err(|_| ApiError::unavailable())?;
-        if !response.status().is_success() {
-            return Err(ApiError::unavailable());
-        }
-        let body = response
-            .bytes()
-            .await
-            .map_err(|_| ApiError::unavailable())?;
-        if body.len() > 2048 {
-            return Err(ApiError::unavailable());
-        }
-        serde_json::from_slice(&body).map_err(|_| ApiError::unavailable())
     }
+
     pub async fn verify(&self, candidate: VerifyCandidate) -> Result<VerifyResult, ApiError> {
-        let mut url = self.url.clone();
-        url.set_path(VERIFY_PATH);
-        let response = self
+        let request = self
             .http
-            .post(url)
+            .request(Method::POST, self.management_url(VERIFY_PATH))
             .timeout(Duration::from_secs(290))
-            .json(&candidate)
-            .send()
-            .await
-            .map_err(|_| ApiError::unavailable())?;
-        if !response.status().is_success() {
-            return Err(match response.status().as_u16() {
-                409 => ApiError::conflict("Appium device is reserved or registry revision changed"),
-                400 | 422 => ApiError::validation("invalid or unverified Appium device"),
-                _ => ApiError::unavailable(),
-            });
-        }
-        let body = response
-            .bytes()
-            .await
-            .map_err(|_| ApiError::unavailable())?;
-        if body.len() > 2048 {
-            return Err(ApiError::unavailable());
-        }
-        serde_json::from_slice(&body).map_err(|_| ApiError::unavailable())
+            .json(&candidate);
+        self.http.json(request, 2048, verification_rejection).await
     }
+
     pub async fn read(&self) -> Result<Snapshot, ApiError> {
         self.request(None).await
     }
+
     pub async fn update(&self, update: Update) -> Result<Snapshot, ApiError> {
         self.request(Some(update)).await
     }
+
     async fn request(&self, update: Option<Update>) -> Result<Snapshot, ApiError> {
-        let mut req = self.http.request(
-            if update.is_some() {
-                Method::PUT
-            } else {
-                Method::GET
-            },
-            self.url.clone(),
-        );
+        let method = if update.is_some() {
+            Method::PUT
+        } else {
+            Method::GET
+        };
+        let mut request = self.http.request(method, self.url.clone());
         if let Some(update) = update {
-            req = req.json(&update);
+            request = request.json(&update);
         }
-        let mut response = req.send().await.map_err(|_| ApiError::unavailable())?;
-        if !response.status().is_success() {
-            return Err(match response.status().as_u16() {
-                409 => {
-                    ApiError::conflict("Appium profile changed or is reserved; reload the registry")
-                }
-                400 | 422 => ApiError::validation("invalid Appium device profile"),
-                _ => ApiError::unavailable(),
-            });
-        }
-        const MAX: usize = 256 * 1024;
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX as u64)
-        {
-            return Err(ApiError::unavailable());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| ApiError::unavailable())?
-        {
-            if bytes.len() + chunk.len() > MAX {
-                return Err(ApiError::unavailable());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let snapshot: Snapshot =
-            serde_json::from_slice(&bytes).map_err(|_| ApiError::unavailable())?;
+        let snapshot: Snapshot = self
+            .http
+            .json(request, 256 * 1024, registry_rejection)
+            .await?;
         if snapshot.revision < 1 || snapshot.profiles.len() > 256 {
             return Err(ApiError::unavailable());
         }
@@ -222,7 +180,7 @@ mod tests {
 
     fn valid(headers: &HeaderMap) -> bool {
         headers
-            .get(header::AUTHORIZATION)
+            .get(reqwest::header::AUTHORIZATION)
             .is_some_and(|value| value.as_bytes() == format!("Bearer {TOKEN}").as_bytes())
     }
 
@@ -264,33 +222,23 @@ mod tests {
         Json(json!({"profile_id":query.profile_id,"ready":true})).into_response()
     }
 
-    #[tokio::test]
-    async fn panel_uses_existing_service_token_for_appium_management() {
-        let app = Router::new()
+    fn fixture_router() -> Router {
+        Router::new()
             .route(MANAGEMENT_PATH, get(read).put(update))
             .route(STATUS_PATH, get(status))
-            .route(VERIFY_PATH, axum::routing::post(verify));
+            .route(VERIFY_PATH, axum::routing::post(verify))
+    }
+
+    async fn start_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let serving =
+            tokio::spawn(async move { axum::serve(listener, fixture_router()).await.unwrap() });
+        (origin, serving)
+    }
 
-        let token = ServiceToken::new(TOKEN).unwrap();
-        let client = ManagementClient::new_at(&token, &origin).unwrap();
-        assert_eq!(client.read().await.unwrap().revision, 1);
-        assert_eq!(
-            client
-                .update(Update {
-                    revision: 1,
-                    profiles: vec![],
-                    verifications: vec![],
-                })
-                .await
-                .unwrap()
-                .revision,
-            2
-        );
-        assert!(client.check("android-test").await.unwrap().ready);
-        let candidate = VerifyCandidate {
+    fn fixture_candidate() -> VerifyCandidate {
+        VerifyCandidate {
             revision: 1,
             profile: Profile {
                 id: "android-test".into(),
@@ -301,7 +249,24 @@ mod tests {
                 app_id: "com.android.settings".into(),
                 activity: Some(".Settings".into()),
             },
-        };
+        }
+    }
+
+    fn empty_update() -> Update {
+        Update {
+            revision: 1,
+            profiles: vec![],
+            verifications: vec![],
+        }
+    }
+
+    async fn assert_authorized_registry(client: &ManagementClient) {
+        assert_eq!(client.read().await.unwrap().revision, 1);
+        assert_eq!(client.update(empty_update()).await.unwrap().revision, 2);
+        assert!(client.check("android-test").await.unwrap().ready);
+    }
+
+    async fn assert_authorized_candidate(client: &ManagementClient, candidate: &VerifyCandidate) {
         let verified = client.verify(candidate.clone()).await.unwrap();
         assert!(verified.ready);
         assert_eq!(verified.proof.as_deref(), Some("synthetic-verified-proof"));
@@ -314,22 +279,26 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
 
+    async fn assert_unauthorized_registry(client: &ManagementClient) {
+        assert!(client.read().await.is_err());
+        assert!(client.update(empty_update()).await.is_err());
+        assert!(client.check("android-test").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn panel_uses_existing_service_token_for_appium_management() {
+        let (origin, serving) = start_fixture().await;
+        let token = ServiceToken::new(TOKEN).unwrap();
+        let client = ManagementClient::new_at(&token, &origin).unwrap();
+        assert_authorized_registry(&client).await;
+        let candidate = fixture_candidate();
+        assert_authorized_candidate(&client, &candidate).await;
         // The same protected endpoint rejects any other internal credential.
         let wrong = ServiceToken::new("unrelated-service-token").unwrap();
         let unauthorized = ManagementClient::new_at(&wrong, &origin).unwrap();
-        assert!(unauthorized.read().await.is_err());
-        assert!(
-            unauthorized
-                .update(Update {
-                    revision: 1,
-                    profiles: vec![],
-                    verifications: vec![],
-                })
-                .await
-                .is_err()
-        );
-        assert!(unauthorized.check("android-test").await.is_err());
+        assert_unauthorized_registry(&unauthorized).await;
         assert!(unauthorized.verify(candidate).await.is_err());
         serving.abort();
     }

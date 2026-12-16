@@ -32,13 +32,40 @@ fn nanos(value: DateTime<Utc>) -> u64 {
         .and_then(|v| u64::try_from(v).ok())
         .unwrap_or_default()
 }
-fn log(event: Event, observed: u64) -> LogRecord {
-    let (severity, text) = match event.level {
+fn severity(level: &Level) -> (SeverityNumber, &'static str) {
+    match level {
         Level::Debug => (SeverityNumber::Debug, "DEBUG"),
         Level::Info => (SeverityNumber::Info, "INFO"),
         Level::Warn => (SeverityNumber::Warn, "WARNING"),
         Level::Error => (SeverityNumber::Error, "ERROR"),
-    };
+    }
+}
+
+fn scalar_attribute(value: &Value) -> Option<any_value::Value> {
+    match value {
+        Value::String(value) => Some(any_value::Value::StringValue(value.clone())),
+        Value::Number(value) => value
+            .as_i64()
+            .map(any_value::Value::IntValue)
+            .or_else(|| value.as_f64().map(any_value::Value::DoubleValue)),
+        _ => None,
+    }
+}
+
+fn additional_attributes(event: &Event) -> Vec<KeyValue> {
+    let mut attributes = Vec::new();
+    for (key, value) in &event.attributes {
+        if key == "duration_ms" && event.duration_ms.is_some() {
+            continue;
+        }
+        if let Some(value) = scalar_attribute(value) {
+            attributes.push(attribute(&format!("frontend.{key}"), value));
+        }
+    }
+    attributes
+}
+
+fn frontend_attributes(event: &Event) -> Vec<KeyValue> {
     let mut attributes = vec![
         text_attribute("frontend.event", &event.name),
         text_attribute("frontend.route", &event.route),
@@ -49,25 +76,13 @@ fn log(event: Event, observed: u64) -> LogRecord {
             any_value::Value::DoubleValue(duration),
         ));
     }
-    for (key, value) in event.attributes {
-        if key == "duration_ms" && event.duration_ms.is_some() {
-            continue;
-        }
-        let value = match value {
-            Value::String(v) => any_value::Value::StringValue(v),
-            Value::Number(v) => {
-                if let Some(n) = v.as_i64() {
-                    any_value::Value::IntValue(n)
-                } else if let Some(n) = v.as_f64() {
-                    any_value::Value::DoubleValue(n)
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
-        };
-        attributes.push(attribute(&format!("frontend.{key}"), value));
-    }
+    attributes.extend(additional_attributes(event));
+    attributes
+}
+
+fn log(event: Event, observed: u64) -> LogRecord {
+    let (severity, text) = severity(&event.level);
+    let attributes = frontend_attributes(&event);
     LogRecord {
         time_unix_nano: event
             .occurred_at

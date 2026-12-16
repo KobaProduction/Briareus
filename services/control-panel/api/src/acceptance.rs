@@ -71,6 +71,128 @@ struct ProviderFixture {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     idle: Arc<Mutex<f64>>,
 }
+impl ProviderFixture {
+    async fn project_policy(&self, name: &str, args: &Value) -> Option<Value> {
+        match name {
+            "project_session_settings" => Some(json!({
+                "idle_timeout_seconds":*self.idle.lock().await,
+                "auto_release_enabled":true,"source":"fixture",
+            })),
+            "set_project_idle_timeout" => {
+                *self.idle.lock().await = args["idle_timeout_seconds"].as_f64().unwrap();
+                Some(json!({"idle_timeout_seconds":*self.idle.lock().await,
+                    "auto_release_enabled":true,"source":"fixture"}))
+            }
+            _ => None,
+        }
+    }
+
+    fn analysis_projects(name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "list_projects" => json!({"projects":[{
+                "project_id":"ghp_fixture","name":"Fixture","path":"/projects/team/Fixture",
+                "session":"active"}],"workers":[{"worker_index":0,"project_id":"ghp_fixture",
+                "running":true}]}),
+            "project_session_info" => json!({"session":"active","project_id":args["project_id"]}),
+            "list_project_files" => json!({"files":[]}),
+            "list_active_programs" => json!({"programs":[{"name":"fixture.elf"}]}),
+            "create_project" => json!({"project_id":"ghp_created","name":args["name"]}),
+            "open_project" | "release_project_session" | "delete_project" => {
+                json!({"project_id":args["project_id"],"ok":true})
+            }
+            _ => return None,
+        })
+    }
+
+    fn analysis_workers(name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "worker_heap_settings" | "set_worker_max_heap_mb" => {
+                json!({"worker_index":args["worker_index"],"max_heap_mb":4096})
+            }
+            "set_worker_enabled" | "hard_stop_worker" | "start_worker" | "clear_worker_queue"
+            | "recover_worker" => json!({"worker_index":args["worker_index"],"ok":true}),
+            _ => return None,
+        })
+    }
+
+    fn analysis_coverage(name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "get_action_count" => json!({"action_count":100}),
+            "list_actions_enhanced" => json!({"actions":(0..100)
+                .map(|index| json!({"address":format!("{index:04x}")})).collect::<Vec<_>>()}),
+            "measure_action_documentation" => json!({"results":args["addresses"]
+                .as_str().unwrap().split(',').map(|_| json!({
+                    "effective_score":80,"completeness_score":50,"has_custom_name":true
+                })).collect::<Vec<_>>()}),
+            _ => return None,
+        })
+    }
+
+    fn server_status(name: &str) -> Option<Value> {
+        Some(match name {
+            "terminal_status" => json!({"resources":{"available":true,"cpu_cores":2.0,
+                "memory_bytes":1024,"pids_limit":100,"pids_current":10,"zombie_processes":0},
+                "uid":1000,"gid":1000,"groups":[],"home":"/home/agent","workspace_root":"/workspace",
+                "shell":"/bin/sh","workspaces":1,"jobs":{},"disk":{"total_bytes":10000,
+                "used_bytes":2000,"free_bytes":8000},"tools":{},"serial_devices":[],
+                "ssh_public_keys":[],"git_configured":false}),
+            "workspace_list" => json!({"workspaces":[{"workspace_id":"fixture",
+                "path":"projects/fixture","modified_at":"2026-01-01T00:00:00Z",
+                "active_jobs":0}],"count":1}),
+            "job_list" => json!({"jobs":[fixture_job("fixture")],"count":1,
+                "total":1,"offset":0,"limit":100,"truncated":false}),
+            _ => return None,
+        })
+    }
+
+    fn server_jobs(name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "job_status" | "job_cancel" => {
+                fixture_job(args["job_id"].as_str().unwrap_or("fixture"))
+            }
+            "job_read" => json!({"job_id":args["job_id"],"cursor":args["cursor"],
+                "next_cursor":20000,"output":"fixture output","total_output_bytes":20000,
+                "state":"completed","eof":true,"output_truncated":false}),
+            "job_delete" => json!({"job_id":args["job_id"],"deleted":true,
+                "reason":"","freed_bytes":1}),
+            "job_cleanup" => json!({"dry_run":false,"older_than_hours":args["older_than_hours"],
+                "job_ids":[],"count":0,"candidate_bytes":0,"freed_bytes":0,"reason":""}),
+            "workspace_delete" => json!({"workspace_id":args["workspace_id"],"deleted":true,
+                "reason":"","freed_bytes":1}),
+            _ => return None,
+        })
+    }
+
+    fn browser_tool(name: &str, args: &Value) -> Option<Value> {
+        Some(match name {
+            "browser_status" => json!({"running":true,"pages":[{"page_id":"fixture-page"}]}),
+            "browser_set_theme" => json!({"running":true,"color_scheme":args["color_scheme"]}),
+            "browser_set_tab_policy" => json!({"running":true,"tab_policy":args}),
+            "browser_set_viewport" => json!({"page_id":args["page_id"],
+                "viewport":{"width":args["width"],"height":args["height"]},
+                "requested_viewport":{"width":args["width"],"height":args["height"]},
+                "viewport_revision":1}),
+            "browser_debug_target" => json!({"page_id":args["page_id"],
+                "target_id":"fixture-target","title":"Fixture","url":"https://example.test/"}),
+            "browser_hard_stop" => json!({"stopped":true,"profile_preserved":true}),
+            "browser_restart" => json!({"running":true}),
+            _ => return None,
+        })
+    }
+
+    async fn tool_result(&self, name: &str, args: &Value) -> Option<Value> {
+        if let Some(value) = self.project_policy(name, args).await {
+            return Some(value);
+        }
+        Self::analysis_projects(name, args)
+            .or_else(|| Self::analysis_workers(name, args))
+            .or_else(|| Self::analysis_coverage(name, args))
+            .or_else(|| Self::server_status(name))
+            .or_else(|| Self::server_jobs(name, args))
+            .or_else(|| Self::browser_tool(name, args))
+    }
+}
+
 impl ServerHandler for ProviderFixture {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -83,74 +205,13 @@ impl ServerHandler for ProviderFixture {
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
         self.calls.lock().await.push((name.clone(), args.clone()));
-        let r = match name.as_str() {
-            "project_session_settings" => {
-                json!({"idle_timeout_seconds":*self.idle.lock().await,"auto_release_enabled":true,"source":"fixture"})
-            }
-            "set_project_idle_timeout" => {
-                *self.idle.lock().await = args["idle_timeout_seconds"].as_f64().unwrap();
-                json!({"idle_timeout_seconds":*self.idle.lock().await,"auto_release_enabled":true,"source":"fixture"})
-            }
-            "list_projects" => {
-                json!({"projects":[{"project_id":"ghp_fixture","name":"Fixture","path":"/projects/team/Fixture","session":"active"}],"workers":[{"worker_index":0,"project_id":"ghp_fixture","running":true}]})
-            }
-            "project_session_info" => json!({"session":"active","project_id":args["project_id"]}),
-            "list_project_files" => json!({"files":[]}),
-            "list_active_programs" => json!({"programs":[{"name":"fixture.elf"}]}),
-            "create_project" => json!({"project_id":"ghp_created","name":args["name"]}),
-            "open_project" | "release_project_session" | "delete_project" => {
-                json!({"project_id":args["project_id"],"ok":true})
-            }
-            "worker_heap_settings" | "set_worker_max_heap_mb" => {
-                json!({"worker_index":args["worker_index"],"max_heap_mb":4096})
-            }
-            "set_worker_enabled" | "hard_stop_worker" | "start_worker" | "clear_worker_queue"
-            | "recover_worker" => json!({"worker_index":args["worker_index"],"ok":true}),
-            "get_action_count" => json!({"action_count":100}),
-            "list_actions_enhanced" => {
-                json!({"actions":(0..100).map(|i|json!({"address":format!("{i:04x}")})).collect::<Vec<_>>()})
-            }
-            "measure_action_documentation" => {
-                json!({"results":args["addresses"].as_str().unwrap().split(',').map(|_|json!({"effective_score":80,"completeness_score":50,"has_custom_name":true})).collect::<Vec<_>>()})
-            }
-            "terminal_status" => {
-                json!({"resources":{"available":true,"cpu_cores":2.0,"memory_bytes":1024,"pids_limit":100,"pids_current":10,"zombie_processes":0},"uid":1000,"gid":1000,"groups":[],"home":"/home/agent","workspace_root":"/workspace","shell":"/bin/sh","workspaces":1,"jobs":{},"disk":{"total_bytes":10000,"used_bytes":2000,"free_bytes":8000},"tools":{},"serial_devices":[],"ssh_public_keys":[],"git_configured":false})
-            }
-            "workspace_list" => {
-                json!({"workspaces":[{"workspace_id":"fixture","path":"projects/fixture","modified_at":"2026-01-01T00:00:00Z","active_jobs":0}],"count":1})
-            }
-            "job_list" => {
-                json!({"jobs":[fixture_job("fixture")],"count":1,"total":1,"offset":0,"limit":100,"truncated":false})
-            }
-            "job_status" | "job_cancel" => {
-                fixture_job(args["job_id"].as_str().unwrap_or("fixture"))
-            }
-            "job_read" => {
-                json!({"job_id":args["job_id"],"cursor":args["cursor"],"next_cursor":20000,"output":"fixture output","total_output_bytes":20000,"state":"completed","eof":true,"output_truncated":false})
-            }
-            "job_delete" => {
-                json!({"job_id":args["job_id"],"deleted":true,"reason":"","freed_bytes":1})
-            }
-            "job_cleanup" => {
-                json!({"dry_run":false,"older_than_hours":args["older_than_hours"],"job_ids":[],"count":0,"candidate_bytes":0,"freed_bytes":0,"reason":""})
-            }
-            "workspace_delete" => {
-                json!({"workspace_id":args["workspace_id"],"deleted":true,"reason":"","freed_bytes":1})
-            }
-            "browser_status" => json!({"running":true,"pages":[{"page_id":"fixture-page"}]}),
-            "browser_set_theme" => json!({"running":true,"color_scheme":args["color_scheme"]}),
-            "browser_set_tab_policy" => json!({"running":true,"tab_policy":args}),
-            "browser_set_viewport" => {
-                json!({"page_id":args["page_id"],"viewport":{"width":args["width"],"height":args["height"]},"requested_viewport":{"width":args["width"],"height":args["height"]},"viewport_revision":1})
-            }
-            "browser_debug_target" => {
-                json!({"page_id":args["page_id"],"target_id":"fixture-target","title":"Fixture","url":"https://example.test/"})
-            }
-            "browser_hard_stop" => json!({"stopped":true,"profile_preserved":true}),
-            "browser_restart" => json!({"running":true}),
-            _ => return Err(ErrorData::invalid_params("unexpected fixture call", None)),
-        };
-        Ok(CallToolResponse::Complete(CallToolResult::structured(r)))
+        let result = self
+            .tool_result(&name, &args)
+            .await
+            .ok_or_else(|| ErrorData::invalid_params("unexpected fixture call", None))?;
+        Ok(CallToolResponse::Complete(CallToolResult::structured(
+            result,
+        )))
     }
 }
 async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -177,6 +238,278 @@ async fn migrate_fixture_schema(db: &Database) {
     schema_fixture::restore_compat_tables(db).await;
 }
 
+type MockGrafanaPolicy = Arc<Mutex<briareus_grafana_policy::Policy>>;
+
+fn service_fixture_authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        == Some(format!("Bearer {SERVICE}").as_str())
+}
+
+async fn grafana_fixture_get(
+    axum::extract::State(state): axum::extract::State<MockGrafanaPolicy>,
+    headers: HeaderMap,
+) -> Response {
+    if !service_fixture_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(briareus_grafana_policy::Snapshot::from_policy(
+        state.lock().await.clone(),
+    ))
+    .into_response()
+}
+
+async fn grafana_fixture_put(
+    axum::extract::State(state): axum::extract::State<MockGrafanaPolicy>,
+    headers: HeaderMap,
+    Json(update): Json<briareus_grafana_policy::PolicyUpdate>,
+) -> Response {
+    if !service_fixture_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut current = state.lock().await;
+    match update.apply(&current) {
+        Ok(next) => {
+            *current = next.clone();
+            Json(briareus_grafana_policy::Snapshot::from_policy(next)).into_response()
+        }
+        Err(briareus_grafana_policy::UpdateError::Conflict) => StatusCode::CONFLICT.into_response(),
+        Err(briareus_grafana_policy::UpdateError::Invalid) => {
+            StatusCode::UNPROCESSABLE_ENTITY.into_response()
+        }
+    }
+}
+
+async fn start_grafana_fixture(
+    token: &ServiceToken,
+) -> (
+    crate::grafana_policy::GrafanaPolicyClient,
+    tokio::task::JoinHandle<()>,
+) {
+    // The real Grafana storage and HTTP route are tested by its Hand owner.
+    let state: MockGrafanaPolicy =
+        Arc::new(Mutex::new(briareus_grafana_policy::Policy::core_read_only()));
+    let router = Router::new()
+        .route(
+            briareus_grafana_policy::MANAGEMENT_PATH,
+            get(grafana_fixture_get).put(grafana_fixture_put),
+        )
+        .with_state(state);
+    let (origin, task) = serve(router).await;
+    let client = crate::grafana_policy::GrafanaPolicyClient::at(token, &origin).unwrap();
+    (client, task)
+}
+
+async fn start_identity_fixture() -> (GatewayIdentity, ServiceToken, tokio::task::JoinHandle<()>) {
+    let router = Router::new()
+        .route("/internal/identity/v1/metadata", get(metadata))
+        .route("/internal/identity/v1/verify", post(verify));
+    let (origin, task) = serve(router).await;
+    let token = ServiceToken::new(SERVICE).unwrap();
+    let identity = GatewayIdentity::connect_at(&token, &origin).await.unwrap();
+    (identity, token, task)
+}
+
+struct McpFixture {
+    provider: ProviderFixture,
+    active: Arc<Mutex<BTreeSet<String>>>,
+    directory: Directory,
+    hands: Hands,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn serve_fixture_provider(
+    provider: ProviderFixture,
+) -> (String, tokio::task::JoinHandle<()>) {
+    serve(private_mcp_router(
+        provider,
+        ServiceIdentity::new("fixture", "Fixture", "svc").unwrap(),
+        "fixture".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    ))
+    .await
+}
+
+fn fixture_directory() -> (Arc<Mutex<BTreeSet<String>>>, Directory) {
+    let active = Arc::new(Mutex::new(BTreeSet::from([
+        "server".into(),
+        "ghidra".into(),
+        "playwright".into(),
+    ])));
+    (active.clone(), Directory::fixture(active))
+}
+
+impl McpFixture {
+    async fn start(server: Option<&str>) -> Self {
+        let provider = ProviderFixture::default();
+        *provider.idle.lock().await = 300.0;
+        let (origin, task) = serve_fixture_provider(provider.clone()).await;
+        let (active, directory) = fixture_directory();
+        let mock = format!("{origin}/mcp");
+        let hands = Hands::fixture(directory.clone(), server.unwrap_or(&mock));
+        Self {
+            provider,
+            active,
+            directory,
+            hands,
+            task,
+        }
+    }
+}
+
+async fn start_skills_fixture(
+    root: &std::path::Path,
+    token: &ServiceToken,
+) -> (
+    crate::skills::SkillsClient,
+    briareus_skills_registry::SkillStore,
+    tokio::task::JoinHandle<()>,
+) {
+    let db = briareus_skills_registry::database::Database::connect(
+        briareus_skills_registry::database::DatabaseSettings::Sqlite(root.join("skills.sqlite")),
+    )
+    .await
+    .unwrap();
+    db.initialize_empty().await.unwrap();
+    let store = briareus_skills_registry::SkillStore::new(db);
+    let router = briareus_skills_registry::routes::router(store.clone(), SERVICE).unwrap();
+    let (origin, task) = serve(router).await;
+    let client = crate::skills::SkillsClient::at(token, &origin).unwrap();
+    (client, store, task)
+}
+
+fn fixture_telemetry() -> Telemetry {
+    Telemetry::new(&briareus_telemetry::TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "briareus-control-panel-api".into(),
+        scope: "control-panel-api".into(),
+        namespace: "briareus".into(),
+        metric_interval: Duration::from_secs(30),
+    })
+    .unwrap()
+}
+
+struct FixtureSources {
+    identity: GatewayIdentity,
+    token: ServiceToken,
+    mcp: McpFixture,
+    skills: crate::skills::SkillsClient,
+    skills_store: briareus_skills_registry::SkillStore,
+    grafana_policy: crate::grafana_policy::GrafanaPolicyClient,
+    tasks: [tokio::task::JoinHandle<()>; 3],
+}
+
+impl FixtureSources {
+    async fn start(root: &std::path::Path, server: Option<&str>) -> Self {
+        let (identity, token, identity_task) = start_identity_fixture().await;
+        let mcp = McpFixture::start(server).await;
+        let (skills, skills_store, skills_task) = start_skills_fixture(root, &token).await;
+        let (grafana_policy, grafana_task) = start_grafana_fixture(&token).await;
+        Self {
+            identity,
+            token,
+            mcp,
+            skills,
+            skills_store,
+            grafana_policy,
+            tasks: [identity_task, skills_task, grafana_task],
+        }
+    }
+
+    fn core(&self, db: &Database) -> InternalState {
+        let cipher = CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap();
+        InternalState {
+            accounts: Accounts::new(db.clone(), cipher.clone()),
+            policies: Policies::new(db.clone(), cipher),
+            skills: self.skills.clone(),
+            grafana_policy: self.grafana_policy.clone(),
+            token: self.token.clone(),
+            events: Events::local(),
+        }
+    }
+
+    fn dependencies(
+        &self,
+        db: &Database,
+        root: &std::path::Path,
+    ) -> crate::admin::AdminDependencies {
+        crate::admin::AdminDependencies {
+            identity: self.identity.clone(),
+            directory: self.mcp.directory.clone(),
+            hands: self.mcp.hands.clone(),
+            files: Files::new(root.join("workspace"), 1024 * 1024).unwrap(),
+            snapshots: Snapshots::new(db.clone()),
+            telemetry: fixture_telemetry(),
+        }
+    }
+
+    fn admin_state(&self, db: &Database, root: &std::path::Path) -> AdminState {
+        AdminState::new(self.core(db), self.dependencies(db, root))
+    }
+}
+
+struct FixtureBootstrap {
+    root: tempfile::TempDir,
+    db: Database,
+    sources: FixtureSources,
+    admin: AdminState,
+    base: String,
+    api_task: tokio::task::JoinHandle<()>,
+}
+
+impl FixtureBootstrap {
+    fn owner_parts(
+        sources: FixtureSources,
+        api_task: tokio::task::JoinHandle<()>,
+    ) -> (
+        McpFixture,
+        briareus_skills_registry::SkillStore,
+        Vec<tokio::task::JoinHandle<()>>,
+    ) {
+        let FixtureSources {
+            mcp,
+            skills_store,
+            tasks,
+            ..
+        } = sources;
+        let [identity_task, skills_task, grafana_task] = tasks;
+        let mut tasks = vec![identity_task];
+        // Preserve the five independent fixtures' teardown ownership.
+        tasks.push(api_task);
+        tasks.push(skills_task);
+        tasks.push(grafana_task);
+        (mcp, skills_store, tasks)
+    }
+
+    fn finish(self) -> Fixture {
+        let (mcp, skills_store, mut tasks) = Self::owner_parts(self.sources, self.api_task);
+        tasks.insert(1, mcp.task);
+        Fixture {
+            root: self.root,
+            db: self.db,
+            admin: self.admin,
+            base: self.base,
+            http: Client::builder().no_proxy().build().unwrap(),
+            active: mcp.active,
+            provider: mcp.provider,
+            skills_store,
+            gateway_records: Arc::new(Mutex::new(Vec::new())),
+            tasks,
+        }
+    }
+}
+
+async fn fixture_database(root: &std::path::Path) -> Database {
+    let db = Database::connect(DatabaseSettings::Sqlite(root.join("db.sqlite")))
+        .await
+        .unwrap();
+    migrate_fixture_schema(&db).await;
+    db
+}
+
 impl Fixture {
     async fn start() -> Self {
         Self::start_at(None).await
@@ -197,134 +530,21 @@ impl Fixture {
     }
     async fn start_at(server: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let db = Database::connect(DatabaseSettings::Sqlite(root.path().join("db.sqlite")))
-            .await
-            .unwrap();
-        migrate_fixture_schema(&db).await;
-        let (authority, t1) = serve(
-            Router::new()
-                .route("/internal/identity/v1/metadata", get(metadata))
-                .route("/internal/identity/v1/verify", post(verify)),
-        )
-        .await;
-        let token = ServiceToken::new(SERVICE).unwrap();
-        let identity = GatewayIdentity::connect_at(&token, &authority)
-            .await
-            .unwrap();
-        let provider = ProviderFixture::default();
-        *provider.idle.lock().await = 300.0;
-        let (backend, t2) = serve(private_mcp_router(
-            provider.clone(),
-            ServiceIdentity::new("fixture", "Fixture", "svc").unwrap(),
-            "fixture".into(),
-            PrivateMcpSettings::from_csv(None, None),
-        ))
-        .await;
-        let active = Arc::new(Mutex::new(BTreeSet::from([
-            "server".into(),
-            "ghidra".into(),
-            "playwright".into(),
-        ])));
-        let directory = Directory::fixture(active.clone());
-        let mock = format!("{backend}/mcp");
-        let hands = Hands::fixture(directory.clone(), server.unwrap_or(&mock));
-        let cipher = CredentialCipher::new(&fernet::Fernet::generate_key()).unwrap();
-        let accounts = Accounts::new(db.clone(), cipher.clone());
-        let policies = Policies::new(db.clone(), cipher);
-        let snapshots = Snapshots::new(db.clone());
-        let files = Files::new(root.path().join("workspace"), 1024 * 1024).unwrap();
-        let telemetry = Telemetry::new(&briareus_telemetry::TelemetryConfig {
-            endpoint: String::new(),
-            bearer_token: String::new(),
-            environment: "test".into(),
-            service_name: "briareus-control-panel-api".into(),
-            scope: "control-panel-api".into(),
-            namespace: "briareus".into(),
-            metric_interval: Duration::from_secs(30),
-        })
-        .unwrap();
-        let events = Events::local();
-        let skills_db = briareus_skills_registry::database::Database::connect(
-            briareus_skills_registry::database::DatabaseSettings::Sqlite(
-                root.path().join("skills.sqlite"),
-            ),
-        )
-        .await
-        .unwrap();
-        skills_db.initialize_empty().await.unwrap();
-        let skills_store = briareus_skills_registry::SkillStore::new(skills_db);
-        let (skills_origin, t4) =
-            serve(briareus_skills_registry::routes::router(skills_store.clone(), SERVICE).unwrap())
-                .await;
-        // A separate management owner fixture; the real Grafana storage and
-        // HTTP route are tested by the Hand's own contracts.
-        let grafana_state = std::sync::Arc::new(tokio::sync::Mutex::new(
-            briareus_grafana_policy::Policy::core_read_only(),
-        ));
-        let grafana_router=axum::Router::new().route(briareus_grafana_policy::MANAGEMENT_PATH,
-            axum::routing::get({
-                let state=grafana_state.clone();
-                move |headers:axum::http::HeaderMap| {
-                    let state=state.clone();
-                    async move {
-                        use axum::response::IntoResponse;
-                        if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(format!("Bearer {SERVICE}").as_str()) {
-                            return StatusCode::UNAUTHORIZED.into_response();
-                        }
-                        axum::Json(briareus_grafana_policy::Snapshot::from_policy(state.lock().await.clone())).into_response()
-                    }
-                }
-            }).put({
-                let state=grafana_state.clone();
-                move |headers:axum::http::HeaderMap,axum::Json(p):axum::Json<briareus_grafana_policy::PolicyUpdate>| {
-                    let state=state.clone();
-                    async move {
-                        use axum::response::IntoResponse;
-                        if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(format!("Bearer {SERVICE}").as_str()) {
-                            return StatusCode::UNAUTHORIZED.into_response();
-                        }
-                        let mut current=state.lock().await;
-                        match p.apply(&current) {
-                            Ok(p)=>{*current=p.clone();axum::Json(briareus_grafana_policy::Snapshot::from_policy(p)).into_response()},
-                            Err(briareus_grafana_policy::UpdateError::Conflict)=>StatusCode::CONFLICT.into_response(),
-                            Err(briareus_grafana_policy::UpdateError::Invalid)=>StatusCode::UNPROCESSABLE_ENTITY.into_response(),
-                        }
-                    }
-                }
-            }));
-        let (grafana_origin, t5) = serve(grafana_router).await;
-        let grafana_policy =
-            crate::grafana_policy::GrafanaPolicyClient::at(&token, &grafana_origin).unwrap();
-        let admin = AdminState::new(
-            InternalState {
-                accounts,
-                policies,
-                skills: crate::skills::SkillsClient::at(&token, &skills_origin).unwrap(),
-                grafana_policy,
-                token,
-                events,
-            },
-            identity,
-            directory,
-            hands,
-            files,
-            snapshots,
-            telemetry,
-        );
-        let (base, t3) = serve(runtime::app(admin.clone())).await;
-        Self {
+        let db = fixture_database(root.path()).await;
+        let sources = FixtureSources::start(root.path(), server).await;
+        let admin = sources.admin_state(&db, root.path());
+        let (base, api_task) = serve(runtime::app(admin.clone())).await;
+        FixtureBootstrap {
             root,
             db,
+            sources,
             admin,
             base,
-            http: Client::builder().no_proxy().build().unwrap(),
-            active,
-            provider,
-            skills_store,
-            gateway_records: Arc::new(Mutex::new(Vec::new())),
-            tasks: vec![t1, t2, t3, t4, t5],
+            api_task,
         }
+        .finish()
     }
+
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{API}{path}", self.base))
@@ -436,22 +656,27 @@ async fn retired_panel_audit_topic_is_rejected() {
     assert_eq!(read_ws(&mut ws).await["code"], "invalid_topic");
 }
 
-#[tokio::test]
-async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
-    let f = Fixture::start_with_gateway().await;
-    let mut ws = f.ws(TOKEN).await;
-    assert_eq!(read_ws(&mut ws).await["type"], "ready");
-    f.prime_gateway().await;
-    let subscribe = json!({"type":"subscribe","topics":["gateway.calls"]}).to_string();
-    ws.send(Message::Text(subscribe.clone().into()))
+type FixtureSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn subscribe_gateway_calls(ws: &mut FixtureSocket, subscription: &str) {
+    ws.send(Message::Text(subscription.to_owned().into()))
         .await
         .unwrap();
-    assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
-    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
+    assert_eq!(read_ws(ws).await["type"], "subscribed");
+}
 
-    // Replay requires an authorized node-wide Gateway snapshot, not Panel history.
+async fn assert_gateway_realtime_ready(f: &Fixture, ws: &mut FixtureSocket, subscription: &str) {
+    assert_eq!(read_ws(ws).await["type"], "ready");
+    f.prime_gateway().await;
+    subscribe_gateway_calls(ws, subscription).await;
+    assert_eq!(read_ws(ws).await["type"], "snapshot");
+}
+
+async fn assert_lagged_gateway_receiver(f: &Fixture, ws: &mut FixtureSocket) {
+    // Lagged delivery cannot be mistaken for an authoritative complete journal.
     f.publish_gateway_call("lag_recovery").await;
-    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
+    assert_eq!(read_ws(ws).await["type"], "snapshot");
     f.admin.core.events.fixture_burst();
     let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
@@ -459,14 +684,12 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
         .unwrap()
         .unwrap();
     assert!(matches!(message, Message::Close(Some(frame)) if u16::from(frame.code)==1013));
+}
 
+async fn assert_authoritative_reconnect(f: &Fixture, subscription: &str) {
     let mut recovered = f.ws(TOKEN).await;
     assert_eq!(read_ws(&mut recovered).await["type"], "ready");
-    recovered
-        .send(Message::Text(subscribe.into()))
-        .await
-        .unwrap();
-    assert_eq!(read_ws(&mut recovered).await["type"], "subscribed");
+    subscribe_gateway_calls(&mut recovered, subscription).await;
     let snapshot = read_ws(&mut recovered).await;
     assert_eq!(snapshot["type"], "snapshot");
     assert!(
@@ -474,9 +697,79 @@ async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["tool"] == "lag_recovery")
+            .any(|entry| entry["tool"] == "lag_recovery")
     );
+}
+
+#[tokio::test]
+async fn realtime_lag_requires_reconnect_and_authoritative_snapshot() {
+    let f = Fixture::start_with_gateway().await;
+    let mut ws = f.ws(TOKEN).await;
+    let subscription = json!({"type":"subscribe","topics":["gateway.calls"]}).to_string();
+    assert_gateway_realtime_ready(&f, &mut ws, &subscription).await;
+    assert_lagged_gateway_receiver(&f, &mut ws).await;
+    assert_authoritative_reconnect(&f, &subscription).await;
     f.db.close().await;
+}
+
+#[derive(Clone, Copy)]
+struct TelemetryProbe {
+    token: Option<&'static str>,
+    origin: Option<&'static str>,
+    status: StatusCode,
+}
+
+const TELEMETRY_PROBES: &[TelemetryProbe] = &[
+    TelemetryProbe {
+        token: None,
+        origin: Some(ORIGIN),
+        status: StatusCode::UNAUTHORIZED,
+    },
+    TelemetryProbe {
+        token: Some("invalid"),
+        origin: Some(ORIGIN),
+        status: StatusCode::UNAUTHORIZED,
+    },
+    TelemetryProbe {
+        token: Some("denied"),
+        origin: Some(ORIGIN),
+        status: StatusCode::FORBIDDEN,
+    },
+    TelemetryProbe {
+        token: Some(SERVICE),
+        origin: Some(ORIGIN),
+        status: StatusCode::UNAUTHORIZED,
+    },
+    TelemetryProbe {
+        token: Some(TOKEN),
+        origin: None,
+        status: StatusCode::FORBIDDEN,
+    },
+    TelemetryProbe {
+        token: Some(TOKEN),
+        origin: Some("https://foreign.fixture.test"),
+        status: StatusCode::FORBIDDEN,
+    },
+    TelemetryProbe {
+        token: Some(TOKEN),
+        origin: Some(ORIGIN),
+        status: StatusCode::OK,
+    },
+];
+
+async fn assert_telemetry_probe(f: &Fixture, url: &str, batch: &Value, probe: TelemetryProbe) {
+    let mut request = f.http.post(url).json(batch);
+    if let Some(token) = probe.token {
+        request = request.bearer_auth(token);
+    }
+    if let Some(origin) = probe.origin {
+        request = request.header("Origin", origin);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), probe.status);
+    if probe.status == StatusCode::OK {
+        assert_eq!(response.json::<Value>().await.unwrap()["accepted"], 1);
+    }
 }
 
 #[tokio::test]
@@ -485,50 +778,63 @@ async fn frontend_telemetry_requires_authorized_principal_and_origin() {
     let url = format!("{}{API}/telemetry", f.base);
     let batch = json!({"events":[{"id":"fixture","name":"app.start","level":"info",
         "occurredAt":"2026-01-01T00:00:00Z","route":"dashboard"}]});
-    for (token, origin, status) in [
-        (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
-        (Some("invalid"), Some(ORIGIN), StatusCode::UNAUTHORIZED),
-        (Some("denied"), Some(ORIGIN), StatusCode::FORBIDDEN),
-        (Some(SERVICE), Some(ORIGIN), StatusCode::UNAUTHORIZED),
-        (Some(TOKEN), None, StatusCode::FORBIDDEN),
-        (
-            Some(TOKEN),
-            Some("https://foreign.fixture.test"),
-            StatusCode::FORBIDDEN,
-        ),
-        (Some(TOKEN), Some(ORIGIN), StatusCode::OK),
-    ] {
-        let mut req = f.http.post(&url).json(&batch);
-        if let Some(token) = token {
-            req = req.bearer_auth(token);
-        }
-        if let Some(origin) = origin {
-            req = req.header("Origin", origin);
-        }
-        let response = req.send().await.unwrap();
-        assert_eq!(response.status(), status);
-        if status == StatusCode::OK {
-            assert_eq!(response.json::<Value>().await.unwrap()["accepted"], 1);
-        }
+    for probe in TELEMETRY_PROBES {
+        assert_telemetry_probe(&f, &url, &batch, *probe).await;
     }
     f.db.close().await;
 }
 
-#[tokio::test]
-async fn account_verification_preserves_provider_evidence_and_panel_identity() {
-    let mut f = Fixture::start().await;
-    let (origin, task) = serve(Router::new()
-        .route("/api/v4/user",get(|headers: HeaderMap| async move {
-            match headers.get("private-token").and_then(|h| h.to_str().ok()) {
-                Some("expired-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"invalid_token","error_description":"Token is expired. You can either do re-authorization or token refresh.","detail":"fixture-body-marker"}))),
-                Some("revoked-fixture-token") => (StatusCode::UNAUTHORIZED,Json(json!({"error":"revoked_token"}))),
-                Some("denied-fixture-token") => (StatusCode::FORBIDDEN,Json(json!({"message":"fixture-body-marker"}))),
-                Some("valid-fixture-token") => (StatusCode::OK,Json(json!({"id":42,"username":"fixture","name":"Fixture","email":"fixture@example.test"}))),
-                _ => (StatusCode::UNAUTHORIZED,Json(json!({"message":"401 Unauthorized"}))),
-            }
-        }))).await;
+fn known_gitlab_fixture_reply(token: &str) -> Option<(StatusCode, Value)> {
+    match token {
+        "expired-fixture-token" => Some((
+            StatusCode::UNAUTHORIZED,
+            json!({"error":"invalid_token","error_description":"Token is expired. You can either do re-authorization or token refresh.","detail":"fixture-body-marker"}),
+        )),
+        "revoked-fixture-token" => {
+            Some((StatusCode::UNAUTHORIZED, json!({"error":"revoked_token"})))
+        }
+        "valid-fixture-token" => Some((
+            StatusCode::OK,
+            json!({"id":42,"username":"fixture","name":"Fixture","email":"fixture@example.test"}),
+        )),
+        _ => None,
+    }
+}
+
+fn gitlab_fixture_reply(token: Option<&str>) -> (StatusCode, Value) {
+    if let Some(known) = token.and_then(known_gitlab_fixture_reply) {
+        return known;
+    }
+    if token == Some("denied-fixture-token") {
+        return (
+            StatusCode::FORBIDDEN,
+            json!({"message":"fixture-body-marker"}),
+        );
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        json!({"message":"401 Unauthorized"}),
+    )
+}
+
+async fn gitlab_verification_fixture(headers: HeaderMap) -> (StatusCode, Json<Value>) {
+    let token = headers
+        .get("private-token")
+        .and_then(|header| header.to_str().ok());
+    let (status, data) = gitlab_fixture_reply(token);
+    (status, Json(data))
+}
+
+async fn start_gitlab_verification(f: &mut Fixture) -> String {
+    let (origin, task) =
+        serve(Router::new().route("/api/v4/user", get(gitlab_verification_fixture))).await;
     f.tasks.push(task);
-    let mut payload = json!({"provider":"gitlab","auth_type":"private_token","alias":"verification-fixture","base_url":origin,"credential":"unknown-fixture-token"});
+    origin
+}
+
+async fn stored_gitlab_verification_case(f: &Fixture, origin: String) -> (String, Value) {
+    let mut payload = json!({"provider":"gitlab","auth_type":"private_token",
+        "alias":"verification-fixture","base_url":origin,"credential":"unknown-fixture-token"});
     let account = f
         .mutate(
             reqwest::Method::POST,
@@ -541,10 +847,16 @@ async fn account_verification_preserves_provider_evidence_and_panel_identity() {
         "/accounts/gitlab/{}/verify",
         account["id"].as_str().unwrap()
     );
+    payload["account_id"] = account["id"].clone();
+    payload["draft_revision"] = json!("fixture:1");
+    (path, payload)
+}
+
+async fn assert_stored_gitlab_rejection(f: &Fixture, path: &str) {
     let error = f
         .mutate(
             reqwest::Method::POST,
-            &path,
+            path,
             json!({}),
             StatusCode::BAD_GATEWAY,
         )
@@ -552,27 +864,41 @@ async fn account_verification_preserves_provider_evidence_and_panel_identity() {
     assert_eq!(error["error"]["code"], "provider_token_rejected");
     assert_eq!(error["error"]["provider_status"], 401);
     assert_eq!(error["error"]["status"], 502);
-    payload["account_id"] = account["id"].clone();
-    payload["draft_revision"] = json!("fixture:1");
+}
+
+async fn assert_gitlab_candidate_denial(
+    f: &Fixture,
+    payload: &mut Value,
+    token: &str,
+    code: &str,
+    status: u16,
+) {
+    payload["credential"] = json!(token);
+    let error = f
+        .mutate(
+            reqwest::Method::POST,
+            "/accounts/verify-candidate",
+            payload.clone(),
+            StatusCode::BAD_GATEWAY,
+        )
+        .await;
+    assert_eq!(error["error"]["code"], code);
+    assert_eq!(error["error"]["provider_status"], status);
+    assert!(!error.to_string().contains(token));
+    assert!(!error.to_string().contains("fixture-body-marker"));
+}
+
+async fn assert_gitlab_candidate_denials(f: &Fixture, payload: &mut Value) {
     for (token, code, status) in [
         ("expired-fixture-token", "provider_token_expired", 401),
         ("revoked-fixture-token", "provider_token_revoked", 401),
         ("denied-fixture-token", "provider_permission_denied", 403),
     ] {
-        payload["credential"] = json!(token);
-        let error = f
-            .mutate(
-                reqwest::Method::POST,
-                "/accounts/verify-candidate",
-                payload.clone(),
-                StatusCode::BAD_GATEWAY,
-            )
-            .await;
-        assert_eq!(error["error"]["code"], code);
-        assert_eq!(error["error"]["provider_status"], status);
-        assert!(!error.to_string().contains(token));
-        assert!(!error.to_string().contains("fixture-body-marker"));
+        assert_gitlab_candidate_denial(f, payload, token, code, status).await;
     }
+}
+
+async fn assert_valid_gitlab_candidate(f: &Fixture, mut payload: Value) {
     payload["credential"] = json!("valid-fixture-token");
     let result = f
         .mutate(
@@ -586,25 +912,24 @@ async fn account_verification_preserves_provider_evidence_and_panel_identity() {
         result["default_commit_identity"],
         json!({"name":"Fixture","email":"fixture@example.test"})
     );
+}
+
+#[tokio::test]
+async fn account_verification_preserves_provider_evidence_and_panel_identity() {
+    let mut f = Fixture::start().await;
+    let origin = start_gitlab_verification(&mut f).await;
+    let (path, mut payload) = stored_gitlab_verification_case(&f, origin).await;
+    assert_stored_gitlab_rejection(&f, &path).await;
+    assert_gitlab_candidate_denials(&f, &mut payload).await;
+    assert_valid_gitlab_candidate(&f, payload).await;
     assert_eq!(f.get("/identity").await["authenticated"], true);
-    let again = f
-        .mutate(
-            reqwest::Method::POST,
-            &path,
-            json!({}),
-            StatusCode::BAD_GATEWAY,
-        )
-        .await;
-    assert_eq!(again["error"]["code"], "provider_token_rejected");
+    assert_stored_gitlab_rejection(&f, &path).await;
     assert_eq!(f.get("/accounts").await["count"], 1);
     f.db.close().await;
 }
 
-#[tokio::test]
-async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
-    let f = Fixture::start().await;
-    let a = f
-        .admin
+async fn fixture_signoz_account(f: &Fixture) -> crate::accounts::AccountPublic {
+    f.admin
         .core
         .accounts
         .create(
@@ -615,10 +940,17 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
             .unwrap(),
         )
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn enable_signoz_grant(
+    f: &Fixture,
+    account: &crate::accounts::AccountPublic,
+) -> (Value, Value) {
     let policy = f.get("/settings/signoz").await;
     assert_eq!(policy["grants"], json!([]));
-    let grant = json!({"account_id":a.id,"account_revision":a.updated_at,"test_notifications_enabled":false});
+    let grant = json!({"account_id":account.id,"account_revision":account.updated_at,
+        "test_notifications_enabled":false});
     let enabled = json!({"grants":[grant],"revision":policy["revision"]});
     let saved = f
         .mutate(
@@ -628,8 +960,17 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
             StatusCode::OK,
         )
         .await;
-    assert_eq!(saved["grants"][0]["account_id"], a.id);
+    assert_eq!(saved["grants"][0]["account_id"], account.id);
     assert_eq!(saved["grants"][0]["test_notifications_enabled"], false);
+    (enabled, saved)
+}
+
+async fn assert_signoz_stale_changes(
+    f: &Fixture,
+    account: &crate::accounts::AccountPublic,
+    enabled: Value,
+    saved: &Value,
+) {
     f.mutate(
         reqwest::Method::PUT,
         "/settings/signoz",
@@ -637,7 +978,9 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
         StatusCode::CONFLICT,
     )
     .await;
-    let stale = json!({"grants":[{"account_id":a.id,"account_revision":"obsolete","test_notifications_enabled":true}],"revision":saved["revision"]});
+    let stale = json!({"grants":[{"account_id":account.id,
+        "account_revision":"obsolete","test_notifications_enabled":true}],
+        "revision":saved["revision"]});
     f.mutate(
         reqwest::Method::PUT,
         "/settings/signoz",
@@ -645,7 +988,16 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
         StatusCode::CONFLICT,
     )
     .await;
-    let delivery = json!({"grants":[{"account_id":a.id,"account_revision":a.updated_at,"test_notifications_enabled":true}],"revision":saved["revision"]});
+}
+
+async fn update_signoz_notification_delivery(
+    f: &Fixture,
+    account: &crate::accounts::AccountPublic,
+    saved: &Value,
+) -> Value {
+    let delivery = json!({"grants":[{"account_id":account.id,
+        "account_revision":account.updated_at,"test_notifications_enabled":true}],
+        "revision":saved["revision"]});
     let saved = f
         .mutate(
             reqwest::Method::PUT,
@@ -655,6 +1007,10 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
         )
         .await;
     assert_eq!(saved["grants"][0]["test_notifications_enabled"], true);
+    saved
+}
+
+async fn revoke_signoz_grants(f: &Fixture, saved: &Value) {
     let revoked = f
         .mutate(
             reqwest::Method::PUT,
@@ -665,6 +1021,16 @@ async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
         .await;
     assert_eq!(revoked["grants"], json!([]));
     assert_eq!(f.get("/settings/signoz").await, revoked);
+}
+
+#[tokio::test]
+async fn admin_signoz_policy_is_account_scoped_and_revision_checked() {
+    let f = Fixture::start().await;
+    let account = fixture_signoz_account(&f).await;
+    let (enabled, saved) = enable_signoz_grant(&f, &account).await;
+    assert_signoz_stale_changes(&f, &account, enabled, &saved).await;
+    let saved = update_signoz_notification_delivery(&f, &account, &saved).await;
+    revoke_signoz_grants(&f, &saved).await;
 }
 
 async fn assert_retired_private_routes_absent(f: &Fixture) {
@@ -695,90 +1061,91 @@ fn grafana_update_from(snapshot: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-async fn verify_grafana_write_modes(f: &Fixture) -> serde_json::Value {
-    let put = reqwest::Method::PUT;
+async fn grafana_set_mode(f: &Fixture, previous: &Value, mode: &str) -> Value {
+    let mut update = grafana_update_from(previous);
+    update["default_write_permission"] = json!(mode);
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        update,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn assert_grafana_ask_mode(f: &Fixture) -> Value {
     let initial = f.get("/settings/grafana").await;
-    let mut ask = grafana_update_from(&initial);
-    ask["default_write_permission"] = json!("ask");
-    let interactive = f
-        .mutate(put.clone(), "/settings/grafana", ask, StatusCode::OK)
-        .await;
+    let interactive = grafana_set_mode(f, &initial, "ask").await;
     assert_eq!(interactive["default_write_permission"], "ask");
     assert_eq!(interactive["published_tools"].as_array().unwrap().len(), 35);
     assert_eq!(interactive["effective_tools"].as_array().unwrap().len(), 26);
+    interactive
+}
 
-    let mut allow = grafana_update_from(&interactive);
-    allow["default_write_permission"] = json!("allow");
-    let automatic = f
-        .mutate(put.clone(), "/settings/grafana", allow, StatusCode::OK)
-        .await;
+async fn assert_grafana_allow_mode(f: &Fixture, previous: &Value) -> Value {
+    let automatic = grafana_set_mode(f, previous, "allow").await;
     assert_eq!(automatic["default_write_permission"], "allow");
     assert_eq!(automatic["published_tools"], automatic["effective_tools"]);
+    automatic
+}
 
-    let mut granular = grafana_update_from(&automatic);
-    granular["default_write_permission"] = json!("deny");
-    granular["write_permissions"] = json!({
-        "grafana_update_dashboard":"ask",
-        "grafana_create_folder":"allow",
+async fn assert_grafana_granular_mode(f: &Fixture, previous: &Value) -> Value {
+    let mut update = grafana_update_from(previous);
+    update["default_write_permission"] = json!("deny");
+    update["write_permissions"] = json!({
+        "grafana_update_dashboard":"ask", "grafana_create_folder":"allow",
         "grafana_alerting_rules_write":"deny"
     });
     let overrides = f
-        .mutate(put, "/settings/grafana", granular, StatusCode::OK)
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings/grafana",
+            update,
+            StatusCode::OK,
+        )
         .await;
     assert_eq!(overrides["published_tools"].as_array().unwrap().len(), 35);
-    assert!(
-        overrides["effective_tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|name| name == "grafana_create_folder")
-    );
-    assert!(
-        !overrides["effective_tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|name| name == "grafana_update_dashboard")
-    );
+    assert_grafana_granular_exposure(&overrides);
+    overrides
+}
+
+fn assert_grafana_granular_exposure(overrides: &Value) {
+    let tools = overrides["effective_tools"].as_array().unwrap();
+    assert!(tools.iter().any(|name| name == "grafana_create_folder"));
+    assert!(!tools.iter().any(|name| name == "grafana_update_dashboard"));
     assert_eq!(
         overrides["write_permissions"]["grafana_update_dashboard"],
         "ask"
     );
-    overrides
 }
 
-async fn verify_grafana_strict_rejections(f: &Fixture, current: &serde_json::Value) {
-    // The full current contract is mandatory. Older and partial updates fail.
+async fn verify_grafana_write_modes(f: &Fixture) -> Value {
+    let interactive = assert_grafana_ask_mode(f).await;
+    let automatic = assert_grafana_allow_mode(f, &interactive).await;
+    assert_grafana_granular_mode(f, &automatic).await
+}
+
+async fn reject_grafana_payload(f: &Fixture, payload: Value) {
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        payload,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}
+
+async fn verify_grafana_strict_rejections(f: &Fixture, current: &Value) {
+    // The full current contract is mandatory. Retired and partial writes fail.
     let mut retired = grafana_update_from(current);
     retired["writes_enabled"] = json!(true);
-    f.mutate(
-        reqwest::Method::PUT,
-        "/settings/grafana",
-        retired,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-
+    reject_grafana_payload(f, retired).await;
     let mut partial = grafana_update_from(current);
     partial.as_object_mut().unwrap().remove("disabled_tools");
-    f.mutate(
-        reqwest::Method::PUT,
-        "/settings/grafana",
-        partial,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-
+    reject_grafana_payload(f, partial).await;
     let mut invalid = grafana_update_from(current);
     invalid["write_permissions"] = json!({"grafana_query_prometheus":"allow"});
-    f.mutate(
-        reqwest::Method::PUT,
-        "/settings/grafana",
-        invalid,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-
+    reject_grafana_payload(f, invalid).await;
     assert_eq!(
         f.get("/settings/grafana").await["revision"],
         current["revision"]
@@ -790,94 +1157,126 @@ async fn verify_grafana_write_policy(f: &Fixture) {
     verify_grafana_strict_rejections(f, &current).await;
 }
 
-async fn verify_grafana_admin_policy(f: &Fixture) {
-    let put = reqwest::Method::PUT;
-    let initial = f.get("/settings/grafana").await;
-    assert_eq!(initial["available_tools"].as_array().unwrap().len(), 149);
-    assert_eq!(initial["effective_tools"].as_array().unwrap().len(), 26);
-    let mut disable = grafana_update_from(&initial);
+async fn assert_grafana_revision_rejected(f: &Fixture, request: Value) {
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        request,
+        StatusCode::CONFLICT,
+    )
+    .await;
+}
+
+async fn restrict_grafana_inventory(f: &Fixture, initial: &Value) -> Value {
+    let mut disable = grafana_update_from(initial);
     disable["enabled_categories"] = json!(["SQL"]);
     disable["disabled_tools"] = json!(["grafana_query_sql"]);
     let after = f
         .mutate(
-            put.clone(),
+            reqwest::Method::PUT,
             "/settings/grafana",
             disable.clone(),
             StatusCode::OK,
         )
         .await;
     assert_eq!(after["revision"], initial["revision"].as_i64().unwrap() + 1);
-    f.mutate(
-        put.clone(),
-        "/settings/grafana",
-        disable,
-        StatusCode::CONFLICT,
-    )
-    .await;
+    assert_grafana_revision_rejected(f, disable).await;
+    after
+}
 
-    let mut unchanged = grafana_update_from(&after);
-    unchanged["inline_approval_minutes"] = json!(30);
-    let saved = f
-        .mutate(put.clone(), "/settings/grafana", unchanged, StatusCode::OK)
-        .await;
+fn assert_grafana_sql_tool_is_disabled(saved: &Value) {
     assert_eq!(saved["disabled_tools"], json!(["grafana_query_sql"]));
     assert!(
         !saved["effective_tools"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n == "grafana_query_sql")
+            .any(|tool| tool == "grafana_query_sql")
     );
+}
 
-    let mut invalid = grafana_update_from(&saved);
-    invalid["disabled_tools"] = json!(["unknown"]);
-    f.mutate(
-        put.clone(),
-        "/settings/grafana",
-        invalid,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    let mut invalid = grafana_update_from(&saved);
-    invalid["enabled_categories"] = json!(["unknown"]);
-    f.mutate(
-        put.clone(),
-        "/settings/grafana",
-        invalid,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
+async fn update_grafana_inline_approval(f: &Fixture, previous: &Value) -> Value {
+    let mut request = grafana_update_from(previous);
+    request["inline_approval_minutes"] = json!(30);
+    let saved = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings/grafana",
+            request,
+            StatusCode::OK,
+        )
+        .await;
+    assert_grafana_sql_tool_is_disabled(&saved);
+    saved
+}
 
+async fn reject_unknown_grafana_inventory(f: &Fixture, saved: &Value) {
+    for (field, invalid_value) in [
+        ("disabled_tools", json!(["unknown"])),
+        ("enabled_categories", json!(["unknown"])),
+    ] {
+        let mut request = grafana_update_from(saved);
+        request[field] = invalid_value;
+        f.mutate(
+            reqwest::Method::PUT,
+            "/settings/grafana",
+            request,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+}
+
+async fn restore_grafana_inventory(f: &Fixture, initial: &Value, saved: &Value) {
     // Restore the original core module catalog before exercising writes.
-    let mut restore = grafana_update_from(&saved);
+    let mut restore = grafana_update_from(saved);
     restore["enabled_categories"] = initial["enabled_categories"].clone();
     restore["disabled_tools"] = json!([]);
-    f.mutate(put.clone(), "/settings/grafana", restore, StatusCode::OK)
-        .await;
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings/grafana",
+        restore,
+        StatusCode::OK,
+    )
+    .await;
+}
+
+async fn verify_grafana_admin_policy(f: &Fixture) {
+    let initial = f.get("/settings/grafana").await;
+    assert_eq!(initial["available_tools"].as_array().unwrap().len(), 149);
+    assert_eq!(initial["effective_tools"].as_array().unwrap().len(), 26);
+    let restricted = restrict_grafana_inventory(f, &initial).await;
+    let saved = update_grafana_inline_approval(f, &restricted).await;
+    reject_unknown_grafana_inventory(f, &saved).await;
+    restore_grafana_inventory(f, &initial, &saved).await;
     verify_grafana_write_policy(f).await;
 }
 
+async fn assert_forged_cookie_is_not_identity(f: &Fixture) {
+    let response = f
+        .http
+        .get(format!("{}{API}/dashboard", f.base))
+        .header("cookie", "session=forged")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn assert_denied_bearer_is_not_identity(f: &Fixture) {
+    let response = f
+        .http
+        .get(format!("{}{API}/identity", f.base))
+        .bearer_auth("denied")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
 async fn verify_panel_identity(f: &Fixture) {
-    assert_eq!(
-        f.http
-            .get(format!("{}{API}/dashboard", f.base))
-            .header("cookie", "session=forged")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        f.http
-            .get(format!("{}{API}/identity", f.base))
-            .bearer_auth("denied")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_forged_cookie_is_not_identity(f).await;
+    assert_denied_bearer_is_not_identity(f).await;
     assert_eq!(
         f.get("/identity").await,
         json!({"authenticated":true,"username":"Fixture User","subject":"fixture-sub"})
@@ -885,52 +1284,50 @@ async fn verify_panel_identity(f: &Fixture) {
     assert_eq!(f.get("/bootstrap").await["node"]["id"], "fixture-node");
 }
 
-async fn verify_panel_identity_and_accounts(f: &Fixture) {
-    let (delete, post, put) = (
-        reqwest::Method::DELETE,
-        reqwest::Method::POST,
-        reqwest::Method::PUT,
-    );
-    verify_panel_identity(f).await;
-    let payload = json!({"provider":"github","auth_type":"github_token","alias":"Fixture","credential":"fixture-secret"});
-    assert_eq!(
-        f.http
-            .post(format!("{}{API}/accounts", f.base))
-            .bearer_auth(TOKEN)
-            .json(&payload)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+fn github_account_create_payload() -> Value {
+    json!({"provider":"github","auth_type":"github_token",
+        "alias":"Fixture","credential":"fixture-secret"})
+}
+
+async fn assert_external_bearer_cannot_create_account(f: &Fixture, payload: &Value) {
+    let response = f
+        .http
+        .post(format!("{}{API}/accounts", f.base))
+        .bearer_auth(TOKEN)
+        .json(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+async fn create_fixture_github_account(f: &Fixture, payload: &Value) -> Value {
+    assert_external_bearer_cannot_create_account(f, payload).await;
     let account = f
         .mutate(
-            post.clone(),
+            reqwest::Method::POST,
             "/accounts",
             payload.clone(),
             StatusCode::CREATED,
         )
         .await;
-    let id = account["id"].as_str().unwrap();
     assert!(account.get("credential").is_none());
     assert_eq!(f.get("/accounts").await["count"], 1);
-    let mut update = payload.clone();
-    update["alias"] = json!("renamed");
-    update["credential"] = json!("");
-    let commit_identity = json!({"name":"Fixture User","email":"commit@example.test"});
-    update["commit_identity"] = commit_identity.clone();
-    update["expected_updated_at"] = account["updated_at"].clone();
-    let path = format!("/accounts/github/{id}");
-    let saved = f
-        .mutate(put.clone(), &path, update.clone(), StatusCode::OK)
-        .await;
-    assert_eq!(saved["alias"], "renamed");
-    assert_eq!(saved["commit_identity"], commit_identity);
-    f.mutate(put.clone(), &path, update, StatusCode::CONFLICT)
-        .await;
-    // The local SQLite fixture can still inspect its account directly, but
-    // retired Panel private HTTP account and policy readers must stay absent.
+    account
+}
+
+fn github_identity_change(payload: &Value, account: &Value) -> (Value, Value) {
+    let mut change = payload.clone();
+    change["alias"] = json!("renamed");
+    change["credential"] = json!("");
+    let identity = json!({"name":"Fixture User","email":"commit@example.test"});
+    change["commit_identity"] = identity.clone();
+    change["expected_updated_at"] = account["updated_at"].clone();
+    (change, identity)
+}
+
+async fn assert_unchanged_credential_and_identity(f: &Fixture, identity: &Value) {
+    // No browser/admin credential read: local disposable storage only.
     let resolved = f
         .admin
         .core
@@ -941,51 +1338,149 @@ async fn verify_panel_identity_and_accounts(f: &Fixture) {
     assert_eq!(resolved.credential.as_str(), "fixture-secret");
     assert_eq!(
         serde_json::to_value(resolved.account.commit_identity).unwrap(),
-        commit_identity
+        *identity
     );
+}
+
+async fn update_fixture_github_account(f: &Fixture, payload: &Value, account: &Value) -> String {
+    let (change, identity) = github_identity_change(payload, account);
+    let path = format!("/accounts/github/{}", account["id"].as_str().unwrap());
+    let saved = f
+        .mutate(reqwest::Method::PUT, &path, change.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(saved["alias"], "renamed");
+    assert_eq!(saved["commit_identity"], identity);
+    f.mutate(reqwest::Method::PUT, &path, change, StatusCode::CONFLICT)
+        .await;
+    assert_unchanged_credential_and_identity(f, &identity).await;
+    path
+}
+
+async fn verify_panel_identity_and_accounts(f: &Fixture) {
+    verify_panel_identity(f).await;
+    let payload = github_account_create_payload();
+    let account = create_fixture_github_account(f, &payload).await;
+    let path = update_fixture_github_account(f, &payload, &account).await;
     assert_retired_private_routes_absent(f).await;
-    f.mutate(delete.clone(), &path, json!({}), StatusCode::OK)
+    f.mutate(reqwest::Method::DELETE, &path, json!({}), StatusCode::OK)
         .await;
     assert_eq!(f.get("/accounts").await["count"], 0);
 }
 
-async fn verify_general_admin_settings(f: &Fixture) {
-    let put = reqwest::Method::PUT;
-    let settings = f.get("/settings").await;
+fn configured_git_identity() -> Value {
+    json!({"name":"Fixture Agent","email":"agent@example.test"})
+}
+
+fn general_settings_change(settings: &Value, configured: &Value) -> Value {
+    json!({
+        "expected_revision":settings["revision"],
+        "reverse_idle_timeout_seconds":300.0,
+        "browser_external_enabled":true,
+        "browser_external_mcp_url":"https://example.test/mcp",
+        "browser_extension_token":"fixture-browser-token",
+        "browser_auto_disconnect_enabled":true,
+        "browser_idle_timeout_seconds":720,
+        "browser_profile_dir_name":"Profile A",
+        "github_commit_identity":configured
+    })
+}
+
+fn assert_saved_general_settings(saved: &Value, initial: &Value, configured: &Value) {
+    assert_eq!(saved["browser"]["extension_token_configured"], true);
+    assert_eq!(saved["github"]["commit_identity"], *configured);
     assert_eq!(
-        settings["github"]["commit_identity"],
-        json!({"name":"","email":""})
+        saved["gitlab"]["commit_identity"],
+        initial["gitlab"]["commit_identity"]
     );
-    assert_eq!(
-        settings["gitlab"]["commit_identity"],
-        json!({"name":"","email":""})
-    );
-    let configured = json!({"name":"Fixture Agent","email":"agent@example.test"});
-    let payload = json!({"expected_revision":settings["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":true,"browser_external_mcp_url":"https://example.test/mcp","browser_extension_token":"fixture-browser-token","browser_auto_disconnect_enabled":true,"browser_idle_timeout_seconds":720,"browser_profile_dir_name":"Profile A","github_commit_identity":configured});
+}
+
+async fn configure_general_settings(f: &Fixture, settings: &Value, configured: &Value) -> Value {
+    let payload = general_settings_change(settings, configured);
     let updated = f
-        .mutate(put.clone(), "/settings", payload.clone(), StatusCode::OK)
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings",
+            payload.clone(),
+            StatusCode::OK,
+        )
         .await;
-    assert_eq!(updated["browser"]["extension_token_configured"], true);
-    assert_eq!(updated["github"]["commit_identity"], configured);
-    assert_eq!(
-        updated["gitlab"]["commit_identity"],
-        settings["gitlab"]["commit_identity"]
-    );
-    f.mutate(put.clone(), "/settings", payload, StatusCode::CONFLICT)
+    assert_saved_general_settings(&updated, settings, configured);
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings",
+        payload,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    updated
+}
+
+async fn verify_partial_settings_preservation(
+    f: &Fixture,
+    updated: &Value,
+    configured: &Value,
+) -> Value {
+    let partial = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings",
+            json!({
+                "expected_revision":updated["revision"],
+                "reverse_idle_timeout_seconds":300.0,"browser_external_enabled":false
+            }),
+            StatusCode::OK,
+        )
         .await;
-    let partial=f.mutate(put.clone(),"/settings",json!({"expected_revision":updated["revision"],"reverse_idle_timeout_seconds":300.0,"browser_external_enabled":false}),StatusCode::OK).await;
     assert_eq!(partial["browser"]["external_enabled"], false);
     assert_eq!(partial["browser"]["auto_disconnect_enabled"], true);
     assert_eq!(partial["browser"]["idle_timeout_seconds"], 720);
     assert_eq!(partial["browser"]["profile_dir_name"], "Profile A");
-    assert_eq!(partial["github"]["commit_identity"], configured);
-    f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"Invalid","email":""}}), StatusCode::BAD_REQUEST).await;
+    assert_eq!(partial["github"]["commit_identity"], *configured);
+    partial
+}
+
+async fn reject_invalid_settings_identity(f: &Fixture, partial: &Value) {
+    f.mutate(
+        reqwest::Method::PUT,
+        "/settings",
+        json!({
+            "expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,
+            "github_commit_identity":{"name":"Invalid","email":""}
+        }),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     assert_eq!(f.get("/settings").await["revision"], partial["revision"]);
-    let reset = f.mutate(put.clone(), "/settings", json!({"expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,"github_commit_identity":{"name":"","email":""}}), StatusCode::OK).await;
+}
+
+async fn reset_general_settings_identity(f: &Fixture, partial: &Value) {
+    let reset = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/settings",
+            json!({
+                "expected_revision":partial["revision"],"reverse_idle_timeout_seconds":300.0,
+                "github_commit_identity":{"name":"","email":""}
+            }),
+            StatusCode::OK,
+        )
+        .await;
     assert_eq!(
         reset["github"]["commit_identity"],
         json!({"name":"","email":""})
     );
+}
+
+async fn verify_general_admin_settings(f: &Fixture) {
+    let settings = f.get("/settings").await;
+    let empty = json!({"name":"","email":""});
+    assert_eq!(settings["github"]["commit_identity"], empty);
+    assert_eq!(settings["gitlab"]["commit_identity"], empty);
+    let configured = configured_git_identity();
+    let updated = configure_general_settings(f, &settings, &configured).await;
+    let partial = verify_partial_settings_preservation(f, &updated, &configured).await;
+    reject_invalid_settings_identity(f, &partial).await;
+    reset_general_settings_identity(f, &partial).await;
 }
 
 #[tokio::test]
@@ -1007,98 +1502,111 @@ async fn admin_accounts_settings_audit_and_identity() {
     f.db.close().await;
 }
 
-#[tokio::test]
-async fn admin_hand_calls_files_coverage_and_realtime() {
-    let (delete, get, post, put) = (
-        reqwest::Method::DELETE,
-        reqwest::Method::GET,
-        reqwest::Method::POST,
-        reqwest::Method::PUT,
+async fn assert_server_terminal_and_job(f: &Fixture) {
+    assert_eq!(f.get("/terminal").await["status"]["uid"], 1000);
+    assert_eq!(
+        f.get("/terminal/jobs/fixture").await["tail"]["cursor"],
+        3616
     );
-    let f = Fixture::start_with_gateway().await;
-    let v = f.get("/terminal").await;
-    assert_eq!(v["status"]["uid"], 1000);
-    let v = f.get("/terminal/jobs/fixture").await;
-    assert_eq!(v["tail"]["cursor"], 3616);
-    f.mutate(
-        post.clone(),
-        "/terminal/jobs/fixture/cancel",
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        delete.clone(),
-        "/terminal/jobs/fixture",
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        post.clone(),
-        "/terminal/jobs/cleanup?older_than_hours=168",
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        delete.clone(),
-        "/terminal/workspaces/fixture",
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
+}
+
+async fn mutate_server_jobs_and_workspace(f: &Fixture) {
+    for (method, path) in [
+        (reqwest::Method::POST, "/terminal/jobs/fixture/cancel"),
+        (reqwest::Method::DELETE, "/terminal/jobs/fixture"),
+        (
+            reqwest::Method::POST,
+            "/terminal/jobs/cleanup?older_than_hours=168",
+        ),
+        (reqwest::Method::DELETE, "/terminal/workspaces/fixture"),
+    ] {
+        f.mutate(method, path, json!({}), StatusCode::OK).await;
+    }
+}
+
+async fn verify_server_job_lifecycle(f: &Fixture) {
+    assert_server_terminal_and_job(f).await;
+    mutate_server_jobs_and_workspace(f).await;
+}
+
+async fn assert_and_create_analysis_project(f: &Fixture) {
     assert_eq!(
         f.get("/analysis/projects/ghp_fixture").await["programs"][0]["name"],
         "fixture.elf"
     );
     f.mutate(
-        post.clone(),
+        reqwest::Method::POST,
         "/analysis/projects",
         json!({"name":"Fixture"}),
         StatusCode::OK,
     )
     .await;
+}
+
+async fn close_analysis_project_lifecycle(f: &Fixture) {
     for path in [
         "/analysis/projects/ghp_fixture/open",
         "/analysis/projects/ghp_fixture/release",
     ] {
-        f.mutate(post.clone(), path, json!({}), StatusCode::OK)
+        f.mutate(reqwest::Method::POST, path, json!({}), StatusCode::OK)
             .await;
     }
     f.mutate(
-        delete.clone(),
+        reqwest::Method::DELETE,
         "/analysis/projects/ghp_fixture",
         json!({}),
         StatusCode::OK,
     )
     .await;
+}
+
+async fn verify_analysis_project_lifecycle(f: &Fixture) {
+    assert_and_create_analysis_project(f).await;
+    close_analysis_project_lifecycle(f).await;
+}
+
+async fn assert_analysis_worker_inventory(f: &Fixture) {
     assert_eq!(f.get("/analysis/workers").await["count"], 1);
     assert_eq!(f.get("/analysis/workers/0").await["worker_index"], 0);
     assert_eq!(f.get("/analysis/workers/0/heap").await["max_heap_mb"], 4096);
+}
+
+async fn configure_analysis_worker(f: &Fixture) {
     f.mutate(
-        put.clone(),
+        reqwest::Method::PUT,
         "/analysis/workers/0",
         json!({"enabled":false}),
         StatusCode::OK,
     )
     .await;
     f.mutate(
-        put.clone(),
+        reqwest::Method::PUT,
         "/analysis/workers/0/heap",
         json!({"max_heap_mb":4096}),
         StatusCode::OK,
     )
     .await;
-    for path in ["hard-stop", "start", "clear-queue", "recover"] {
+}
+
+async fn operate_analysis_worker(f: &Fixture) {
+    for operation in ["hard-stop", "start", "clear-queue", "recover"] {
         f.mutate(
-            post.clone(),
-            &format!("/analysis/workers/0/{path}"),
+            reqwest::Method::POST,
+            &format!("/analysis/workers/0/{operation}"),
             json!({}),
             StatusCode::OK,
         )
         .await;
     }
+}
+
+async fn verify_analysis_worker_administration(f: &Fixture) {
+    assert_analysis_worker_inventory(f).await;
+    configure_analysis_worker(f).await;
+    operate_analysis_worker(f).await;
+}
+
+async fn verify_analysis_coverage_reconciliation(f: &Fixture) {
     let coverage = f
         .get("/analysis/projects/ghp_fixture/coverage?program=fixture.elf")
         .await;
@@ -1116,40 +1624,36 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
             .await["coverage"]["evaluated_functions"],
         50
     );
+}
+
+async fn verify_browser_configuration(f: &Fixture) {
     assert_eq!(f.get("/browser/state").await["running"], true);
     f.mutate(
-        put.clone(),
+        reqwest::Method::PUT,
         "/browser/theme",
         json!({"color_scheme":"dark"}),
         StatusCode::OK,
     )
     .await;
-    f.mutate(
-        put.clone(),
-        "/browser/tabs/policy",
-        json!({"max_tabs":2,"idle_close_enabled":true,"idle_timeout_seconds":300}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        put.clone(),
-        "/browser/tabs/policy",
-        json!({"max_tabs":0,"idle_close_enabled":true,"idle_timeout_seconds":300}),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    let viewport = f
-        .mutate(
-            put.clone(),
-            "/browser/viewport",
-            json!({"page_id":"fixture-page","width":800,"height":600}),
-            StatusCode::OK,
+    verify_browser_tab_limits(f).await;
+}
+
+async fn verify_browser_tab_limits(f: &Fixture) {
+    for (limit, expected) in [(2, StatusCode::OK), (0, StatusCode::UNPROCESSABLE_ENTITY)] {
+        f.mutate(
+            reqwest::Method::PUT,
+            "/browser/tabs/policy",
+            json!({"max_tabs":limit,"idle_close_enabled":true,"idle_timeout_seconds":300}),
+            expected,
         )
         .await;
-    assert_eq!(viewport["viewport_revision"], 1);
+    }
+}
+
+async fn assert_browser_remote_debug(f: &Fixture) {
     let debug = f
         .mutate(
-            post.clone(),
+            reqwest::Method::POST,
             "/browser/remote-debug",
             json!({"page_id":"fixture-page"}),
             StatusCode::OK,
@@ -1160,15 +1664,35 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         debug["websocket_path"],
         "/api/browser/cdp/page/fixture-target"
     );
-    for path in ["hard-stop", "restart"] {
+}
+
+async fn assert_browser_control_operations(f: &Fixture) {
+    for operation in ["hard-stop", "restart"] {
         f.mutate(
-            post.clone(),
-            &format!("/browser/{path}"),
+            reqwest::Method::POST,
+            &format!("/browser/{operation}"),
             json!({}),
             StatusCode::OK,
         )
         .await;
     }
+}
+
+async fn verify_browser_viewport_and_controls(f: &Fixture) {
+    let viewport = f
+        .mutate(
+            reqwest::Method::PUT,
+            "/browser/viewport",
+            json!({"page_id":"fixture-page","width":800,"height":600}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(viewport["viewport_revision"], 1);
+    assert_browser_remote_debug(f).await;
+    assert_browser_control_operations(f).await;
+}
+
+async fn verify_removed_browser_routes(f: &Fixture) {
     for legacy in [
         "/browser/external/status",
         "/browser/external/connect",
@@ -1176,14 +1700,21 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
         "/browser/external/reset",
     ] {
         assert_eq!(
-            f.req(get.clone(), legacy).send().await.unwrap().status(),
+            f.req(reqwest::Method::GET, legacy)
+                .send()
+                .await
+                .unwrap()
+                .status(),
             StatusCode::NOT_FOUND
         );
     }
+}
+
+async fn verify_browser_owner_outage(f: &Fixture) {
     let before = f.provider.calls.lock().await.len();
     f.active.lock().await.remove("playwright");
     assert_eq!(
-        f.req(get.clone(), "/browser/state")
+        f.req(reqwest::Method::GET, "/browser/state")
             .send()
             .await
             .unwrap()
@@ -1193,146 +1724,185 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
     assert_eq!(before, f.provider.calls.lock().await.len());
     f.active.lock().await.insert("playwright".into());
     assert_eq!(f.get("/browser/state").await["running"], true);
-    let upload = |content: &str| {
-        format!(
-            "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.txt\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--fixture\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\nproject\r\n--fixture--\r\n"
-        )
-    };
-    let response = f
-        .req(post.clone(), "/files/upload")
+}
+
+fn multipart_fixture_upload(content: &str) -> String {
+    format!(
+        "--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.txt\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--fixture\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\nproject\r\n--fixture--\r\n"
+    )
+}
+
+async fn send_fixture_upload(f: &Fixture, content: &str) -> StatusCode {
+    f.req(reqwest::Method::POST, "/files/upload")
         .header("content-type", "multipart/form-data; boundary=fixture")
-        .body(upload("test-content"))
+        .body(multipart_fixture_upload(content))
         .send()
         .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+        .unwrap()
+        .status()
+}
+
+async fn verify_workspace_upload_roundtrip(f: &Fixture) {
+    assert_eq!(send_fixture_upload(f, "test-content").await, StatusCode::OK);
     let listing = f.get("/files?path=project").await;
     assert_eq!(listing["listing"]["entries"][0]["name"], "fixture.txt");
-    assert_eq!(
-        f.req(get.clone(), "/files/download?path=project/fixture.txt")
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "test-content"
-    );
+    let downloaded = f
+        .req(
+            reqwest::Method::GET,
+            "/files/download?path=project/fixture.txt",
+        )
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(downloaded, "test-content");
+}
+
+async fn assert_unreadable_workspace_path(f: &Fixture, path: &str) {
     let response = f
-        .req(post.clone(), "/files/upload")
-        .header("content-type", "multipart/form-data; boundary=fixture")
-        .body(upload("must-not-overwrite"))
+        .req(
+            reqwest::Method::GET,
+            &format!("/files/download?path={path}"),
+        )
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_ne!(response.status(), StatusCode::OK);
+}
+
+async fn verify_workspace_path_confinement(f: &Fixture) {
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", f.root.path().join("workspace/escape")).unwrap();
-    assert_ne!(
-        f.req(get.clone(), "/files/download?path=escape")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
+    assert_unreadable_workspace_path(f, "escape").await;
+    assert_unreadable_workspace_path(f, "../db.sqlite").await;
+}
+
+async fn verify_workspace_file_access(f: &Fixture) {
+    verify_workspace_upload_roundtrip(f).await;
+    assert_eq!(
+        send_fixture_upload(f, "must-not-overwrite").await,
+        StatusCode::BAD_REQUEST
     );
-    assert_ne!(
-        f.req(get.clone(), "/files/download?path=../db.sqlite")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    verify_workspace_path_confinement(f).await;
     f.mutate(
-        delete.clone(),
+        reqwest::Method::DELETE,
         "/files?path=project/fixture.txt",
         json!({}),
         StatusCode::OK,
     )
     .await;
-    let mut ws = f.ws(TOKEN).await;
-    assert_eq!(read_ws(&mut ws).await["type"], "ready");
+}
+
+async fn assert_gateway_realtime_snapshots(f: &Fixture, socket: &mut FixtureSocket) {
+    let subscription = json!({"type":"subscribe","topics":["gateway.calls"]}).to_string();
+    assert_gateway_realtime_ready(f, socket, &subscription).await;
     f.prime_gateway().await;
-    ws.send(Message::Text(
-        json!({"type":"subscribe","topics":["gateway.calls"]})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(read_ws(&mut ws).await["type"], "subscribed");
-    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
-    f.prime_gateway().await;
-    assert_eq!(read_ws(&mut ws).await["type"], "snapshot");
-    ws.send(Message::Text(
-        json!({"type":"subscribe","topic":"invalid"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(read_ws(&mut ws).await["code"], "invalid_topic");
-    ws.send(Message::Text(json!({"type":"ping"}).to_string().into()))
+    assert_eq!(read_ws(socket).await["type"], "snapshot");
+}
+
+async fn send_gateway_socket_command(socket: &mut FixtureSocket, value: Value) {
+    socket
+        .send(Message::Text(value.to_string().into()))
         .await
         .unwrap();
-    assert_eq!(read_ws(&mut ws).await["type"], "pong");
-    let mut short = f.ws("fixture-short").await;
-    assert_eq!(read_ws(&mut short).await["type"], "ready");
-    let close = tokio::time::timeout(Duration::from_secs(4), short.next())
+}
+
+async fn assert_gateway_realtime_commands(socket: &mut FixtureSocket) {
+    send_gateway_socket_command(socket, json!({"type":"subscribe","topic":"invalid"})).await;
+    assert_eq!(read_ws(socket).await["code"], "invalid_topic");
+    send_gateway_socket_command(socket, json!({"type":"ping"})).await;
+    assert_eq!(read_ws(socket).await["type"], "pong");
+}
+
+async fn assert_short_lived_socket_closes(f: &Fixture) {
+    let mut socket = f.ws("fixture-short").await;
+    assert_eq!(read_ws(&mut socket).await["type"], "ready");
+    let close = tokio::time::timeout(Duration::from_secs(4), socket.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     assert!(matches!(close,Message::Close(Some(frame)) if u16::from(frame.code)==4401));
-    f.db.close().await;
+}
+
+async fn verify_gateway_realtime_reconciliation(f: &Fixture) {
+    let mut socket = f.ws(TOKEN).await;
+    assert_gateway_realtime_snapshots(f, &mut socket).await;
+    assert_gateway_realtime_commands(&mut socket).await;
+    assert_short_lived_socket_closes(f).await;
+}
+
+#[tokio::test]
+async fn admin_hand_calls_files_coverage_and_realtime() {
+    let fixture = Fixture::start_with_gateway().await;
+    verify_server_job_lifecycle(&fixture).await;
+    verify_analysis_project_lifecycle(&fixture).await;
+    verify_analysis_worker_administration(&fixture).await;
+    verify_analysis_coverage_reconciliation(&fixture).await;
+    verify_browser_configuration(&fixture).await;
+    verify_browser_viewport_and_controls(&fixture).await;
+    verify_removed_browser_routes(&fixture).await;
+    verify_browser_owner_outage(&fixture).await;
+    verify_workspace_file_access(&fixture).await;
+    verify_gateway_realtime_reconciliation(&fixture).await;
+    fixture.db.close().await;
 }
 
 /// Read/write the Server's authoritative owner policy through its protected
 /// admin route, never through the Panel cache or legacy settings table.
-async fn set_server_owner_exec_limit(origin: &str, seconds: u64) {
-    let client = Client::builder().no_proxy().build().unwrap();
-    let url = format!("{origin}/internal/server/terminal-policy");
-    let current = client
-        .get(&url)
+fn server_owner_policy_request(
+    http: &Client,
+    method: reqwest::Method,
+    url: &str,
+) -> reqwest::RequestBuilder {
+    http.request(method, url)
         .header(reqwest::header::HOST, "server-mcp-hand:8000")
         .bearer_auth("fixture-token")
+}
+
+async fn server_owner_policy_revision(http: &Client, url: &str) -> i64 {
+    let policy: Value = server_owner_policy_request(http, reqwest::Method::GET, url)
         .send()
         .await
         .unwrap()
         .error_for_status()
-        .unwrap();
-    let policy: Value = current.json().await.unwrap();
-    let revision = policy["revision"].as_i64().unwrap();
-    let replaced = client
-        .put(&url)
-        .header(reqwest::header::HOST, "server-mcp-hand:8000")
-        .bearer_auth("fixture-token")
-        .json(&json!({
-            "revision":revision,
-            "policy":{
-                "max_concurrent_processes":1,
-                "max_exec_timeout_seconds":seconds,
-                "max_job_runtime_seconds":30
-            }
-        }))
-        .send()
+        .unwrap()
+        .json()
         .await
         .unwrap();
-    assert_eq!(replaced.status(), StatusCode::OK);
-    let next: Value = replaced.json().await.unwrap();
-    assert_eq!(next["revision"].as_i64(), Some(revision + 1));
+    policy["revision"].as_i64().unwrap()
+}
+
+fn assert_server_policy_limit_response(response: &Value, revision: i64, seconds: u64) {
+    assert_eq!(response["revision"].as_i64(), Some(revision + 1));
     assert_eq!(
-        next["policy"]["max_exec_timeout_seconds"].as_u64(),
+        response["policy"]["max_exec_timeout_seconds"].as_u64(),
         Some(seconds)
     );
 }
 
-/// Exercised by Server's real isolated wire fixture. This test never accepts
-/// production destinations or credentials.
-#[tokio::test]
-#[ignore = "requires the disposable native Server HTTP fixture"]
-async fn server_panel_wire() {
+async fn set_server_owner_exec_limit(origin: &str, seconds: u64) {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("{origin}/internal/server/terminal-policy");
+    let revision = server_owner_policy_revision(&client, &url).await;
+    let payload = json!({"revision":revision,"policy":{
+        "max_concurrent_processes":1,
+        "max_exec_timeout_seconds":seconds,
+        "max_job_runtime_seconds":30
+    }});
+    let updated = server_owner_policy_request(&client, reqwest::Method::PUT, &url)
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    let next: Value = updated.json().await.unwrap();
+    assert_server_policy_limit_response(&next, revision, seconds);
+}
+
+fn isolated_server_fixture_origin() -> String {
     let origin = std::env::var("BRIAREUS_TEST_SERVER_FIXTURE_ORIGIN")
         .expect("isolated Server fixture required");
     let parsed = url::Url::parse(&origin).unwrap();
@@ -1346,6 +1916,10 @@ async fn server_panel_wire() {
             && parsed.query().is_none()
             && parsed.fragment().is_none()
     );
+    origin
+}
+
+async fn assert_disposable_server_discovery(origin: &str) {
     let probe: Value = Client::builder()
         .no_proxy()
         .build()
@@ -1361,48 +1935,69 @@ async fn server_panel_wire() {
         .unwrap();
     assert_eq!(probe["environment"], "fixture");
     assert_eq!(probe["service"]["id"], "server");
-    let f = Fixture::start_at(Some(&format!("{origin}/mcp"))).await;
-    let hands = &f.admin.hands;
-    set_server_owner_exec_limit(&origin, 6).await;
+}
 
-    let id = "panel-admin-contract";
-    assert!(
-        !f.get("/terminal").await["workspaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["workspace_id"] == id)
-    );
-    hands
-        .call("server", "workspace_create", json!({"workspace_id":id}))
-        .await
-        .unwrap();
-    let exec = hands
+async fn assert_server_workspace_present(f: &Fixture, id: &str, expected_present: bool) {
+    let overview = f.get("/terminal").await;
+    let present = overview["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|workspace| workspace["workspace_id"] == id);
+    assert_eq!(present, expected_present);
+}
+
+async fn assert_authoritative_server_exec_limit(f: &Fixture, id: &str) {
+    let result = f
+        .admin
+        .hands
         .call(
             "server",
             "terminal_exec",
-            json!({"workspace_id":id,"command":"true","timeout_seconds":100}),
+            json!({
+                "workspace_id":id,"command":"true","timeout_seconds":100
+            }),
         )
         .await
         .unwrap();
     assert_eq!(
-        exec["timeout_seconds"].as_f64(),
+        result["timeout_seconds"].as_f64(),
         Some(6.0),
         "Server must use the authoritative Server-owned PostgreSQL policy"
     );
-    set_server_owner_exec_limit(&origin, 10).await;
-    let overview = f.get("/terminal").await;
-    assert!(
-        overview["workspaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["workspace_id"] == id)
-    );
-    let job=hands.call("server","job_start",json!({"workspace_id":id,"command":"printf panel-wire-ok; sleep 20","timeout_seconds":30})).await.unwrap();
-    let job_id = job["job_id"].as_str().unwrap();
+}
+
+async fn verify_server_policy_execution(f: &Fixture, origin: &str, id: &str) {
+    set_server_owner_exec_limit(origin, 6).await;
+    assert_server_workspace_present(f, id, false).await;
+    f.admin
+        .hands
+        .call("server", "workspace_create", json!({"workspace_id":id}))
+        .await
+        .unwrap();
+    assert_authoritative_server_exec_limit(f, id).await;
+    set_server_owner_exec_limit(origin, 10).await;
+    assert_server_workspace_present(f, id, true).await;
+}
+
+async fn start_server_panel_job(f: &Fixture, id: &str) -> String {
+    let job = f
+        .admin
+        .hands
+        .call(
+            "server",
+            "job_start",
+            json!({
+                "workspace_id":id,"command":"printf panel-wire-ok; sleep 20","timeout_seconds":30
+            }),
+        )
+        .await
+        .unwrap();
+    job["job_id"].as_str().unwrap().to_owned()
+}
+
+async fn assert_server_panel_job_tail(f: &Fixture, job_id: &str) {
     let path = format!("/terminal/jobs/{job_id}");
-    let mut output = false;
     for _ in 0..20 {
         let response = f.get(&path).await;
         assert_eq!(response["job"]["job_id"], job_id);
@@ -1411,12 +2006,14 @@ async fn server_panel_wire() {
             .unwrap_or("")
             .contains("panel-wire-ok")
         {
-            output = true;
-            break;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(output);
+    panic!("expected output of the real Server job was not observed");
+}
+
+async fn assert_server_cancelled_job(f: &Fixture, path: &str) {
     let response = f
         .mutate(
             reqwest::Method::POST,
@@ -1426,8 +2023,11 @@ async fn server_panel_wire() {
         )
         .await;
     assert_eq!(response["state"], "cancelled");
+}
+
+async fn assert_server_job_cleanup(f: &Fixture, path: &str) {
     assert_eq!(
-        f.mutate(reqwest::Method::DELETE, &path, json!({}), StatusCode::OK)
+        f.mutate(reqwest::Method::DELETE, path, json!({}), StatusCode::OK)
             .await["deleted"],
         true
     );
@@ -1441,6 +2041,15 @@ async fn server_panel_wire() {
         .await["dry_run"],
         false
     );
+}
+
+async fn cancel_and_delete_server_panel_job(f: &Fixture, job_id: &str) {
+    let path = format!("/terminal/jobs/{job_id}");
+    assert_server_cancelled_job(f, &path).await;
+    assert_server_job_cleanup(f, &path).await;
+}
+
+async fn delete_server_panel_workspace(f: &Fixture, id: &str) {
     assert_eq!(
         f.mutate(
             reqwest::Method::DELETE,
@@ -1451,38 +2060,59 @@ async fn server_panel_wire() {
         .await["deleted"],
         true
     );
-    assert!(
-        !f.get("/terminal").await["workspaces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["workspace_id"] == id)
-    );
-    f.db.close().await;
+    assert_server_workspace_present(f, id, false).await;
+}
+
+/// Exercised by Server's real isolated wire fixture. This test never accepts
+/// production destinations or credentials.
+#[tokio::test]
+#[ignore = "requires the disposable native Server HTTP fixture"]
+async fn server_panel_wire() {
+    let origin = isolated_server_fixture_origin();
+    assert_disposable_server_discovery(&origin).await;
+    let fixture = Fixture::start_at(Some(&format!("{origin}/mcp"))).await;
+    let workspace_id = "panel-admin-contract";
+    verify_server_policy_execution(&fixture, &origin, workspace_id).await;
+    let job_id = start_server_panel_job(&fixture, workspace_id).await;
+    assert_server_panel_job_tail(&fixture, &job_id).await;
+    cancel_and_delete_server_panel_job(&fixture, &job_id).await;
+    delete_server_panel_workspace(&fixture, workspace_id).await;
+    fixture.db.close().await;
 }
 
 mod fanout;
 
-async fn seed_approved_skills_fixture(f: &Fixture) -> String {
-    use briareus_skills_registry::{SourceSpec, import_files};
-    use std::collections::BTreeMap;
-    let create = json!({"id":"fixture","kind":"github","repository":"example/workflows","marketplace_root":""});
+fn approved_skills_import_files() -> std::collections::BTreeMap<String, Vec<u8>> {
+    [
+        (".agents/plugins/marketplace.json",
+            r#"{"plugins":[{"name":"fixture","source":{"source":"local","path":"plugins/fixture"}}]}"#),
+        ("plugins/fixture/plugin.json", r#"{"name":"fixture","version":"1","skills":"skills"}"#),
+        ("plugins/fixture/skills/demo/SKILL.md",
+            "---\nname: demo\ndescription: Fixture skill\n---\nApproved instructions.\n"),
+    ].into_iter().map(|(path, data)|
+        (path.to_owned(), data.as_bytes().to_vec())).collect()
+}
+
+async fn register_approved_skill_source(f: &Fixture) -> Value {
+    let source = json!({"id":"fixture","kind":"github",
+        "repository":"example/workflows","marketplace_root":""});
     let created = f
         .mutate(
             reqwest::Method::POST,
             "/skills/sources",
-            create,
+            source,
             StatusCode::OK,
         )
         .await;
     assert_eq!(created["generation"], 0);
-    let spec: SourceSpec = serde_json::from_value(created["source"].clone()).unwrap();
-    let files: BTreeMap<_,_> = [
-        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"fixture","source":{"source":"local","path":"plugins/fixture"}}]}"#),
-        ("plugins/fixture/plugin.json",r#"{"name":"fixture","version":"1","skills":"skills"}"#),
-        ("plugins/fixture/skills/demo/SKILL.md","---\nname: demo\ndescription: Fixture skill\n---\nApproved instructions.\n"),
-    ].into_iter().map(|(k,v)|(k.to_owned(),v.as_bytes().to_vec())).collect();
-    let snapshot = import_files(spec, "b".repeat(40), files).unwrap();
+    created
+}
+
+async fn seed_approved_skills_fixture(f: &Fixture) -> String {
+    use briareus_skills_registry::{SourceSpec, import_files};
+    let created = register_approved_skill_source(f).await;
+    let source: SourceSpec = serde_json::from_value(created["source"].clone()).unwrap();
+    let snapshot = import_files(source, "b".repeat(40), approved_skills_import_files()).unwrap();
     let digest = snapshot.digest().unwrap();
     let stored = f
         .skills_store
@@ -1493,77 +2123,129 @@ async fn seed_approved_skills_fixture(f: &Fixture) -> String {
     digest
 }
 
-#[tokio::test]
-async fn skills_admin_and_private_reader_boundary() {
-    let f = Fixture::start().await;
-    let create = json!({"id":"fixture","kind":"github","repository":"example/workflows","marketplace_root":""});
-    let unauth = f
+fn approved_skill_source_request() -> Value {
+    json!({"id":"fixture","kind":"github",
+        "repository":"example/workflows","marketplace_root":""})
+}
+
+async fn assert_anonymous_skill_registration_denied(f: &Fixture) {
+    let response = f
         .http
         .post(format!("{}{API}/skills/sources", f.base))
-        .json(&create)
+        .json(&approved_skill_source_request())
         .send()
         .await
         .unwrap();
-    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-    let digest = seed_approved_skills_fixture(&f).await;
-    check_skills_private_reads(&f, &digest).await;
-    check_skills_disable(&f, &digest).await;
-    check_skills_reenable(&f).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-async fn check_skills_private_reads(f: &Fixture, digest: &str) {
-    let private = format!("{}/internal/skills/sources", f.base);
-    assert_eq!(
-        f.http
-            .get(&private)
-            .bearer_auth(TOKEN)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let reader = f
+#[tokio::test]
+async fn skills_admin_and_private_reader_boundary() {
+    let fixture = Fixture::start().await;
+    assert_anonymous_skill_registration_denied(&fixture).await;
+    let digest = seed_approved_skills_fixture(&fixture).await;
+    check_skills_private_reads(&fixture, &digest).await;
+    check_skills_disable(&fixture, &digest).await;
+    check_skills_reenable(&fixture).await;
+}
+
+fn private_skill_sources(f: &Fixture) -> String {
+    format!("{}/internal/skills/sources", f.base)
+}
+
+fn private_skill_read_url(f: &Fixture, digest: &str) -> String {
+    format!(
+        "{}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md",
+        private_skill_sources(f)
+    )
+}
+
+async fn assert_private_skill_sources_authorized(f: &Fixture) {
+    let source = private_skill_sources(f);
+    let unauthorized = f.http.get(&source).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    let response = f
         .http
-        .get(&private)
+        .get(&source)
         .bearer_auth(SERVICE)
         .send()
         .await
         .unwrap();
-    assert_eq!(reader.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        reader.json::<Value>().await.unwrap()[0]["source"],
+        response.json::<Value>().await.unwrap()[0]["source"],
         "fixture"
     );
-    let browser = f
+}
+
+async fn assert_approved_skills_review(f: &Fixture, digest: &str) {
+    let review = f
         .get(&format!("/skills/sources/fixture/review?revision={digest}"))
         .await;
-    assert_eq!(browser[0]["name"], "demo");
-    let url =
-        format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
-    let read = f.http.get(&url).bearer_auth(SERVICE).send().await.unwrap();
-    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(review[0]["name"], "demo");
+}
+
+async fn assert_private_approved_skill_read(f: &Fixture, digest: &str) {
+    let response = f
+        .http
+        .get(private_skill_read_url(f, digest))
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     assert!(
-        read.json::<Value>().await.unwrap()["data"]
+        response.json::<Value>().await.unwrap()["data"]
             .as_str()
             .unwrap()
             .contains("Approved instructions.")
     );
 }
 
-async fn check_skills_disable(f: &Fixture, digest: &str) {
-    let private = format!("{}/internal/skills/sources", f.base);
-    let url =
-        format!("{private}/fixture/read?revision={digest}&package=fixture&name=demo&path=SKILL.md");
-    let visibility = "/skills/sources/fixture/visibility";
-    let disabled = f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":1,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":false}),StatusCode::OK).await;
+async fn check_skills_private_reads(f: &Fixture, digest: &str) {
+    assert_private_skill_sources_authorized(f).await;
+    assert_approved_skills_review(f, digest).await;
+    assert_private_approved_skill_read(f, digest).await;
+}
+
+const SKILL_VISIBILITY: &str = "/skills/sources/fixture/visibility";
+
+async fn change_skill_visibility(
+    f: &Fixture,
+    generation: u64,
+    target: Value,
+    enabled: bool,
+    expected: StatusCode,
+) -> Value {
+    f.mutate(
+        reqwest::Method::PUT,
+        SKILL_VISIBILITY,
+        json!({
+            "generation":generation,"target":target,"enabled":enabled,
+        }),
+        expected,
+    )
+    .await
+}
+
+async fn disable_fixture_skill(f: &Fixture) {
+    let disabled = change_skill_visibility(
+        f,
+        1,
+        json!({"kind":"skill","package":"fixture","name":"demo"}),
+        false,
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(
         disabled["settings"]["disabled_skills"],
         json!(["fixture/demo"])
     );
-    let bootstrap = format!("{private}/fixture/bootstrap");
-    let result: Value = f
+}
+
+async fn assert_disabled_skill_absent_from_bootstrap(f: &Fixture) {
+    let bootstrap = format!("{}/fixture/bootstrap", private_skill_sources(f));
+    let response: Value = f
         .http
         .get(&bootstrap)
         .bearer_auth(SERVICE)
@@ -1573,56 +2255,60 @@ async fn check_skills_disable(f: &Fixture, digest: &str) {
         .json()
         .await
         .unwrap();
-    assert_eq!(result["skills"], json!([]));
-    f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":2,"target":{"kind":"skill","package":"fixture","name":"demo"},"enabled":true}),StatusCode::OK).await;
-    f.mutate(
-        reqwest::Method::PUT,
-        visibility,
-        json!({"generation":3,"target":{"kind":"package","package":"fixture"},"enabled":false}),
-        StatusCode::OK,
-    )
-    .await;
-    f.mutate(
-        reqwest::Method::PUT,
-        visibility,
-        json!({"generation":4,"target":{"kind":"source"},"enabled":false}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(
-        f.http
-            .get(&url)
-            .bearer_auth(SERVICE)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(response["skills"], json!([]));
 }
 
-async fn check_skills_reenable(f: &Fixture) {
-    let visibility = "/skills/sources/fixture/visibility";
-    let private = format!("{}/internal/skills/sources", f.base);
-    let bootstrap = format!("{private}/fixture/bootstrap");
-    f.mutate(
-        reqwest::Method::PUT,
-        visibility,
-        json!({"generation":5,"target":{"kind":"source"},"enabled":true}),
+async fn disable_source_and_package(f: &Fixture) {
+    change_skill_visibility(
+        f,
+        2,
+        json!({"kind":"skill","package":"fixture","name":"demo"}),
+        true,
         StatusCode::OK,
     )
     .await;
-    f.mutate(
-        reqwest::Method::PUT,
-        visibility,
-        json!({"generation":6,"target":{"kind":"package","package":"fixture"},"enabled":true}),
+    change_skill_visibility(
+        f,
+        3,
+        json!({"kind":"package","package":"fixture"}),
+        false,
         StatusCode::OK,
     )
     .await;
+    change_skill_visibility(f, 4, json!({"kind":"source"}), false, StatusCode::OK).await;
+}
+
+async fn check_skills_disable(f: &Fixture, digest: &str) {
+    disable_fixture_skill(f).await;
+    assert_disabled_skill_absent_from_bootstrap(f).await;
+    disable_source_and_package(f).await;
+    let response = f
+        .http
+        .get(private_skill_read_url(f, digest))
+        .bearer_auth(SERVICE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+async fn restore_source_and_package(f: &Fixture) {
+    change_skill_visibility(f, 5, json!({"kind":"source"}), true, StatusCode::OK).await;
+    change_skill_visibility(
+        f,
+        6,
+        json!({"kind":"package","package":"fixture"}),
+        true,
+        StatusCode::OK,
+    )
+    .await;
+}
+
+async fn assert_restored_skill_is_visible(f: &Fixture) {
+    let bootstrap = format!("{}/fixture/bootstrap", private_skill_sources(f));
     let visible: Value = f
         .http
-        .get(&bootstrap)
+        .get(bootstrap)
         .bearer_auth(SERVICE)
         .send()
         .await
@@ -1631,30 +2317,42 @@ async fn check_skills_reenable(f: &Fixture) {
         .await
         .unwrap();
     assert_eq!(visible["skills"].as_array().unwrap().len(), 1);
-    f.mutate(reqwest::Method::PUT,visibility,
-        json!({"generation":7,"target":{"kind":"package","package":"not-in-source"},"enabled":true}),StatusCode::NOT_FOUND).await;
-    f.mutate(
-        reqwest::Method::PUT,
-        visibility,
-        json!({"generation":6,"target":{"kind":"source"},"enabled":true}),
-        StatusCode::CONFLICT,
+}
+
+async fn assert_skills_revision_conflicts(f: &Fixture) {
+    change_skill_visibility(
+        f,
+        7,
+        json!({"kind":"package","package":"not-in-source"}),
+        true,
+        StatusCode::NOT_FOUND,
     )
     .await;
+    change_skill_visibility(f, 6, json!({"kind":"source"}), true, StatusCode::CONFLICT).await;
     assert_eq!(f.skills_store.info("fixture").await.unwrap().generation, 7);
 }
 
-#[tokio::test]
-async fn skills_retired_local_editor_policy_and_export_routes_fail_closed() {
-    let f = Fixture::start().await;
+async fn check_skills_reenable(f: &Fixture) {
+    restore_source_and_package(f).await;
+    assert_restored_skill_is_visible(f).await;
+    assert_skills_revision_conflicts(f).await;
+}
+
+async fn assert_local_skill_source_rejected(f: &Fixture) {
     let local = f
         .mutate(
             reqwest::Method::POST,
             "/skills/sources",
-            json!({"id":"local-fixture","kind":"local","repository":"","marketplace_root":""}),
+            json!({
+                "id":"local-fixture","kind":"local","repository":"","marketplace_root":""
+            }),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
     assert!(local.get("error").is_some());
+}
+
+async fn assert_retired_skill_editor_routes_absent(f: &Fixture) {
     for (method, path) in [
         (reqwest::Method::POST, "/skills/sources/fixture/stage"),
         (reqwest::Method::POST, "/skills/sources/fixture/draft"),
@@ -1673,14 +2371,17 @@ async fn skills_retired_local_editor_policy_and_export_routes_fail_closed() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    let sources = f.get("/skills/sources").await;
-    assert_eq!(sources, json!([]));
 }
 
 #[tokio::test]
-async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
-    use briareus_skills_contracts::*;
-    let f = Fixture::start().await;
+async fn skills_retired_local_editor_policy_and_export_routes_fail_closed() {
+    let fixture = Fixture::start().await;
+    assert_local_skill_source_rejected(&fixture).await;
+    assert_retired_skill_editor_routes_absent(&fixture).await;
+    assert_eq!(fixture.get("/skills/sources").await, json!([]));
+}
+
+async fn assert_external_skills_bearers_rejected(f: &Fixture) {
     for (method, path) in [
         (reqwest::Method::GET, "/skills/sources"),
         (reqwest::Method::POST, "/skills/sources/fixture/import"),
@@ -1698,6 +2399,10 @@ async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
+}
+
+async fn assert_forged_skills_operator_rejected(f: &Fixture) {
+    use briareus_skills_contracts::*;
     let bogus = f
         .req(reqwest::Method::POST, "/skills/sources/fixture/import")
         .header(SKILLS_OPERATOR_HEADER, principal_key("forged", "operator"))
@@ -1706,7 +2411,30 @@ async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
         .await
         .unwrap();
     assert_eq!(bogus.status(), StatusCode::NOT_FOUND);
-    assert_eq!(f.get("/skills/sources").await, json!([]));
+}
+
+#[tokio::test]
+async fn skills_mutating_routes_reject_external_bearers_and_fake_operator() {
+    let fixture = Fixture::start().await;
+    assert_external_skills_bearers_rejected(&fixture).await;
+    assert_forged_skills_operator_rejected(&fixture).await;
+    assert_eq!(fixture.get("/skills/sources").await, json!([]));
+}
+
+async fn assert_external_appium_route_rejected(
+    fixture: &Fixture,
+    method: reqwest::Method,
+    path: &str,
+) {
+    let response = fixture
+        .http
+        .request(method, format!("{}{API}{path}", fixture.base))
+        .bearer_auth(TOKEN)
+        .header("Origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
 }
 
 #[tokio::test]
@@ -1720,14 +2448,6 @@ async fn appium_registry_admin_denies_external_mcp_bearers_before_private_provid
             "/appium/profiles/check?profile_id=android-test",
         ),
     ] {
-        let response = fixture
-            .http
-            .request(method, format!("{}{API}{path}", fixture.base))
-            .bearer_auth(TOKEN)
-            .header("Origin", ORIGIN)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_external_appium_route_rejected(&fixture, method, path).await;
     }
 }

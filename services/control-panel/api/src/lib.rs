@@ -19,6 +19,7 @@ pub mod internal;
 pub mod local_ui_dev;
 pub mod playwright_admin;
 pub mod policies;
+mod private_http;
 pub mod provider_verify;
 pub mod realtime;
 pub mod runtime;

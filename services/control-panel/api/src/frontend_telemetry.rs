@@ -72,22 +72,31 @@ impl Telemetry {
         })
     }
 
-    async fn forward(&self, batch: Vec<Event>) -> bool {
-        let Some(target) = &self.target else {
-            return false;
-        };
+    fn collector_request(
+        &self,
+        target: &otlp::Target,
+        batch: Vec<Event>,
+    ) -> reqwest::RequestBuilder {
         let request = target.request(batch);
-        let mut req = self
+        let mut builder = self
             .http
             .post(&target.url)
             .header("Content-Type", "application/x-protobuf")
             .body(request.encode_to_vec());
         if !target.token.is_empty() {
-            req = req.bearer_auth(&*target.token);
+            builder = builder.bearer_auth(&*target.token);
         }
-        let Ok(mut response) = req.send().await else {
-            return false;
-        };
+        builder
+    }
+
+    fn complete_collector_delivery(bytes: &[u8]) -> bool {
+        ExportLogsServiceResponse::decode(bytes).is_ok_and(|ack| {
+            ack.partial_success
+                .is_none_or(|part| part.rejected_log_records == 0)
+        })
+    }
+
+    async fn collector_ack(mut response: reqwest::Response) -> bool {
         if response.status() != reqwest::StatusCode::OK {
             return false;
         }
@@ -95,17 +104,25 @@ impl Telemetry {
         let mut bytes = Vec::new();
         loop {
             match response.chunk().await {
-                Ok(Some(chunk)) if bytes.len() + chunk.len() <= 16 * 1024 => {
-                    bytes.extend_from_slice(&chunk);
+                Ok(Some(chunk)) if chunk.len() <= (16 * 1024usize).saturating_sub(bytes.len()) => {
+                    bytes.extend_from_slice(&chunk)
                 }
                 Ok(None) => break,
                 _ => return false,
             }
         }
-        ExportLogsServiceResponse::decode(bytes.as_slice()).is_ok_and(|ack| {
-            ack.partial_success
-                .is_none_or(|part| part.rejected_log_records == 0)
-        })
+        Self::complete_collector_delivery(&bytes)
+    }
+
+    async fn forward(&self, batch: Vec<Event>) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        let request = self.collector_request(target, batch);
+        let Ok(response) = request.send().await else {
+            return false;
+        };
+        Self::collector_ack(response).await
     }
 
     pub async fn run(self) {
@@ -125,33 +142,49 @@ impl Telemetry {
             }
         }
     }
-    async fn enqueue(&self, mut batch: Batch) -> Result<Value, ApiError> {
+    fn sanitized_events(mut batch: Batch) -> Result<Vec<Event>, ApiError> {
         if batch.events.is_empty() || batch.events.len() > 100 {
             return Err(ApiError::bad("invalid telemetry batch"));
         }
-        for e in &mut batch.events {
-            if e.attributes.values().any(|v| v.is_array() || v.is_object()) {
+        for event in &mut batch.events {
+            if event
+                .attributes
+                .values()
+                .any(|value| value.is_array() || value.is_object())
+            {
                 return Err(ApiError::bad("invalid telemetry attribute"));
             }
-            projection::sanitize(e)?;
+            projection::sanitize(event)?;
         }
-        let count = batch.events.len();
-        if self.target.is_none() {
-            return Ok(
-                json!({"accepted":count,"queued_batches":0,"dropped_batches":0,
-                "forwarded_batches":0,"forwarding_configured":false}),
-            );
-        }
-        let mut q = self.queue.lock().await;
-        if q.len() >= 128 {
-            q.pop_front();
+        Ok(batch.events)
+    }
+
+    fn forwarding_disabled_ack(count: usize) -> Value {
+        json!({"accepted":count,"queued_batches":0,"dropped_batches":0,
+            "forwarded_batches":0,"forwarding_configured":false})
+    }
+
+    async fn queue_events(&self, events: Vec<Event>) -> Value {
+        let count = events.len();
+        let mut queue = self.queue.lock().await;
+        if queue.len() >= 128 {
+            queue.pop_front();
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        q.push_back(batch.events);
+        queue.push_back(events);
         self.wake.notify_one();
-        Ok(
-            json!({"accepted":count,"queued_batches":q.len(),"dropped_batches":self.dropped.load(Ordering::Relaxed),"forwarded_batches":self.forwarded.load(Ordering::Relaxed),"forwarding_configured":true}),
-        )
+        json!({"accepted":count,"queued_batches":queue.len(),
+            "dropped_batches":self.dropped.load(Ordering::Relaxed),
+            "forwarded_batches":self.forwarded.load(Ordering::Relaxed),
+            "forwarding_configured":true})
+    }
+
+    async fn enqueue(&self, batch: Batch) -> Result<Value, ApiError> {
+        let events = Self::sanitized_events(batch)?;
+        if self.target.is_none() {
+            return Ok(Self::forwarding_disabled_ack(events.len()));
+        }
+        Ok(self.queue_events(events).await)
     }
 }
 pub async fn ingest(

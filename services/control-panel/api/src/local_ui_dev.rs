@@ -150,6 +150,19 @@ async fn policy_put(
     *current = next.clone();
     Json(Snapshot::from_policy(next)).into_response()
 }
+fn commit_policy_file(
+    file: &mut std::fs::File,
+    temporary: &Path,
+    path: &Path,
+    policy: &Policy,
+) -> Result<()> {
+    serde_json::to_writer(&mut *file, policy)?;
+    file.flush()?;
+    file.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
 fn persist_policy(path: &Path, policy: &Policy) -> Result<()> {
     let temporary = path.with_extension("tmp");
     ensure!(
@@ -161,18 +174,13 @@ fn persist_policy(path: &Path, policy: &Policy) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&temporary)?;
-    let result = (|| -> Result<()> {
-        serde_json::to_writer(&mut file, policy)?;
-        file.flush()?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        Ok(())
-    })();
+    let result = commit_policy_file(&mut file, &temporary, path, policy);
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }
     result
 }
+
 fn load_policy(path: &Path) -> Result<Policy> {
     if !path.exists() {
         return Ok(Policy::core_read_only());
@@ -215,74 +223,104 @@ async fn local_logout(State(s): State<LocalState>, headers: HeaderMap) -> Respon
     s.signed_in.store(false, Ordering::Release);
     StatusCode::NO_CONTENT.into_response()
 }
-fn enforce_local_session(s: &LocalState, req: &mut Request) -> bool {
-    if !s.signed_in.load(Ordering::Acquire)
-        || req.headers().contains_key(header::AUTHORIZATION)
-        || req.headers().contains_key(header::COOKIE)
-    {
-        return false;
-    }
-    let ws = req
-        .headers()
+fn local_request_allowed(state: &LocalState, req: &Request) -> bool {
+    state.signed_in.load(Ordering::Acquire)
+        && !req.headers().contains_key(header::AUTHORIZATION)
+        && !req.headers().contains_key(header::COOKIE)
+}
+
+fn websocket_upgrade_requested(req: &Request) -> bool {
+    req.headers()
         .get(header::UPGRADE)
-        .is_some_and(|v| v == "websocket");
-    if ws {
-        let presented = req
-            .headers()
-            .get(header::SEC_WEBSOCKET_PROTOCOL)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if !presented
-            .split(',')
-            .map(str::trim)
-            .any(|value| value == format!("session.{}", s.credentials.csrf))
-        {
-            return false;
-        }
-        let accepted = format!("briareus.v1, bearer.{}", s.credentials.caller);
-        let Ok(value) = HeaderValue::from_str(&accepted) else {
-            return false;
-        };
-        req.headers_mut()
-            .insert(header::SEC_WEBSOCKET_PROTOCOL, value);
-    } else if !s.credentials.csrf_authorized(req.headers()) {
+        .is_some_and(|value| value == "websocket")
+}
+
+fn valid_local_websocket_session(state: &LocalState, req: &Request) -> bool {
+    let presented = req
+        .headers()
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    presented
+        .split(',')
+        .map(str::trim)
+        .any(|value| value == format!("session.{}", state.credentials.csrf))
+}
+
+fn authorize_local_websocket(state: &LocalState, req: &mut Request) -> bool {
+    if !valid_local_websocket_session(state, req) {
         return false;
     }
+    let accepted = format!("briareus.v1, bearer.{}", state.credentials.caller);
+    let Ok(value) = HeaderValue::from_str(&accepted) else {
+        return false;
+    };
+    req.headers_mut()
+        .insert(header::SEC_WEBSOCKET_PROTOCOL, value);
     true
 }
-async fn api_proxy(State(s): State<LocalState>, mut req: Request) -> Response {
-    let original = req.uri().path().to_owned();
-    if !original.starts_with("/api/") || !enforce_local_session(&s, &mut req) {
-        return StatusCode::UNAUTHORIZED.into_response();
+
+fn enforce_local_session(state: &LocalState, req: &mut Request) -> bool {
+    if !local_request_allowed(state, req) {
+        return false;
     }
-    // Never contact arbitrary real providers from the synthetic local fixture.
-    if original.starts_with("/api/accounts/") && original.ends_with("/verify")
-        || original == "/api/accounts/verify-candidate"
-    {
-        return ApiError::unavailable().into_response();
+    if websocket_upgrade_requested(req) {
+        return authorize_local_websocket(state, req);
     }
-    let mut path = format!("/admin{original}");
-    if let Some(q) = req.uri().query() {
+    state.credentials.csrf_authorized(req.headers())
+}
+
+fn verification_requires_real_provider(path: &str) -> bool {
+    (path.starts_with("/api/accounts/") && path.ends_with("/verify"))
+        || path == "/api/accounts/verify-candidate"
+}
+
+fn forwarded_uri(req: &Request) -> Result<Uri, StatusCode> {
+    let mut path = format!("/admin{}", req.uri().path());
+    if let Some(query) = req.uri().query() {
         path.push('?');
-        path.push_str(q);
+        path.push_str(query);
     }
-    let Ok(target) = path.parse::<Uri>() else {
-        return StatusCode::BAD_REQUEST.into_response();
+    path.parse().map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+fn inject_private_identity(state: &LocalState, req: &mut Request) -> Result<(), StatusCode> {
+    let bearer = format!("Bearer {}", state.credentials.caller);
+    let auth = HeaderValue::from_str(&bearer).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let origin = HeaderValue::from_str(&state.public_origin)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    req.headers_mut().insert(header::AUTHORIZATION, auth);
+    req.headers_mut().insert(header::ORIGIN, origin);
+    Ok(())
+}
+
+async fn forward_local_api(state: &LocalState, mut req: Request) -> Response {
+    let target = match forwarded_uri(&req) {
+        Ok(uri) => uri,
+        Err(status) => return status.into_response(),
     };
     *req.uri_mut() = target;
-    let Ok(auth) = HeaderValue::from_str(&format!("Bearer {}", s.credentials.caller)) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    req.headers_mut().insert(header::AUTHORIZATION, auth);
-    let Ok(origin) = HeaderValue::from_str(&s.public_origin) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    req.headers_mut().insert(header::ORIGIN, origin);
-    s.api
+    if let Err(status) = inject_private_identity(state, &mut req) {
+        return status.into_response();
+    }
+    state
+        .api
         .clone()
         .oneshot(req)
         .await
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+async fn api_proxy(State(state): State<LocalState>, mut req: Request) -> Response {
+    let path = req.uri().path().to_owned();
+    if !path.starts_with("/api/") || !enforce_local_session(&state, &mut req) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Never contact arbitrary real providers from the synthetic local fixture.
+    if verification_requires_real_provider(&path) {
+        return ApiError::unavailable().into_response();
+    }
+    forward_local_api(&state, req).await
 }
 
 fn private_directory() -> Result<PathBuf> {
@@ -323,26 +361,7 @@ fn local_cipher(state: &Path) -> Result<CredentialCipher> {
     );
     CredentialCipher::new(&fs::read_to_string(path)?).context("Invalid local encryption key")
 }
-async fn make_admin(
-    state: &Path,
-    gateway: GatewayIdentity,
-    token: &ServiceToken,
-    owner_origin: &str,
-) -> Result<AdminState> {
-    let db = Database::connect(DatabaseSettings::Sqlite(PathBuf::from(":memory:"))).await?;
-    db.migrate().await?;
-    // Legacy compatibility tables are rebuilt only inside this disposable
-    // in-memory test database; no production schema or historic data returns.
-    schema_fixture::restore_compat_tables(&db).await;
-    let cipher = local_cipher(state)?;
-    let accounts = Accounts::new(db.clone(), cipher.clone());
-    if accounts.list(None).await?.count == 0 {
-        let demo: AccountPayload = serde_json::from_value(json!({
-            "alias":"demo-grafana","provider":"grafana","auth_type":"grafana_service_token",
-            "base_url":"https://grafana.example.test","credential":"local-demo-invalid-token"
-        }))?;
-        accounts.create(demo).await?;
-    }
+async fn fixture_snapshots(db: &Database) -> Result<Snapshots> {
     let snapshots = Snapshots::new(db.clone());
     snapshots
         .ensure(WORKSPACE, "workspace_stats", json!({}), 300)
@@ -350,10 +369,35 @@ async fn make_admin(
     snapshots
         .ensure(OVERVIEW, "reverse_overview", json!({}), 30)
         .await?;
-    fs::create_dir_all(state.join("workspace"))?;
-    let directory = Directory::fixture(Arc::new(Mutex::new(BTreeSet::from(["grafana".into()]))));
-    let hands = Hands::fixture(directory.clone(), "http://127.0.0.1:9/mcp");
-    let config = briareus_telemetry::TelemetryConfig {
+    Ok(snapshots)
+}
+
+async fn seed_demo_account(accounts: &Accounts) -> Result<()> {
+    if accounts.list(None).await?.count == 0 {
+        let demo: AccountPayload = serde_json::from_value(json!({
+            "alias":"demo-grafana","provider":"grafana","auth_type":"grafana_service_token",
+            "base_url":"https://grafana.example.test","credential":"local-demo-invalid-token"
+        }))?;
+        accounts.create(demo).await?;
+    }
+    Ok(())
+}
+
+async fn fixture_database(state: &Path) -> Result<(Accounts, Policies, Snapshots)> {
+    let db = Database::connect(DatabaseSettings::Sqlite(PathBuf::from(":memory:"))).await?;
+    db.migrate().await?;
+    // Only the disposable SQLite fixture restores legacy compatibility tables.
+    schema_fixture::restore_compat_tables(&db).await;
+    let cipher = local_cipher(state)?;
+    let accounts = Accounts::new(db.clone(), cipher.clone());
+    seed_demo_account(&accounts).await?;
+    let policies = Policies::new(db.clone(), cipher);
+    let snapshots = fixture_snapshots(&db).await?;
+    Ok((accounts, policies, snapshots))
+}
+
+fn fixture_telemetry() -> Result<Telemetry> {
+    Telemetry::new(&briareus_telemetry::TelemetryConfig {
         endpoint: String::new(),
         bearer_token: String::new(),
         environment: "test".into(),
@@ -361,25 +405,55 @@ async fn make_admin(
         scope: "control-panel-api".into(),
         namespace: "briareus".into(),
         metric_interval: std::time::Duration::from_secs(30),
-    };
-    let admin = AdminState::new(
-        InternalState {
-            accounts,
-            policies: Policies::new(db.clone(), cipher),
-            skills: crate::skills::SkillsClient::at(token, "http://127.0.0.1:9")?,
-            grafana_policy: GrafanaPolicyClient::at(token, owner_origin)?,
-            token: token.clone(),
-            events: Events::local(),
-        },
-        gateway,
+    })
+}
+
+fn fixture_internal_state(
+    accounts: Accounts,
+    policies: Policies,
+    token: &ServiceToken,
+    owner_origin: &str,
+) -> Result<InternalState> {
+    Ok(InternalState {
+        accounts,
+        policies,
+        skills: crate::skills::SkillsClient::at(token, "http://127.0.0.1:9")?,
+        grafana_policy: GrafanaPolicyClient::at(token, owner_origin)?,
+        token: token.clone(),
+        events: Events::local(),
+    })
+}
+
+fn fixture_dependencies(
+    state: &Path,
+    gateway: GatewayIdentity,
+    snapshots: Snapshots,
+) -> Result<crate::admin::AdminDependencies> {
+    fs::create_dir_all(state.join("workspace"))?;
+    let directory = Directory::fixture(Arc::new(Mutex::new(BTreeSet::from(["grafana".into()]))));
+    let hands = Hands::fixture(directory.clone(), "http://127.0.0.1:9/mcp");
+    Ok(crate::admin::AdminDependencies {
+        identity: gateway,
         directory,
         hands,
-        Files::new(state.join("workspace"), 1024 * 1024)?,
+        files: Files::new(state.join("workspace"), 1024 * 1024)?,
         snapshots,
-        Telemetry::new(&config)?,
-    );
-    Ok(admin)
+        telemetry: fixture_telemetry()?,
+    })
 }
+
+async fn make_admin(
+    state: &Path,
+    gateway: GatewayIdentity,
+    token: &ServiceToken,
+    owner_origin: &str,
+) -> Result<AdminState> {
+    let (accounts, policies, snapshots) = fixture_database(state).await?;
+    let core = fixture_internal_state(accounts, policies, token, owner_origin)?;
+    let deps = fixture_dependencies(state, gateway, snapshots)?;
+    Ok(AdminState::new(core, deps))
+}
+
 async fn local_listener() -> Result<TcpListener> {
     Ok(TcpListener::bind("127.0.0.1:0").await?)
 }
@@ -410,31 +484,38 @@ async fn start_policy_fixture(state: PolicyState) -> Result<String> {
     });
     Ok(url)
 }
-pub async fn run() -> Result<()> {
-    let port = std::env::args()
+fn local_port() -> Result<u16> {
+    Ok(std::env::args()
         .nth(1)
-        .map(|p| p.parse::<u16>())
+        .map(|port| port.parse::<u16>())
         .transpose()?
-        .unwrap_or(18080);
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    let public_origin = format!("http://{}", listener.local_addr()?);
-    let state = private_directory()?;
-    let credentials = Arc::new(Credentials::new());
-    let private = PrivateState {
+        .unwrap_or(18080))
+}
+
+async fn local_admin(
+    state: &Path,
+    credentials: &Arc<Credentials>,
+    public_origin: &str,
+) -> Result<AdminState> {
+    let identity_origin = start_identity_fixture(PrivateState {
         credentials: credentials.clone(),
-        public_origin: public_origin.clone(),
-    };
-    let gateway_origin = start_identity_fixture(private).await?;
-    let service_token = ServiceToken::new(&credentials.service)?;
-    let gateway = GatewayIdentity::connect_at(&service_token, &gateway_origin).await?;
-    let policy = PolicyState {
+        public_origin: public_origin.to_owned(),
+    })
+    .await?;
+    let token = ServiceToken::new(&credentials.service)?;
+    let gateway = GatewayIdentity::connect_at(&token, &identity_origin).await?;
+    let policy_path = state.join("grafana-policy.json");
+    let policy_origin = start_policy_fixture(PolicyState {
         credentials: credentials.clone(),
-        value: Arc::new(Mutex::new(load_policy(&state.join("grafana-policy.json"))?)),
-        path: state.join("grafana-policy.json"),
-    };
-    let owner = start_policy_fixture(policy).await?;
-    let admin = make_admin(&state, gateway, &service_token, &owner).await?;
-    let app = Router::new()
+        value: Arc::new(Mutex::new(load_policy(&policy_path)?)),
+        path: policy_path,
+    })
+    .await?;
+    make_admin(state, gateway, &token, &policy_origin).await
+}
+
+fn local_api_routes(admin: AdminState, credentials: Arc<Credentials>, origin: String) -> Router {
+    Router::new()
         .route("/api/identity/session", get(local_session))
         .route("/api/identity/login", get(local_login))
         .route("/api/identity/logout", post(local_logout))
@@ -446,16 +527,29 @@ pub async fn run() -> Result<()> {
         .with_state(LocalState {
             api: runtime::app(admin),
             credentials,
-            public_origin: public_origin.clone(),
+            public_origin: origin,
             signed_in: Arc::new(AtomicBool::new(true)),
-        });
-    println!("Local UI-only backend: {public_origin} (isolated SQLite; no OAuth)");
-    println!("Set VITE_CONTROL_PANEL_DEV_BACKEND={public_origin} when running the UI Vite server.");
+        })
+}
+
+fn report_local_api(origin: &str, state: &Path) {
+    println!("Local UI-only backend: {origin} (isolated SQLite; no OAuth)");
+    println!("Set VITE_CONTROL_PANEL_DEV_BACKEND={origin} when running the UI Vite server.");
     println!(
         "Test data: {} (never use real provider credentials)",
         state.display()
     );
-    axum::serve(listener, app)
+}
+
+pub async fn run() -> Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", local_port()?)).await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let state = private_directory()?;
+    let credentials = Arc::new(Credentials::new());
+    let admin = local_admin(&state, &credentials, &origin).await?;
+    let routes = local_api_routes(admin, credentials, origin.clone());
+    report_local_api(&origin, &state);
+    axum::serve(listener, routes)
         .await
         .context("Local UI backend exited")
 }
@@ -504,47 +598,15 @@ mod tests {
             .await
             .unwrap()
     }
-    #[tokio::test]
-    async fn real_local_api_requires_session_and_revisions() {
-        let dir = tempfile::tempdir().unwrap();
-        let credentials = Arc::new(Credentials::new());
-        let public_origin = "http://127.0.0.1:18080".to_owned();
-        let private = PrivateState {
-            credentials: credentials.clone(),
-            public_origin: public_origin.clone(),
-        };
-        let identity_origin = start_identity_fixture(private).await.unwrap();
-        let token = ServiceToken::new(&credentials.service).unwrap();
-        let gateway = GatewayIdentity::connect_at(&token, &identity_origin)
-            .await
-            .unwrap();
-        let policy_path = dir.path().join("grafana-policy.json");
-        let policy_origin = start_policy_fixture(PolicyState {
-            credentials: credentials.clone(),
-            value: Arc::new(Mutex::new(Policy::core_read_only())),
-            path: policy_path.clone(),
-        })
-        .await
-        .unwrap();
-        let admin = make_admin(dir.path(), gateway, &token, &policy_origin)
-            .await
-            .unwrap();
-        let app = Router::new()
-            .route("/api/identity/session", get(local_session))
-            .route("/api/{*path}", any(api_proxy))
-            .with_state(LocalState {
-                api: runtime::app(admin),
-                credentials: credentials.clone(),
-                public_origin,
-                signed_in: Arc::new(AtomicBool::new(true)),
-            });
-        let path = "/api/settings/grafana";
-        let denied = request(&app, None, axum::http::Method::GET, path, None).await;
+    async fn assert_session_guard(app: &Router, path: &str) {
+        let denied = request(app, None, axum::http::Method::GET, path, None).await;
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-        let invalid = request(&app, Some("invalid"), axum::http::Method::GET, path, None).await;
+        let invalid = request(app, Some("invalid"), axum::http::Method::GET, path, None).await;
         assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
-        let csrf = credentials.csrf.as_str();
-        let initial = request(&app, Some(csrf), axum::http::Method::GET, path, None).await;
+    }
+
+    async fn read_grafana_policy(app: &Router, csrf: &str, path: &str) -> serde_json::Value {
+        let initial = request(app, Some(csrf), axum::http::Method::GET, path, None).await;
         assert_eq!(initial.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(initial.into_body(), 262144)
             .await
@@ -552,37 +614,69 @@ mod tests {
         let current: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(current["revision"], 1);
         assert_eq!(current["published_tools"].as_array().unwrap().len(), 35);
-        let updated = serde_json::json!({
+        current
+    }
+
+    fn grafana_policy_update(current: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
             "revision":1,"enabled_categories":current["enabled_categories"],
             "default_write_permission":"ask",
             "inline_approval_enabled":current["inline_approval_enabled"],
             "inline_approval_minutes":current["inline_approval_minutes"],
             "write_permissions":current["write_permissions"],
             "disabled_tools":current["disabled_tools"]
-        });
+        })
+    }
+
+    async fn assert_saved_policy(
+        app: &Router,
+        csrf: &str,
+        path: &str,
+        update: &serde_json::Value,
+        disk: &Path,
+    ) {
         let saved = request(
-            &app,
+            app,
             Some(csrf),
             axum::http::Method::PUT,
             path,
-            Some(updated.clone()),
+            Some(update.clone()),
         )
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
-        assert_eq!(load_policy(&policy_path).unwrap().revision, 2);
+        assert_eq!(load_policy(disk).unwrap().revision, 2);
         assert_eq!(
-            load_policy(&policy_path).unwrap().default_write_permission,
+            load_policy(disk).unwrap().default_write_permission,
             briareus_grafana_policy::WritePermission::Ask
         );
-        let stale = request(
-            &app,
-            Some(csrf),
-            axum::http::Method::PUT,
-            path,
-            Some(updated),
-        )
-        .await;
+    }
+
+    async fn assert_stale_policy(
+        app: &Router,
+        csrf: &str,
+        path: &str,
+        update: serde_json::Value,
+        disk: &Path,
+    ) {
+        let stale = request(app, Some(csrf), axum::http::Method::PUT, path, Some(update)).await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
-        assert_eq!(load_policy(&policy_path).unwrap().revision, 2);
+        assert_eq!(load_policy(disk).unwrap().revision, 2);
+    }
+
+    #[tokio::test]
+    async fn real_local_api_requires_session_and_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(Credentials::new());
+        let origin = "http://127.0.0.1:18080";
+        let admin = local_admin(dir.path(), &credentials, origin).await.unwrap();
+        let app = local_api_routes(admin, credentials.clone(), origin.into());
+        let path = "/api/settings/grafana";
+        assert_session_guard(&app, path).await;
+        let csrf = credentials.csrf.as_str();
+        let current = read_grafana_policy(&app, csrf, path).await;
+        let update = grafana_policy_update(&current);
+        let disk = dir.path().join("grafana-policy.json");
+        assert_saved_policy(&app, csrf, path, &update, &disk).await;
+        assert_stale_policy(&app, csrf, path, update, &disk).await;
     }
 }

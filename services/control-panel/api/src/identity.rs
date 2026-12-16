@@ -56,21 +56,24 @@ impl Principal {
     pub fn is_active(&self) -> bool {
         Utc::now().timestamp() < self.expires_at
     }
-    fn validate(self, node: &str) -> Result<Self, IdentityError> {
-        if self.version != 1
-            || self.node_id.is_empty()
-            || self.node_id.chars().count() > 200
-            || [
+    fn valid_shape(&self) -> bool {
+        self.version == 1
+            && !self.node_id.is_empty()
+            && self.node_id.chars().count() <= 200
+            && [
                 &self.subject,
                 &self.username,
                 &self.display_name,
                 &self.client_id,
             ]
             .iter()
-            .any(|s| s.is_empty() || s.chars().count() > 4096)
-            || self.roles.len() > 256
-            || self.scopes.len() > 256
-        {
+            .all(|field| !field.is_empty() && field.chars().count() <= 4096)
+            && self.roles.len() <= 256
+            && self.scopes.len() <= 256
+    }
+
+    fn validate(self, node: &str) -> Result<Self, IdentityError> {
+        if !self.valid_shape() {
             return Err(IdentityError::Unavailable);
         }
         if self.node_id != node || !self.roles.iter().any(|r| r == node) {
@@ -194,6 +197,14 @@ impl GatewayIdentity {
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
+    fn valid_metadata(&self, metadata: &Metadata) -> bool {
+        metadata.version == 1
+            && !metadata.node_id.is_empty()
+            && metadata.node_id.chars().count() <= 200
+            && valid_public_origin(&metadata.public_origin)
+            && (self.node_id.is_empty() || self.node_id == metadata.node_id)
+    }
+
     async fn metadata(&self) -> Result<Metadata, IdentityError> {
         let response = self
             .http
@@ -204,37 +215,17 @@ impl GatewayIdentity {
         if response.status() != StatusCode::OK {
             return Err(IdentityError::Unavailable);
         }
-        let meta: Metadata = read_json(response).await?;
-        if meta.version != 1
-            || meta.node_id.is_empty()
-            || meta.node_id.chars().count() > 200
-            || !valid_public_origin(&meta.public_origin)
-            || (!self.node_id.is_empty() && self.node_id != meta.node_id)
-        {
+        let metadata: Metadata = read_json(response).await?;
+        if !self.valid_metadata(&metadata) {
             return Err(IdentityError::Unavailable);
         }
-        Ok(meta)
+        Ok(metadata)
     }
-    // Dedicated recent-event projection; Gateway retains authority and never
-    // discloses arguments, result bodies or caller identity through this path.
-    pub async fn audit_recent(
-        &self,
-        before: Option<u64>,
-        limit: usize,
-    ) -> Result<serde_json::Value, IdentityError> {
-        if !(1..=100).contains(&limit) {
-            return Err(IdentityError::Unavailable);
-        }
-        let mut target = url::Url::parse(&format!("{}{AUDIT_RECENT}", self.origin))
-            .map_err(|_| IdentityError::Unavailable)?;
-        target
-            .query_pairs_mut()
-            .append_pair("limit", &limit.to_string());
-        if let Some(cursor) = before {
-            target
-                .query_pairs_mut()
-                .append_pair("before", &cursor.to_string());
-        }
+    fn audit_url(&self, path: &str) -> Result<url::Url, IdentityError> {
+        url::Url::parse(&format!("{}{path}", self.origin)).map_err(|_| IdentityError::Unavailable)
+    }
+
+    async fn audit_json(&self, target: url::Url) -> Result<serde_json::Value, IdentityError> {
         let response = self
             .http
             .get(target)
@@ -247,6 +238,41 @@ impl GatewayIdentity {
         read_json_limited(response, MAX_AUDIT_MESSAGE).await
     }
 
+    // Dedicated recent-event projection; Gateway retains authority and never
+    // discloses arguments, result bodies or caller identity through this path.
+    pub async fn audit_recent(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<serde_json::Value, IdentityError> {
+        if !(1..=100).contains(&limit) {
+            return Err(IdentityError::Unavailable);
+        }
+        let mut target = self.audit_url(AUDIT_RECENT)?;
+        target
+            .query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        if let Some(cursor) = before {
+            target
+                .query_pairs_mut()
+                .append_pair("before", &cursor.to_string());
+        }
+        self.audit_json(target).await
+    }
+
+    fn valid_audit_page(data: &serde_json::Value, cursor: u64) -> bool {
+        data["version"] == 1
+            && data["cursor"] == cursor
+            && data["records"].is_array()
+            && data["eof"].is_boolean()
+            && data["next_cursor"]
+                .as_u64()
+                .is_some_and(|next| next >= cursor)
+            && data["records"]
+                .as_array()
+                .is_some_and(|records| records.len() <= 128)
+    }
+
     // Owner-scoped, bounded audit read. Admin authentication is still
     // checked independently by the Control Panel administration router.
     pub async fn audit_page(
@@ -257,33 +283,13 @@ impl GatewayIdentity {
         if !(2048..=65536).contains(&max_bytes) {
             return Err(IdentityError::Unavailable);
         }
-        let mut target = url::Url::parse(&format!("{}{AUDIT}", self.origin))
-            .map_err(|_| IdentityError::Unavailable)?;
+        let mut target = self.audit_url(AUDIT)?;
         target
             .query_pairs_mut()
             .append_pair("cursor", &cursor.to_string())
             .append_pair("max_bytes", &max_bytes.to_string());
-        let response = self
-            .http
-            .get(target)
-            .send()
-            .await
-            .map_err(|_| IdentityError::Unavailable)?;
-        if response.status() != StatusCode::OK {
-            return Err(IdentityError::Unavailable);
-        }
-        let data: serde_json::Value = read_json_limited(response, MAX_AUDIT_MESSAGE).await?;
-        if data["version"] != 1
-            || data["cursor"] != cursor
-            || !data["records"].is_array()
-            || !data["eof"].is_boolean()
-            || data["next_cursor"]
-                .as_u64()
-                .is_none_or(|next| next < cursor)
-            || data["records"]
-                .as_array()
-                .is_some_and(|records| records.len() > 128)
-        {
+        let data = self.audit_json(target).await?;
+        if !Self::valid_audit_page(&data, cursor) {
             return Err(IdentityError::Unavailable);
         }
         Ok(data)
@@ -292,6 +298,19 @@ impl GatewayIdentity {
     pub async fn public_origin(&self) -> Result<String, IdentityError> {
         Ok(self.metadata().await?.public_origin)
     }
+    fn verify_status(response: &reqwest::Response) -> Result<(), IdentityError> {
+        match response.status() {
+            StatusCode::OK => Ok(()),
+            StatusCode::UNAUTHORIZED
+                if !response.headers().contains_key(header::WWW_AUTHENTICATE) =>
+            {
+                Err(IdentityError::Unauthorized)
+            }
+            StatusCode::FORBIDDEN => Err(IdentityError::Denied),
+            _ => Err(IdentityError::Unavailable),
+        }
+    }
+
     pub async fn verify(&self, token: &str) -> Result<Principal, IdentityError> {
         if token.is_empty() || token.len() > 16384 || token.trim() != token {
             return Err(IdentityError::Unauthorized);
@@ -303,59 +322,57 @@ impl GatewayIdentity {
             .send()
             .await
             .map_err(|_| IdentityError::Unavailable)?;
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED
-                if !response.headers().contains_key(header::WWW_AUTHENTICATE) =>
-            {
-                return Err(IdentityError::Unauthorized);
-            }
-            StatusCode::FORBIDDEN => return Err(IdentityError::Denied),
-            _ => return Err(IdentityError::Unavailable),
-        }
+        Self::verify_status(&response)?;
         let principal: Principal = read_json(response).await?;
         principal.validate(&self.node_id)
     }
     pub async fn request_principal(&self, headers: &HeaderMap) -> Result<Principal, IdentityError> {
         self.verify(bearer(headers)?).await
     }
-    pub async fn websocket_principal(
-        &self,
-        headers: &HeaderMap,
-    ) -> Result<Principal, IdentityError> {
+    async fn require_public_origin(&self, headers: &HeaderMap) -> Result<(), IdentityError> {
         let origin = one_header(headers, header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
+            .and_then(|value| value.to_str().ok())
             .ok_or(IdentityError::Origin)?;
         if origin != self.public_origin().await? {
             return Err(IdentityError::Origin);
         }
-        if headers.contains_key(header::AUTHORIZATION) {
-            return self.request_principal(headers).await;
-        }
+        Ok(())
+    }
+
+    fn websocket_token(headers: &HeaderMap) -> Result<&str, IdentityError> {
         let protocols: Vec<_> = headers
             .get_all("sec-websocket-protocol")
             .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(',').map(str::trim))
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(',').map(str::trim))
             .collect();
         if !protocols.contains(&"briareus.v1") {
             return Err(IdentityError::Unauthorized);
         }
-        let mut tokens = protocols.iter().filter_map(|v| v.strip_prefix("bearer."));
+        let mut tokens = protocols
+            .iter()
+            .filter_map(|value| value.strip_prefix("bearer."));
         let token = tokens.next().ok_or(IdentityError::Unauthorized)?;
         if tokens.next().is_some() {
             return Err(IdentityError::Unauthorized);
         }
-        self.verify(token).await
+        Ok(token)
     }
+
+    pub async fn websocket_principal(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Principal, IdentityError> {
+        self.require_public_origin(headers).await?;
+        if headers.contains_key(header::AUTHORIZATION) {
+            return self.request_principal(headers).await;
+        }
+        self.verify(Self::websocket_token(headers)?).await
+    }
+
     pub async fn require_mutation(&self, headers: &HeaderMap) -> Result<Principal, IdentityError> {
         let principal = self.request_principal(headers).await?;
-        let origin = one_header(headers, header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .ok_or(IdentityError::Origin)?;
-        if origin != self.public_origin().await? {
-            return Err(IdentityError::Origin);
-        }
+        self.require_public_origin(headers).await?;
         if !principal.is_active() {
             return Err(IdentityError::Unauthorized);
         }
@@ -384,7 +401,7 @@ async fn read_json_limited<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|_| IdentityError::Unavailable)?
     {
-        if data.len() + chunk.len() > max {
+        if chunk.len() > max.saturating_sub(data.len()) {
             return Err(IdentityError::Unavailable);
         }
         data.extend_from_slice(&chunk);
@@ -410,34 +427,59 @@ mod tests {
         assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
         Json(s.0.lock().unwrap().clone()).into_response()
     }
-    async fn verify(headers: HeaderMap, Json(v): Json<Value>) -> Response {
-        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
-        let token = v["token"].as_str().unwrap();
-        if token == "invalid" {
-            return StatusCode::UNAUTHORIZED.into_response();
+    fn auth_failure(token: &str) -> Option<StatusCode> {
+        match token {
+            "invalid" => Some(StatusCode::UNAUTHORIZED),
+            "denied" => Some(StatusCode::FORBIDDEN),
+            _ => None,
         }
-        if token == "denied" {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        if token == "internal-rejected" {
-            return (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer")],
-            )
-                .into_response();
-        }
-        if token == "oversized" {
-            return "x".repeat(MAX_MESSAGE + 1).into_response();
-        }
-        if token == "redirect" {
-            return (
-                StatusCode::TEMPORARY_REDIRECT,
-                [(header::LOCATION, "https://example.test/")],
-            )
-                .into_response();
-        }
-        Json(json!({"version":1,"node_id":if token=="wrong-node"{"other"}else{"node"},"subject":"sub","username":"user","display_name":"User","roles":if token=="missing-role"{vec!["other"]}else{vec!["node"]},"expires_at":Utc::now().timestamp()+if token=="expired"{-1}else{120},"client_id":"test","scopes":["openid"]})).into_response()
     }
+
+    fn protocol_verification_failure(token: &str) -> Option<Response> {
+        match token {
+            "internal-rejected" => Some(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Bearer")],
+                )
+                    .into_response(),
+            ),
+            "oversized" => Some("x".repeat(MAX_MESSAGE + 1).into_response()),
+            "redirect" => Some(
+                (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(header::LOCATION, "https://example.test/")],
+                )
+                    .into_response(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn verification_failure(token: &str) -> Option<Response> {
+        if let Some(status) = auth_failure(token) {
+            return Some(status.into_response());
+        }
+        protocol_verification_failure(token)
+    }
+
+    fn fixture_principal(token: &str) -> Value {
+        json!({"version":1,"node_id":if token=="wrong-node"{"other"}else{"node"},
+            "subject":"sub","username":"user","display_name":"User",
+            "roles":if token=="missing-role"{vec!["other"]}else{vec!["node"]},
+            "expires_at":Utc::now().timestamp()+if token=="expired"{-1}else{120},
+            "client_id":"test","scopes":["openid"]})
+    }
+
+    async fn verify(headers: HeaderMap, Json(value): Json<Value>) -> Response {
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
+        let token = value["token"].as_str().unwrap();
+        if let Some(response) = verification_failure(token) {
+            return response;
+        }
+        Json(fixture_principal(token)).into_response()
+    }
+
     async fn audit(
         headers: HeaderMap,
         Query(args): Query<std::collections::BTreeMap<String, String>>,
@@ -462,11 +504,7 @@ mod tests {
         }
         Json(json!({"version":1,"records":[],"limit":100,"scan_limited":false})).into_response()
     }
-    #[tokio::test]
-    async fn gateway_authority_pin_and_fail_closed() {
-        let state = Fixture(Arc::new(Mutex::new(
-            json!({"version":1,"node_id":"node","public_origin":"https://panel.example.test"}),
-        )));
+    async fn gateway_fixture(state: &Fixture) -> (GatewayIdentity, tokio::task::JoinHandle<()>) {
         let router = Router::new()
             .route(METADATA, get(meta))
             .route(VERIFY, post(verify))
@@ -480,6 +518,10 @@ mod tests {
         let client = GatewayIdentity::connect_at(&secret, &format!("http://{addr}"))
             .await
             .unwrap();
+        (client, server)
+    }
+
+    async fn assert_gateway_recent_audit(client: &GatewayIdentity) {
         assert_eq!(client.node_id(), "node");
         assert_eq!(
             client.audit_recent(Some(12), 100).await.unwrap()["limit"],
@@ -493,6 +535,9 @@ mod tests {
             client.audit_recent(None, 101).await.err(),
             Some(IdentityError::Unavailable)
         );
+    }
+
+    async fn assert_gateway_audit_page(client: &GatewayIdentity) {
         assert_eq!(
             client.audit_page(0, 16384).await.unwrap()["next_cursor"],
             128
@@ -501,6 +546,9 @@ mod tests {
             client.audit_page(0, 1).await.err(),
             Some(IdentityError::Unavailable)
         );
+    }
+
+    async fn assert_gateway_identity_denials(client: &GatewayIdentity) {
         for (token, error) in [
             ("invalid", IdentityError::Unauthorized),
             ("denied", IdentityError::Denied),
@@ -513,36 +561,62 @@ mod tests {
         ] {
             assert_eq!(client.verify(token).await.err(), Some(error));
         }
-        let mut h = HeaderMap::new();
-        h.insert(
+    }
+
+    fn bearer_headers(origin: Option<&'static str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer valid"),
         );
+        if let Some(origin) = origin {
+            headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+        }
+        headers
+    }
+
+    async fn assert_gateway_origin_pin(client: &GatewayIdentity, state: &Fixture) {
+        let mut headers = bearer_headers(None);
         assert_eq!(
-            client.require_mutation(&h).await.err(),
+            client.require_mutation(&headers).await.err(),
             Some(IdentityError::Origin)
         );
-        h.insert(
+        headers.insert(
             header::ORIGIN,
             HeaderValue::from_static("https://panel.example.test"),
         );
-        assert_eq!(client.require_mutation(&h).await.unwrap().subject, "sub");
+        assert_eq!(
+            client.require_mutation(&headers).await.unwrap().subject,
+            "sub"
+        );
+        assert_gateway_origin_rollover(client, state, &mut headers).await;
+    }
+
+    async fn assert_gateway_origin_rollover(
+        client: &GatewayIdentity,
+        state: &Fixture,
+        headers: &mut HeaderMap,
+    ) {
         state.0.lock().unwrap()["public_origin"] = json!("https://changed.example.test");
         assert_eq!(
-            client.require_mutation(&h).await.err(),
+            client.require_mutation(headers).await.err(),
             Some(IdentityError::Origin)
         );
-        h.insert(
+        headers.insert(
             header::ORIGIN,
             HeaderValue::from_static("https://changed.example.test"),
         );
-        assert!(client.require_mutation(&h).await.is_ok());
-        h.append(
+        assert!(client.require_mutation(headers).await.is_ok());
+    }
+
+    async fn assert_gateway_duplicate_and_node_drift(client: &GatewayIdentity, state: &Fixture) {
+        let mut headers = bearer_headers(Some("https://changed.example.test"));
+        headers.append(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer duplicate"),
         );
         assert_eq!(
-            client.request_principal(&h).await.err(),
+            client.request_principal(&headers).await.err(),
             Some(IdentityError::Unauthorized)
         );
         state.0.lock().unwrap()["node_id"] = json!("changed-node");
@@ -550,33 +624,55 @@ mod tests {
             client.public_origin().await.err(),
             Some(IdentityError::Unavailable)
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_authority_pin_and_fail_closed() {
+        let state = Fixture(Arc::new(Mutex::new(
+            json!({"version":1,"node_id":"node","public_origin":"https://panel.example.test"}),
+        )));
+        let (client, server) = gateway_fixture(&state).await;
+        assert_gateway_recent_audit(&client).await;
+        assert_gateway_audit_page(&client).await;
+        assert_gateway_identity_denials(&client).await;
+        assert_gateway_origin_pin(&client, &state).await;
+        assert_gateway_duplicate_and_node_drift(&client, &state).await;
         server.abort();
     }
-    #[test]
-    fn internal_token_and_origin_reject_ambiguity() {
+
+    fn assert_internal_token_rejects_duplicate_headers() {
         let secret = ServiceToken::new("fixture").unwrap();
-        let mut h = HeaderMap::new();
-        assert!(secret.authorize(&h).is_err());
-        h.insert(
+        let mut headers = HeaderMap::new();
+        assert!(secret.authorize(&headers).is_err());
+        headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer fixture"),
         );
-        assert!(secret.authorize(&h).is_ok());
-        h.append(
+        assert!(secret.authorize(&headers).is_ok());
+        headers.append(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer fixture"),
         );
-        assert!(secret.authorize(&h).is_err());
-        for v in [
+        assert!(secret.authorize(&headers).is_err());
+    }
+
+    fn assert_public_origin_is_canonical() {
+        for value in [
             "https://example.test/",
             "https://user@example.test",
             "http://example.test",
             "https://example.test?x",
             "https://example.test:0",
         ] {
-            assert!(!valid_public_origin(v), "{v}");
+            assert!(!valid_public_origin(value), "{value}");
         }
         assert!(valid_public_origin("http://127.0.0.1:1234"));
         assert!(valid_public_origin("https://example.test"));
+    }
+
+    #[test]
+    fn internal_token_and_origin_reject_ambiguity() {
+        assert_internal_token_rejects_duplicate_headers();
+        assert_public_origin_is_canonical();
     }
 }

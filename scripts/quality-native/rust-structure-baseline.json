@@ -25,60 +25,6 @@
       "max_nesting": 3,
       "args": 0
     },
-    "services/control-panel/api/src/acceptance.rs::Fixture::start_at#0": {
-      "lines": 130,
-      "branch_score": 3,
-      "max_nesting": 1,
-      "args": 1
-    },
-    "services/control-panel/api/src/acceptance.rs::account_verification_preserves_provider_evidence_and_panel_identity#0": {
-      "lines": 84,
-      "branch_score": 2,
-      "max_nesting": 1,
-      "args": 0
-    },
-    "services/control-panel/api/src/acceptance.rs::admin_hand_calls_files_coverage_and_realtime#0": {
-      "lines": 279,
-      "branch_score": 4,
-      "max_nesting": 1,
-      "args": 0
-    },
-    "services/control-panel/api/src/acceptance.rs::server_panel_wire#0": {
-      "lines": 128,
-      "branch_score": 3,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "services/control-panel/api/src/acceptance/fanout.rs::exercise_fanout#0": {
-      "lines": 82,
-      "branch_score": 1,
-      "max_nesting": 1,
-      "args": 1
-    },
-    "services/control-panel/api/src/admin.rs::verify_candidate#0": {
-      "lines": 104,
-      "branch_score": 26,
-      "max_nesting": 3,
-      "args": 3
-    },
-    "services/control-panel/api/src/files.rs::Files::stats#0": {
-      "lines": 54,
-      "branch_score": 23,
-      "max_nesting": 4,
-      "args": 1
-    },
-    "services/control-panel/api/src/skills/mod.rs::SkillsClient::forward#0": {
-      "lines": 129,
-      "branch_score": 27,
-      "max_nesting": 2,
-      "args": 6
-    },
-    "services/control-panel/api/tests/native/accounts_contract.rs::exercise#0": {
-      "lines": 381,
-      "branch_score": 5,
-      "max_nesting": 1,
-      "args": 1
-    },
     "shared/git/src/local_git.rs::LocalGit::checkout#0": {
       "lines": 95,
       "branch_score": 28,

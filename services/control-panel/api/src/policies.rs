@@ -1,5 +1,7 @@
-//! Durable runtime policies. Settings are not authorization caches.
-use crate::{crypto::CredentialCipher, database::Database};
+//! Validated Panel administration policy models; enforcing Hands own runtime rules.
+mod store;
+pub use store::Policies;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -12,9 +14,6 @@ pub enum PolicyError {
     Storage,
     #[error("runtime policy revision changed")]
     Conflict,
-}
-fn storage(_: sqlx::Error) -> PolicyError {
-    PolicyError::Storage
 }
 fn require(valid: bool, field: &'static str) -> Result<(), PolicyError> {
     if valid {
@@ -127,24 +126,28 @@ pub struct SignozPolicy {
     pub revision: i32,
 }
 impl SignozPolicy {
-    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
-        require(self.revision >= 1 && self.revision < i32::MAX, "revision")?;
+    fn validate_grants(&self) -> Result<(), PolicyError> {
         require(self.grants.len() <= 256, "too many SigNoz grants")?;
         require(
-            self.grants.iter().all(|g| {
-                !g.account_id.is_empty()
-                    && g.account_id.len() <= 256
-                    && !g.account_revision.is_empty()
-                    && g.account_revision.len() <= 128
+            self.grants.iter().all(|grant| {
+                !grant.account_id.is_empty()
+                    && grant.account_id.len() <= 256
+                    && !grant.account_revision.is_empty()
+                    && grant.account_revision.len() <= 128
             }),
             "invalid SigNoz grant",
-        )?;
+        )
+    }
+
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        require(self.revision >= 1 && self.revision < i32::MAX, "revision")?;
+        self.validate_grants()?;
         self.grants.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         require(
             !self
                 .grants
                 .windows(2)
-                .any(|w| w[0].account_id == w[1].account_id),
+                .any(|pair| pair[0].account_id == pair[1].account_id),
             "duplicate SigNoz account",
         )?;
         Ok(self)
@@ -176,7 +179,7 @@ impl Default for BrowserPolicy {
     }
 }
 impl BrowserPolicy {
-    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+    fn validate_limits(&self) -> Result<(), PolicyError> {
         require(
             (1..=1800).contains(&self.call_timeout_seconds),
             "call_timeout_seconds",
@@ -188,28 +191,39 @@ impl BrowserPolicy {
         require(
             !self.profile_dir_name.is_empty() && self.profile_dir_name.chars().count() <= 128,
             "profile_dir_name",
-        )?;
+        )
+    }
+
+    fn normalize_fields(&mut self) {
         self.profile_dir_name = self.profile_dir_name.trim().to_owned();
         if self.profile_dir_name.is_empty() {
             self.profile_dir_name = "Default".into();
         }
         self.external_mcp_url = self.external_mcp_url.trim().into();
+    }
+
+    fn validate_external_url(&self) -> Result<(), PolicyError> {
         require(self.external_mcp_url.len() <= 2048, "external_mcp_url")?;
         if self.external_mcp_url.is_empty() {
-            require(!self.external_enabled, "external browser MCP URL required")?;
-        } else {
-            let parsed = url::Url::parse(&self.external_mcp_url)
-                .map_err(|_| PolicyError::Invalid("external_mcp_url"))?;
-            require(
-                matches!(parsed.scheme(), "http" | "https")
-                    && parsed.host_str().is_some()
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none()
-                    && !parsed.authority().contains('@')
-                    && parsed.fragment().is_none(),
-                "external_mcp_url",
-            )?;
+            return require(!self.external_enabled, "external browser MCP URL required");
         }
+        let url = url::Url::parse(&self.external_mcp_url)
+            .map_err(|_| PolicyError::Invalid("external_mcp_url"))?;
+        require(
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && !url.authority().contains('@')
+                && url.fragment().is_none(),
+            "external_mcp_url",
+        )
+    }
+
+    pub(crate) fn normalized(mut self) -> Result<Self, PolicyError> {
+        self.validate_limits()?;
+        self.normalize_fields();
+        self.validate_external_url()?;
         Ok(self)
     }
 }
@@ -223,220 +237,3 @@ pub struct BrowserLauncherPolicy {
 
 // Both database engines use positional $NNN binds. The statements are
 // compile-time literals; only values are supplied by callers.
-macro_rules! exec {
-    ($db:expr,$sql:expr $(,$arg:expr)* $(,)?)=>{{
-        match $db {
-            Database::Postgres(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
-            Database::Sqlite(p)=>sqlx::query($sql)$(.bind($arg))*.execute(p).await.map(|r|r.rows_affected()),
-        }.map_err(storage)
-    }}
-}
-macro_rules! fetch {
-    ($db:expr,$sql:expr) => {{
-        match $db {
-            Database::Postgres(p) => sqlx::query_as($sql).fetch_one(p).await,
-            Database::Sqlite(p) => sqlx::query_as($sql).fetch_one(p).await,
-        }
-        .map_err(storage)
-    }};
-}
-macro_rules! git_sql {
-    ($p:expr,$before:literal,$after:literal) => {
-        match $p {
-            GitProvider::Github => concat!($before, "github_runtime_settings", $after),
-            GitProvider::Gitlab => concat!($before, "gitlab_runtime_settings", $after),
-        }
-    };
-}
-#[derive(Clone)]
-pub struct Policies {
-    db: Database,
-    cipher: CredentialCipher,
-}
-impl Policies {
-    pub fn new(db: Database, cipher: CredentialCipher) -> Self {
-        Self { db, cipher }
-    }
-
-    pub async fn terminal(&self) -> Result<TerminalPolicy, PolicyError> {
-        exec!(
-            &self.db,
-            "INSERT INTO runtime_settings (id,terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds) VALUES (1,16,21600,43200) ON CONFLICT (id) DO NOTHING"
-        )?;
-        let (max_concurrent_processes, max_exec_timeout_seconds, max_job_runtime_seconds) = fetch!(
-            &self.db,
-            "SELECT terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds FROM runtime_settings WHERE id=1"
-        )?;
-        let p = TerminalPolicy {
-            max_concurrent_processes,
-            max_exec_timeout_seconds,
-            max_job_runtime_seconds,
-        };
-        p.validate()?;
-        Ok(p)
-    }
-    pub async fn set_terminal(&self, p: TerminalPolicy) -> Result<TerminalPolicy, PolicyError> {
-        p.validate()?;
-        exec!(
-            &self.db,
-            "INSERT INTO runtime_settings (id,terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds) VALUES (1,$1,$2,$3) ON CONFLICT (id) DO UPDATE SET terminal_max_concurrent_processes=excluded.terminal_max_concurrent_processes,terminal_max_exec_timeout_seconds=excluded.terminal_max_exec_timeout_seconds,terminal_max_job_runtime_seconds=excluded.terminal_max_job_runtime_seconds",
-            p.max_concurrent_processes,
-            p.max_exec_timeout_seconds,
-            p.max_job_runtime_seconds
-        )?;
-        Ok(p)
-    }
-    pub async fn git(&self, provider: GitProvider) -> Result<GitPolicy, PolicyError> {
-        let sql = git_sql!(
-            provider,
-            "INSERT INTO ",
-            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled) VALUES (1,TRUE,TRUE,FALSE) ON CONFLICT(id) DO NOTHING"
-        );
-        exec!(&self.db, sql)?;
-        let sql = git_sql!(
-            provider,
-            "SELECT local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email FROM ",
-            " WHERE id=1"
-        );
-        let (
-            local_first_guidance,
-            local_git_transport_enabled,
-            remote_source_mutations_enabled,
-            name,
-            email,
-        ): (bool, bool, bool, Option<String>, Option<String>) = fetch!(&self.db, sql)?;
-        let commit_identity = CommitIdentity {
-            name: name.unwrap_or_default(),
-            email: email.unwrap_or_default(),
-        }
-        .normalized()?;
-        Ok(GitPolicy {
-            local_first_guidance,
-            local_git_transport_enabled,
-            remote_source_mutations_enabled,
-            commit_identity,
-        })
-    }
-    pub async fn set_git(
-        &self,
-        provider: GitProvider,
-        mut p: GitPolicy,
-    ) -> Result<GitPolicy, PolicyError> {
-        p.commit_identity = p.commit_identity.normalized()?;
-        let sql = git_sql!(
-            provider,
-            "INSERT INTO ",
-            " (id,local_first_guidance,local_git_transport_enabled,remote_source_mutations_enabled,commit_name,commit_email) VALUES (1,$1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET local_first_guidance=excluded.local_first_guidance,local_git_transport_enabled=excluded.local_git_transport_enabled,remote_source_mutations_enabled=excluded.remote_source_mutations_enabled,commit_name=excluded.commit_name,commit_email=excluded.commit_email"
-        );
-        exec!(
-            &self.db,
-            sql,
-            p.local_first_guidance,
-            p.local_git_transport_enabled,
-            p.remote_source_mutations_enabled,
-            (!p.commit_identity.name.is_empty()).then_some(p.commit_identity.name.as_str()),
-            (!p.commit_identity.email.is_empty()).then_some(p.commit_identity.email.as_str())
-        )?;
-        Ok(p)
-    }
-    pub async fn signoz(&self) -> Result<SignozPolicy, PolicyError> {
-        let (grants, revision): (String, i32) = fetch!(
-            &self.db,
-            "SELECT grants_json,revision FROM signoz_runtime_settings WHERE id=1"
-        )?;
-        SignozPolicy {
-            grants: serde_json::from_str(&grants).map_err(|_| PolicyError::Storage)?,
-            revision,
-        }
-        .normalized()
-    }
-    pub async fn set_signoz(&self, p: SignozPolicy) -> Result<SignozPolicy, PolicyError> {
-        let mut p = p.normalized()?;
-        let grants = serde_json::to_string(&p.grants).map_err(|_| PolicyError::Storage)?;
-        let changed = exec!(
-            &self.db,
-            "UPDATE signoz_runtime_settings SET grants_json=$1,revision=revision+1 WHERE id=1 AND revision=$2",
-            &grants,
-            p.revision
-        )?;
-        if changed != 1 {
-            return Err(PolicyError::Conflict);
-        }
-        p.revision += 1;
-        Ok(p)
-    }
-    async fn browser_row(&self) -> Result<(BrowserPolicy, String), PolicyError> {
-        exec!(
-            &self.db,
-            "INSERT INTO browser_runtime_settings(id,external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token) VALUES(1,FALSE,'',300,FALSE,300,'Default','') ON CONFLICT(id) DO NOTHING"
-        )?;
-        let (
-            external_enabled,
-            external_mcp_url,
-            call_timeout_seconds,
-            auto_disconnect_enabled,
-            idle_timeout_seconds,
-            profile_dir_name,
-            encrypted,
-        ): (bool, String, i32, bool, i32, String, String) = fetch!(
-            &self.db,
-            "SELECT external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token FROM browser_runtime_settings WHERE id=1"
-        )?;
-        let p = BrowserPolicy {
-            external_enabled,
-            external_mcp_url,
-            call_timeout_seconds,
-            auto_disconnect_enabled,
-            idle_timeout_seconds,
-            profile_dir_name,
-            extension_token_configured: !encrypted.is_empty(),
-        }
-        .normalized()?;
-        Ok((p, encrypted))
-    }
-    pub async fn browser(&self) -> Result<BrowserPolicy, PolicyError> {
-        Ok(self.browser_row().await?.0)
-    }
-    pub async fn browser_launcher(&self) -> Result<BrowserLauncherPolicy, PolicyError> {
-        let (policy, encrypted) = self.browser_row().await?;
-        let extension_token = if encrypted.is_empty() {
-            Zeroizing::new(String::new())
-        } else {
-            self.cipher
-                .decrypt(&encrypted)
-                .map_err(|_| PolicyError::Storage)?
-        };
-        Ok(BrowserLauncherPolicy {
-            policy,
-            extension_token,
-        })
-    }
-    pub async fn set_browser(
-        &self,
-        p: BrowserPolicy,
-        token: Option<&str>,
-        clear: bool,
-    ) -> Result<BrowserPolicy, PolicyError> {
-        let p = p.normalized()?;
-        let encrypted = if clear {
-            Some(String::new())
-        } else {
-            token
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| self.cipher.encrypt(s))
-        };
-        exec!(
-            &self.db,
-            "INSERT INTO browser_runtime_settings(id,external_enabled,external_mcp_url,call_timeout_seconds,auto_disconnect_enabled,idle_timeout_seconds,profile_dir_name,encrypted_extension_token) VALUES(1,$1,$2,$3,$4,$5,$6,COALESCE($7,'')) ON CONFLICT(id) DO UPDATE SET external_enabled=excluded.external_enabled,external_mcp_url=excluded.external_mcp_url,call_timeout_seconds=excluded.call_timeout_seconds,auto_disconnect_enabled=excluded.auto_disconnect_enabled,idle_timeout_seconds=excluded.idle_timeout_seconds,profile_dir_name=excluded.profile_dir_name,encrypted_extension_token=COALESCE($7,browser_runtime_settings.encrypted_extension_token)",
-            p.external_enabled,
-            &p.external_mcp_url,
-            p.call_timeout_seconds,
-            p.auto_disconnect_enabled,
-            p.idle_timeout_seconds,
-            &p.profile_dir_name,
-            encrypted.as_deref()
-        )?;
-        self.browser().await
-    }
-}

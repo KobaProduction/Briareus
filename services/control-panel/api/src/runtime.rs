@@ -186,14 +186,25 @@ impl RuntimeServices {
         })
     }
 
+    fn admin_clients(
+        &self,
+    ) -> anyhow::Result<(
+        crate::skills::SkillsClient,
+        crate::grafana_policy::GrafanaPolicyClient,
+    )> {
+        Ok((
+            crate::skills::SkillsClient::new(&self.token)?,
+            crate::grafana_policy::GrafanaPolicyClient::new(&self.token)?,
+        ))
+    }
+
     fn admin_state(
         self,
         accounts: Accounts,
         policies: Policies,
         snapshots: Snapshots,
     ) -> anyhow::Result<AdminState> {
-        let skills = crate::skills::SkillsClient::new(&self.token)?;
-        let grafana_policy = crate::grafana_policy::GrafanaPolicyClient::new(&self.token)?;
+        let (skills, grafana_policy) = self.admin_clients()?;
         let core = InternalState {
             accounts,
             policies,
@@ -202,15 +213,15 @@ impl RuntimeServices {
             token: self.token,
             events: self.events,
         };
-        Ok(AdminState::new(
-            core,
-            self.identity,
-            self.directory,
-            self.hands,
-            self.files,
+        let dependencies = crate::admin::AdminDependencies {
+            identity: self.identity,
+            directory: self.directory,
+            hands: self.hands,
+            files: self.files,
             snapshots,
-            self.telemetry,
-        ))
+            telemetry: self.telemetry,
+        };
+        Ok(AdminState::new(core, dependencies))
     }
 }
 
@@ -297,44 +308,63 @@ pub fn app(s: AdminState) -> Router {
         .merge(admin::router(s.clone()))
         .merge(realtime::routes(s))
 }
+fn observation_span(telemetry: &TelemetryProviders, method: &str, route: &str) -> impl Span {
+    telemetry
+        .tracer("briareus.control-panel-api")
+        .span_builder(format!("{method} {route}"))
+        .with_kind(SpanKind::Server)
+        .with_attributes([
+            KeyValue::new("http.request.method", method.to_owned()),
+            KeyValue::new("http.route", route.to_owned()),
+        ])
+        .start(&telemetry.tracer("briareus.control-panel-api"))
+}
+
+fn end_request_span(mut span: impl Span, status: i64) {
+    span.set_attribute(KeyValue::new("http.response.status_code", status));
+    if status >= 500 {
+        span.set_status(Status::error("request failed"));
+    }
+    span.end();
+}
+
+fn record_request_latency(
+    telemetry: &TelemetryProviders,
+    method: String,
+    route: String,
+    status: i64,
+    elapsed: Duration,
+) {
+    let attributes = [
+        KeyValue::new("http.request.method", method),
+        KeyValue::new("http.route", route),
+        KeyValue::new("http.response.status_code", status),
+    ];
+    telemetry
+        .meter("briareus.control-panel-api")
+        .f64_histogram("http.server.request.duration")
+        .with_unit("s")
+        .build()
+        .record(elapsed.as_secs_f64(), &attributes);
+}
+
 async fn observe(
-    axum::extract::State(t): axum::extract::State<Arc<TelemetryProviders>>,
+    axum::extract::State(telemetry): axum::extract::State<Arc<TelemetryProviders>>,
     request: Request,
     next: Next,
 ) -> Response {
     let route = request
         .extensions()
         .get::<MatchedPath>()
-        .map(|v| v.as_str())
+        .map(|value| value.as_str())
         .unwrap_or("unmatched")
         .to_owned();
     let method = request.method().to_string();
     let start = Instant::now();
-    let mut span = t
-        .tracer("briareus.control-panel-api")
-        .span_builder(format!("{method} {route}"))
-        .with_kind(SpanKind::Server)
-        .with_attributes([
-            KeyValue::new("http.request.method", method.clone()),
-            KeyValue::new("http.route", route.clone()),
-        ])
-        .start(&t.tracer("briareus.control-panel-api"));
+    let span = observation_span(&telemetry, &method, &route);
     let response = next.run(request).await;
-    let code = i64::from(response.status().as_u16());
-    span.set_attribute(KeyValue::new("http.response.status_code", code));
-    if code >= 500 {
-        span.set_status(Status::error("request failed"));
-    }
-    span.end();
-    let attributes = [
-        KeyValue::new("http.request.method", method),
-        KeyValue::new("http.route", route),
-        KeyValue::new("http.response.status_code", code),
-    ];
-    t.meter("briareus.control-panel-api")
-        .f64_histogram("http.server.request.duration")
-        .with_unit("s")
-        .build()
-        .record(start.elapsed().as_secs_f64(), &attributes);
+    let status = i64::from(response.status().as_u16());
+    end_request_span(span, status);
+    record_request_latency(&telemetry, method, route, status, start.elapsed());
     response
 }

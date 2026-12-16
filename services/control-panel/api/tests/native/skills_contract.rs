@@ -1,54 +1,67 @@
 //! Current GitHub library storage and CAS contracts (SQLite and PostgreSQL).
+//! The Skills Manager owns the registry. Panel is never its persistence authority.
 use briareus_skills_registry::{database::Database, *};
 use std::collections::BTreeMap;
 
-pub async fn exercise(db: Database) {
-    let store = SkillStore::new(db.clone());
-    let source = SourceSpec {
-        id: "fixture-skills".into(),
+const SOURCE: &str = "fixture-skills";
+
+fn source_spec() -> SourceSpec {
+    SourceSpec {
+        id: SOURCE.into(),
         kind: SourceKind::Github,
         repository: "example/workflows".into(),
         marketplace_root: String::new(),
-    };
+    }
+}
+
+fn approved_files() -> BTreeMap<String, Vec<u8>> {
+    [
+        (".agents/plugins/marketplace.json",
+            r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
+        ("plugins/example/plugin.json",
+            r#"{"name":"example","version":"1","skills":"skills"}"#),
+        ("plugins/example/skills/demo/SKILL.md",
+            "---\nname: demo\ndescription: Test workflow\n---\nInstructions.\n"),
+        ("plugins/example/skills/demo/references/guide.md", "Reference.\n"),
+    ].into_iter().map(|(name, body)| (name.into(), body.as_bytes().to_vec())).collect()
+}
+
+fn fixture_skill_key() -> SkillKey {
+    SkillKey {
+        package: "example".into(),
+        name: "demo".into(),
+    }
+}
+
+async fn register_source(store: &SkillStore, source: &SourceSpec) {
     assert_eq!(store.create(source.clone()).await.unwrap().generation, 0);
     assert_eq!(
         store.create(source.clone()).await,
         Err(SkillError::Conflict)
     );
-    let files: BTreeMap<_,_> = [
-        (".agents/plugins/marketplace.json",r#"{"plugins":[{"name":"example","source":{"source":"local","path":"plugins/example"}}]}"#),
-        ("plugins/example/plugin.json",r#"{"name":"example","version":"1","skills":"skills"}"#),
-        ("plugins/example/skills/demo/SKILL.md","---\nname: demo\ndescription: Test workflow\n---\nInstructions.\n"),
-        ("plugins/example/skills/demo/references/guide.md","Reference.\n"),
-    ].into_iter().map(|(k,v)|(k.to_owned(),v.as_bytes().to_vec())).collect();
+}
+
+async fn import_initial_revision(
+    store: &SkillStore,
+    source: &SourceSpec,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> (String, Settings) {
     let first = import_files(source.clone(), "a".repeat(40), files.clone()).unwrap();
-    let original = first.digest().unwrap();
-    let info = store
-        .replace_content("fixture-skills", 0, first)
-        .await
-        .unwrap();
-    assert_eq!(info.active.as_deref(), Some(original.as_str()));
+    let digest = first.digest().unwrap();
+    let info = store.replace_content(SOURCE, 0, first).await.unwrap();
+    assert_eq!(info.active.as_deref(), Some(digest.as_str()));
     assert_eq!(info.generation, 1);
-    let key = SkillKey {
-        package: "example".into(),
-        name: "demo".into(),
-    };
-    let second = SkillStore::new(db.clone());
-    assert_eq!(
-        second
-            .bootstrap("fixture-skills", None)
-            .await
-            .unwrap()
-            .skills
-            .len(),
-        1
-    );
-    let chunk = second
+    (digest, info.settings)
+}
+
+async fn assert_bootstrap_and_chunk_reader(store: &SkillStore, key: &SkillKey, digest: &str) {
+    assert_eq!(store.bootstrap(SOURCE, None).await.unwrap().skills.len(), 1);
+    let chunk = store
         .read(
-            "fixture-skills",
-            &key,
+            SOURCE,
+            key,
             ReadRequest {
-                digest: &original,
+                digest,
                 path: "references/guide.md",
                 offset: 0,
                 limit: 100,
@@ -58,83 +71,93 @@ pub async fn exercise(db: Database) {
         .unwrap();
     assert_eq!(chunk.data, "Reference.\n");
     assert_eq!(chunk.next_offset, None);
-    let mut disabled = info.settings.clone();
-    disabled.disabled_skills.insert("example/demo".into());
+}
+
+async fn disable_skill(store: &SkillStore, mut settings: Settings) {
+    settings.disabled_skills.insert("example/demo".into());
     assert_eq!(
-        second
-            .configure("fixture-skills", 1, disabled)
+        store
+            .configure(SOURCE, 1, settings)
             .await
             .unwrap()
             .generation,
         2
     );
     assert!(
-        second
-            .bootstrap("fixture-skills", None)
+        store
+            .bootstrap(SOURCE, None)
             .await
             .unwrap()
             .skills
             .is_empty()
     );
-    let old = second.info("fixture-skills").await.unwrap();
-    let mut restored = old.settings.clone();
-    restored.disabled_skills.clear();
-    second
-        .configure("fixture-skills", 2, restored)
-        .await
-        .unwrap();
+}
+
+async fn restore_skill_visibility(store: &SkillStore) {
+    let old = store.info(SOURCE).await.unwrap();
+    let mut settings = old.settings.clone();
+    settings.disabled_skills.clear();
+    store.configure(SOURCE, 2, settings).await.unwrap();
+}
+
+async fn assert_revision_replacement(
+    store: &SkillStore,
+    source: SourceSpec,
+    files: BTreeMap<String, Vec<u8>>,
+    old_digest: &str,
+) {
     let next = import_files(source, "b".repeat(40), files).unwrap();
-    let next_digest = next.digest().unwrap();
-    second
-        .replace_content("fixture-skills", 3, next)
-        .await
-        .unwrap();
+    let digest = next.digest().unwrap();
+    store.replace_content(SOURCE, 3, next).await.unwrap();
     assert_eq!(
-        second.info("fixture-skills").await.unwrap().active,
-        Some(next_digest.clone())
+        store.info(SOURCE).await.unwrap().active,
+        Some(digest.clone())
     );
+    assert_old_revision_rejected(store, old_digest).await;
+    assert_eq!(store.review(SOURCE, &digest).await.unwrap().len(), 1);
     assert_eq!(
-        second
+        store.configure(SOURCE, 3, Settings::default()).await,
+        Err(SkillError::Conflict)
+    );
+}
+
+async fn assert_old_revision_rejected(store: &SkillStore, digest: &str) {
+    assert_eq!(
+        store
             .read(
-                "fixture-skills",
-                &key,
+                SOURCE,
+                &fixture_skill_key(),
                 ReadRequest {
-                    digest: &original,
+                    digest,
                     path: "SKILL.md",
                     offset: 0,
-                    limit: 100
+                    limit: 100,
                 }
             )
             .await,
         Err(SkillError::Conflict)
     );
-    assert_eq!(
-        second
-            .review("fixture-skills", &next_digest)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        second
-            .configure("fixture-skills", 3, Settings::default())
-            .await,
-        Err(SkillError::Conflict)
-    );
-    let count: i64 = match &db {
-        Database::Postgres(pool) => {
-            sqlx::query_scalar("SELECT count(*) FROM skill_sources WHERE snapshot_json<>''")
-                .fetch_one(pool)
-                .await
-                .unwrap()
-        }
-        Database::Sqlite(pool) => {
-            sqlx::query_scalar("SELECT count(*) FROM skill_sources WHERE snapshot_json<>''")
-                .fetch_one(pool)
-                .await
-                .unwrap()
-        }
+}
+
+async fn assert_only_current_snapshot(db: &Database) {
+    const QUERY: &str = "SELECT count(*) FROM skill_sources WHERE snapshot_json<>''";
+    let count: i64 = match db {
+        Database::Postgres(pool) => sqlx::query_scalar(QUERY).fetch_one(pool).await.unwrap(),
+        Database::Sqlite(pool) => sqlx::query_scalar(QUERY).fetch_one(pool).await.unwrap(),
     };
     assert_eq!(count, 1);
+}
+
+pub async fn exercise(db: Database) {
+    let store = SkillStore::new(db.clone());
+    let source = source_spec();
+    let files = approved_files();
+    register_source(&store, &source).await;
+    let (digest, settings) = import_initial_revision(&store, &source, &files).await;
+    let reader = SkillStore::new(db.clone());
+    assert_bootstrap_and_chunk_reader(&reader, &fixture_skill_key(), &digest).await;
+    disable_skill(&reader, settings).await;
+    restore_skill_visibility(&reader).await;
+    assert_revision_replacement(&reader, source, files, &digest).await;
+    assert_only_current_snapshot(&db).await;
 }
