@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::{Body, to_bytes},
     extract::State,
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, get},
 };
@@ -18,7 +18,7 @@ use std::{
     collections::HashSet,
     fs,
     net::TcpListener as StdListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -73,15 +73,20 @@ struct Issuer {
     task: JoinHandle<()>,
 }
 impl Issuer {
-    async fn start() -> Self {
+    fn fixture_key() -> (EncodingKey, Value) {
         let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
         let signing = EncodingKey::from_rsa_der(private.to_pkcs1_der().unwrap().as_bytes());
         let public = private.to_public_key();
         let jwks = json!({"keys":[{
-            "kty":"RSA", "kid":"fixture-key-1", "alg":"RS256", "use":"sig",
+            "kty":"RSA","kid":"fixture-key-1","alg":"RS256","use":"sig",
             "n":URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
             "e":URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())
         }]});
+        (signing, jwks)
+    }
+
+    async fn start() -> Self {
+        let (signing, jwks) = Self::fixture_key();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(IssuerState {
@@ -122,48 +127,128 @@ struct HandState {
     active: Mutex<HashSet<String>>,
     tool_calls: AtomicUsize,
 }
-async fn mcp(State(state): State<Arc<HandState>>, req: Request<Body>) -> Response {
+
+fn assert_private_hand_headers(headers: &HeaderMap) {
     for private in [header::AUTHORIZATION, header::COOKIE, header::ORIGIN] {
         assert!(
-            !req.headers().contains_key(private),
+            !headers.contains_key(private),
             "public caller header reached Hand"
         );
     }
-    assert!(req.headers().contains_key(header::HOST));
-    let session = req
-        .headers()
+    assert!(headers.contains_key(header::HOST));
+}
+
+fn session_header(headers: &HeaderMap) -> Option<String> {
+    headers
         .get(SESSION)
         .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    if req.method() == Method::DELETE {
-        if let Some(session) = session
-            && state.active.lock().unwrap().remove(&session)
-        {
-            return StatusCode::OK.into_response();
-        }
-        return StatusCode::NOT_FOUND.into_response();
+        .map(str::to_owned)
+}
+
+fn delete_hand_session(state: &HandState, session: Option<String>) -> Response {
+    if let Some(session) = session
+        && state.active.lock().unwrap().remove(&session)
+    {
+        return StatusCode::OK.into_response();
     }
-    assert_eq!(req.method(), Method::POST);
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn initialize_hand(state: &HandState, input: &Value) -> Response {
+    let id = state.serial.fetch_add(1, Ordering::SeqCst);
+    let session = format!("fixture-{}-{id}", state.name.replace(' ', "-"));
+    state.active.lock().unwrap().insert(session.clone());
+    let body = json!({
+        "jsonrpc":"2.0","id":input["id"],
+        "result":{"protocolVersion":input["params"]["protocolVersion"],
+            "capabilities":{"tools":{},"resources":{},"prompts":{}},
+            "serverInfo":{"name":state.name,"version":"1"}}
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "application/json")
+        .header(SESSION, session)
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn synthetic_number_addition(state: &HandState, input: &Value) -> Value {
+    state.tool_calls.fetch_add(1, Ordering::SeqCst);
+    let left = input["params"]["arguments"]["left"].as_i64().unwrap();
+    let right = input["params"]["arguments"]["right"].as_i64().unwrap();
+    json!({
+        "content":[{"type":"text","text":(left+right).to_string()}],
+        "structuredContent":{"result":left+right},"isError":false
+    })
+}
+
+fn synthetic_tool_result(state: &HandState, input: &Value) -> Result<Value, Box<Response>> {
+    match input["params"]["name"].as_str() {
+        Some("identify_fixture") => Ok(json!({
+            "content":[{"type":"text","text":state.name}],
+            "structuredContent":{"provider":state.name},"isError":false
+        })),
+        Some("add_numbers") => Ok(synthetic_number_addition(state, input)),
+        _ => Err(Box::new(
+            Json(json!({
+                "jsonrpc":"2.0","id":input["id"],
+                "error":{"code":-32602,"message":"Unknown synthetic tool"}
+            }))
+            .into_response(),
+        )),
+    }
+}
+
+fn synthetic_prompt(state: &HandState) -> Value {
+    json!({
+        "description":format!("Prompt from {}",state.name),
+        "messages":[{
+            "role":"user","content":{"type":"text","text":state.name}
+        }]
+    })
+}
+
+fn synthetic_resource(state: &HandState) -> Value {
+    json!({"contents":[{
+        "uri":"fixture://marker","mimeType":"text/plain",
+        "text":format!("Resource from {}",state.name)
+    }]})
+}
+
+fn synthetic_result(
+    state: &HandState,
+    input: &Value,
+    method: &str,
+) -> Result<Value, Box<Response>> {
+    Ok(match method {
+        "tools/list" => json!({"tools":[
+            {"name":"identify_fixture","inputSchema":{"type":"object"}},
+            {"name":"add_numbers","inputSchema":{"type":"object"}}
+        ]}),
+        "tools/call" => return synthetic_tool_result(state, input),
+        "resources/list" => json!({"resources":[
+            {"uri":"fixture://marker","name":"Fixture marker"}
+        ]}),
+        "resources/read" => synthetic_resource(state),
+        "prompts/list" => json!({"prompts":[{
+            "name":"fixture_prompt","description":"Synthetic prompt"
+        }]}),
+        "prompts/get" => synthetic_prompt(state),
+        other => panic!("unsupported synthetic MCP method {other}"),
+    })
+}
+
+fn synthetic_rpc_response(input: &Value, result: Value) -> Response {
+    Json(json!({"jsonrpc":"2.0","id":input["id"],"result":result})).into_response()
+}
+
+async fn hand_post(state: &HandState, req: Request<Body>, session: Option<String>) -> Response {
     let bytes = to_bytes(req.into_body(), 65536).await.unwrap();
     let input: Value = serde_json::from_slice(&bytes).unwrap();
     let method = input["method"].as_str().unwrap_or("");
     if method == "initialize" {
         assert!(session.is_none());
-        let id = state.serial.fetch_add(1, Ordering::SeqCst);
-        let session = format!("fixture-{}-{id}", state.name.replace(' ', "-"));
-        state.active.lock().unwrap().insert(session.clone());
-        let body = json!({
-            "jsonrpc":"2.0","id":input["id"],
-            "result":{"protocolVersion":input["params"]["protocolVersion"],
-                "capabilities":{"tools":{},"resources":{},"prompts":{}},
-                "serverInfo":{"name":state.name,"version":"1"}}
-        });
-        return Response::builder()
-            .status(200)
-            .header("content-type", "application/json")
-            .header(SESSION, session)
-            .body(Body::from(body.to_string()))
-            .unwrap();
+        return initialize_hand(state, &input);
     }
     if !session.is_some_and(|s| state.active.lock().unwrap().contains(&s)) {
         return StatusCode::NOT_FOUND.into_response();
@@ -171,41 +256,20 @@ async fn mcp(State(state): State<Arc<HandState>>, req: Request<Body>) -> Respons
     if method == "notifications/initialized" {
         return StatusCode::ACCEPTED.into_response();
     }
-    let result = match method {
-        "tools/list" => json!({"tools":[
-            {"name":"identify_fixture", "inputSchema":{"type":"object"}},
-            {"name":"add_numbers", "inputSchema":{"type":"object"}}]}),
-        "tools/call" => match input["params"]["name"].as_str() {
-            Some("identify_fixture") => json!({
-                "content":[{"type":"text","text":state.name}],
-                "structuredContent":{"provider":state.name},"isError":false
-            }),
-            Some("add_numbers") => {
-                state.tool_calls.fetch_add(1, Ordering::SeqCst);
-                let left = input["params"]["arguments"]["left"].as_i64().unwrap();
-                let right = input["params"]["arguments"]["right"].as_i64().unwrap();
-                json!({"content":[{"type":"text","text":(left+right).to_string()}],
-                    "structuredContent":{"result":left+right},"isError":false})
-            }
-            _ => {
-                return Json(json!({"jsonrpc":"2.0","id":input["id"],
-                "error":{"code":-32602,"message":"Unknown synthetic tool"}}))
-                .into_response();
-            }
-        },
-        "resources/list" => {
-            json!({"resources":[{"uri":"fixture://marker", "name":"Fixture marker"}]})
-        }
-        "resources/read" => json!({"contents":[{"uri":"fixture://marker",
-            "mimeType":"text/plain","text":format!("Resource from {}",state.name)}]}),
-        "prompts/list" => {
-            json!({"prompts":[{"name":"fixture_prompt","description":"Synthetic prompt"}]})
-        }
-        "prompts/get" => json!({"description":format!("Prompt from {}",state.name),
-            "messages":[{"role":"user","content":{"type":"text","text":state.name}}]}),
-        other => panic!("unsupported synthetic MCP method {other}"),
-    };
-    Json(json!({"jsonrpc":"2.0","id":input["id"],"result":result})).into_response()
+    match synthetic_result(state, &input, method) {
+        Ok(result) => synthetic_rpc_response(&input, result),
+        Err(response) => *response,
+    }
+}
+
+async fn mcp(State(state): State<Arc<HandState>>, req: Request<Body>) -> Response {
+    assert_private_hand_headers(req.headers());
+    let session = session_header(req.headers());
+    if req.method() == Method::DELETE {
+        return delete_hand_session(&state, session);
+    }
+    assert_eq!(req.method(), Method::POST);
+    hand_post(&state, req, session).await
 }
 
 struct Hand {
@@ -240,6 +304,76 @@ impl Drop for Hand {
     }
 }
 
+fn gateway_test_home(port: u16) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "briareus-mcp-sessions-{}-{port}",
+        std::process::id()
+    ))
+}
+
+fn gateway_targets(github: &Hand, signoz: &Hand, appium: Option<&str>) -> Value {
+    let mut targets = json!({"github":github.origin,"signoz":signoz.origin});
+    if let Some(origin) = appium {
+        targets["appium"] = json!(origin);
+    }
+    targets
+}
+
+fn gateway_variables(
+    issuer: &Issuer,
+    targets: Value,
+    port: u16,
+    home: &Path,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("GATEWAY_TEST_MODE", "true".to_owned()),
+        ("BIND_HOST", "127.0.0.1".to_owned()),
+        ("PORT", port.to_string()),
+        ("BRIAREUS_NODE_ID", ROLE.to_owned()),
+        ("DEPLOYMENT_ENVIRONMENT", "test".to_owned()),
+        ("HOME", home.to_string_lossy().to_string()),
+        ("CONTROL_PANEL_URL", "http://127.0.0.1:1".to_owned()),
+        ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".to_owned()),
+        ("OIDC_ISSUER_URL", issuer.url.clone()),
+        ("OIDC_AUDIENCE", AUDIENCE.to_owned()),
+        ("SERVICE_URL_GATEWAY", "https://briareus.example".to_owned()),
+        ("OIDC_TOKEN_VERIFICATION", "jwt".to_owned()),
+        ("OIDC_ROLES_ORGANIZATION_ID", String::new()),
+        ("OIDC_JWT_ALGORITHMS", "RS256".to_owned()),
+        ("GATEWAY_TEST_TARGETS_JSON", targets.to_string()),
+    ]
+}
+
+fn spawn_test_gateway(vars: Vec<(&'static str, String)>) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
+        .env_clear()
+        .envs(vars)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("built Gateway binary")
+}
+
+fn gateway_test_http() -> Client {
+    Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap()
+}
+
+struct RpcInvocation<'a> {
+    id: i64,
+    method: &'a str,
+    params: Value,
+}
+
+impl<'a> RpcInvocation<'a> {
+    fn new(id: i64, method: &'a str, params: Value) -> Self {
+        Self { id, method, params }
+    }
+}
+
 struct Gateway {
     process: Child,
     home: PathBuf,
@@ -251,72 +385,24 @@ impl Gateway {
         Self::start_with_appium(issuer, github, signoz, None).await
     }
 
-    async fn start_with_appium(
-        issuer: &Issuer,
-        github: &Hand,
-        signoz: &Hand,
-        appium: Option<&str>,
-    ) -> Self {
-        let port = unused_port();
-        let home = std::env::temp_dir().join(format!(
-            "briareus-mcp-sessions-{}-{port}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&home).unwrap();
-        let mut targets = json!({"github":github.origin,"signoz":signoz.origin});
-        if let Some(origin) = appium {
-            targets["appium"] = json!(origin);
-        }
-        let vars = [
-            ("GATEWAY_TEST_MODE", "true".to_owned()),
-            ("BIND_HOST", "127.0.0.1".to_owned()),
-            ("PORT", port.to_string()),
-            ("BRIAREUS_NODE_ID", ROLE.to_owned()),
-            ("DEPLOYMENT_ENVIRONMENT", "test".to_owned()),
-            ("HOME", home.to_string_lossy().to_string()),
-            ("CONTROL_PANEL_URL", "http://127.0.0.1:1".to_owned()),
-            ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".to_owned()),
-            ("OIDC_ISSUER_URL", issuer.url.clone()),
-            ("OIDC_AUDIENCE", AUDIENCE.to_owned()),
-            ("SERVICE_URL_GATEWAY", "https://briareus.example".to_owned()),
-            ("OIDC_TOKEN_VERIFICATION", "jwt".to_owned()),
-            ("OIDC_ROLES_ORGANIZATION_ID", String::new()),
-            ("OIDC_JWT_ALGORITHMS", "RS256".to_owned()),
-            ("GATEWAY_TEST_TARGETS_JSON", targets.to_string()),
-        ];
-        let process = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
-            .env_clear()
-            .envs(vars)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("built Gateway binary");
-        let http = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(8))
-            .build()
-            .unwrap();
-        let mut gateway = Self {
-            process,
-            home,
-            origin: format!("http://127.0.0.1:{port}"),
-            http,
-        };
+    async fn healthy(&self) -> bool {
+        self.http
+            .get(format!("{}/health", self.origin))
+            .header(header::HOST, HOST)
+            .send()
+            .await
+            .is_ok_and(|response| response.status() == StatusCode::OK)
+    }
+
+    async fn wait_ready(&mut self) {
         let start = Instant::now();
         loop {
             assert!(
-                gateway.process.try_wait().unwrap().is_none(),
+                self.process.try_wait().unwrap().is_none(),
                 "Gateway exited before readiness"
             );
-            if let Ok(resp) = gateway
-                .http
-                .get(format!("{}/health", gateway.origin))
-                .header(header::HOST, HOST)
-                .send()
-                .await
-                && resp.status() == StatusCode::OK
-            {
-                return gateway;
+            if self.healthy().await {
+                return;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(10),
@@ -325,22 +411,45 @@ impl Gateway {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
+
+    async fn start_with_appium(
+        issuer: &Issuer,
+        github: &Hand,
+        signoz: &Hand,
+        appium: Option<&str>,
+    ) -> Self {
+        let port = unused_port();
+        let home = gateway_test_home(port);
+        fs::create_dir_all(&home).unwrap();
+        let targets = gateway_targets(github, signoz, appium);
+        let vars = gateway_variables(issuer, targets, port, &home);
+        let mut gateway = Self {
+            process: spawn_test_gateway(vars),
+            home,
+            origin: format!("http://127.0.0.1:{port}"),
+            http: gateway_test_http(),
+        };
+        gateway.wait_ready().await;
+        gateway
+    }
+
+    fn request_builder(&self, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}{path}", self.origin))
+            .header(header::HOST, HOST)
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("mcp-protocol-version", "2025-03-26")
+    }
+
     async fn request(
         &self,
         path: &str,
         bearer: Option<&str>,
         session: Option<&str>,
-        id: i64,
-        method: &str,
-        params: Value,
+        call: RpcInvocation<'_>,
     ) -> reqwest::Response {
-        let mut request = self
-            .http
-            .post(format!("{}{path}", self.origin))
-            .header(header::HOST, HOST)
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("mcp-protocol-version", "2025-03-26");
+        let mut request = self.request_builder(path);
         if let Some(token) = bearer {
             request = request.bearer_auth(token);
         }
@@ -348,7 +457,9 @@ impl Gateway {
             request = request.header(SESSION, session);
         }
         request
-            .json(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .json(&json!({
+                "jsonrpc":"2.0","id":call.id,"method":call.method,"params":call.params
+            }))
             .send()
             .await
             .unwrap()
@@ -368,55 +479,29 @@ struct HandRoute<'a> {
     state: &'a HandState,
 }
 
-async fn initialize_hand_session(gateway: &Gateway, token: &str, route: &HandRoute<'_>) -> String {
-    let response = gateway
+async fn hand_initialize_request(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+) -> reqwest::Response {
+    gateway
         .request(
             route.path,
             Some(token),
             None,
-            1,
-            "initialize",
-            json!({
-                "protocolVersion":"2025-03-26","capabilities":{},
-                "clientInfo":{"name":"rust-native-session-fixture","version":"1"}
-            }),
+            RpcInvocation::new(
+                1,
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-03-26","capabilities":{},
+                    "clientInfo":{"name":"rust-native-session-fixture","version":"1"}
+                }),
+            ),
         )
-        .await;
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "{} initialize",
-        route.name
-    );
-    let session = response
-        .headers()
-        .get(SESSION)
-        .expect("session set by Hand")
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
-        route.name,
-    );
-    assert_eq!(
-        gateway
-            .request(
-                route.path,
-                Some(token),
-                Some(&session),
-                2,
-                "notifications/initialized",
-                json!({}),
-            )
-            .await
-            .status(),
-        StatusCode::ACCEPTED,
-    );
-    session
+        .await
 }
 
-async fn assert_hand_tool_catalog(
+async fn assert_hand_initialized_notification(
     gateway: &Gateway,
     token: &str,
     route: &HandRoute<'_>,
@@ -427,28 +512,86 @@ async fn assert_hand_tool_catalog(
             route.path,
             Some(token),
             Some(session),
-            3,
-            "tools/list",
-            json!({}),
+            RpcInvocation::new(2, "notifications/initialized", json!({})),
         )
         .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.json::<Value>().await.unwrap();
-    let names = body["result"]["tools"]
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+}
+
+fn session_from_hand_response(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get(SESSION)
+        .expect("session set by Hand")
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn initialize_hand_session(gateway: &Gateway, token: &str, route: &HandRoute<'_>) -> String {
+    let response = hand_initialize_request(gateway, token, route).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{} initialize",
+        route.name
+    );
+    let session = session_from_hand_response(&response);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
+        route.name,
+    );
+    assert_hand_initialized_notification(gateway, token, route, &session).await;
+    session
+}
+
+fn listed_tool_names(body: &Value) -> Vec<&str> {
+    body["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["identify_fixture", "add_numbers"]);
+        .collect()
+}
+
+async fn assert_hand_catalog_list(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let response = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            RpcInvocation::new(3, "tools/list", json!({})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(
+        listed_tool_names(&body),
+        ["identify_fixture", "add_numbers"]
+    );
+}
+
+async fn assert_hand_identify(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
     let identified = gateway
         .request(
             route.path,
             Some(token),
             Some(session),
-            4,
-            "tools/call",
-            json!({"name":"identify_fixture","arguments":{}}),
+            RpcInvocation::new(
+                4,
+                "tools/call",
+                json!({"name":"identify_fixture","arguments":{}}),
+            ),
         )
         .await;
     assert_eq!(identified.status(), StatusCode::OK);
@@ -458,63 +601,111 @@ async fn assert_hand_tool_catalog(
     );
 }
 
+async fn assert_hand_tool_catalog(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    assert_hand_catalog_list(gateway, token, route, session).await;
+    assert_hand_identify(gateway, token, route, session).await;
+}
+
+fn has_catalog_entry(body: &Value, key: &str, expected: &str) -> bool {
+    body["result"][key].as_array().unwrap().iter().any(|entry| {
+        entry["uri"].as_str() == Some(expected) || entry["name"].as_str() == Some(expected)
+    })
+}
+
+async fn assert_hand_resource_and_prompt_lists(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    for (number, method, key, expected) in [
+        (5, "resources/list", "resources", "fixture://marker"),
+        (6, "prompts/list", "prompts", "fixture_prompt"),
+    ] {
+        let response = gateway
+            .request(
+                route.path,
+                Some(token),
+                Some(session),
+                RpcInvocation::new(number, method, json!({})),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.json::<Value>().await.unwrap();
+        assert!(has_catalog_entry(&body, key, expected));
+    }
+}
+
+async fn assert_hand_resource_read(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let response = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            RpcInvocation::new(7, "resources/read", json!({"uri":"fixture://marker"})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = response.json::<Value>().await.unwrap()["result"].to_string();
+    assert!(result.contains(route.name));
+}
+
+async fn assert_hand_prompt_get(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    let response = gateway
+        .request(
+            route.path,
+            Some(token),
+            Some(session),
+            RpcInvocation::new(
+                8,
+                "prompts/get",
+                json!({"name":"fixture_prompt","arguments":{}}),
+            ),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = response.json::<Value>().await.unwrap()["result"].to_string();
+    assert!(result.contains(route.name));
+}
+
 async fn assert_hand_resources_and_prompts(
     gateway: &Gateway,
     token: &str,
     route: &HandRoute<'_>,
     session: &str,
 ) {
-    for (number, method, params, key, expected) in [
-        (
-            5,
-            "resources/list",
-            json!({}),
-            "resources",
-            "fixture://marker",
-        ),
-        (6, "prompts/list", json!({}), "prompts", "fixture_prompt"),
-    ] {
-        let response = gateway
-            .request(
-                route.path,
-                Some(token),
-                Some(session),
-                number,
-                method,
-                params,
-            )
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.json::<Value>().await.unwrap();
-        assert!(body["result"][key].as_array().unwrap().iter().any(|entry| {
-            entry["uri"].as_str() == Some(expected) || entry["name"].as_str() == Some(expected)
-        }));
-    }
-    for (number, method, params) in [
-        (7, "resources/read", json!({"uri":"fixture://marker"})),
-        (
-            8,
-            "prompts/get",
-            json!({"name":"fixture_prompt","arguments":{}}),
-        ),
-    ] {
-        let response = gateway
-            .request(
-                route.path,
-                Some(token),
-                Some(session),
-                number,
-                method,
-                params,
-            )
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(
-            response.json::<Value>().await.unwrap()["result"]
-                .to_string()
-                .contains(route.name)
+    assert_hand_resource_and_prompt_lists(gateway, token, route, session).await;
+    assert_hand_resource_read(gateway, token, route, session).await;
+    assert_hand_prompt_get(gateway, token, route, session).await;
+}
+
+async fn assert_parallel_results(route: &HandRoute<'_>, responses: Vec<reqwest::Response>) {
+    for (id, response) in responses.into_iter().enumerate() {
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "parallel request {id} on {}",
+            route.name
         );
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["result"]["structuredContent"]["result"], id + 3);
     }
+    assert_eq!(route.state.tool_calls.load(Ordering::SeqCst), 12);
 }
 
 async fn assert_parallel_hand_calls(
@@ -528,25 +719,29 @@ async fn assert_parallel_hand_calls(
             route.path,
             Some(token),
             Some(session),
-            100 + id,
-            "tools/call",
-            json!({"name":"add_numbers","arguments":{"left":id,"right":3}}),
+            RpcInvocation::new(
+                100 + id,
+                "tools/call",
+                json!({"name":"add_numbers","arguments":{"left":id,"right":3}}),
+            ),
         )
     });
-    for (id, response) in join_all(calls).await.into_iter().enumerate() {
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "parallel request {id} on {}",
-            route.name
-        );
-        let body = response.json::<Value>().await.unwrap();
-        assert_eq!(body["result"]["structuredContent"]["result"], id + 3);
-    }
-    assert_eq!(route.state.tool_calls.load(Ordering::SeqCst), 12);
+    assert_parallel_results(route, join_all(calls).await).await;
 }
 
-async fn assert_hand_rejections(
+async fn assert_rpc_error(response: reqwest::Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("error")
+            .is_some()
+    );
+}
+
+async fn assert_unknown_tool_rejected(
     gateway: &Gateway,
     token: &str,
     route: &HandRoute<'_>,
@@ -557,48 +752,43 @@ async fn assert_hand_rejections(
             route.path,
             Some(token),
             Some(session),
-            250,
-            "tools/call",
-            json!({"name":"does_not_exist","arguments":{}}),
+            RpcInvocation::new(
+                250,
+                "tools/call",
+                json!({"name":"does_not_exist","arguments":{}}),
+            ),
         )
         .await;
-    assert_eq!(invalid.status(), StatusCode::OK);
-    assert!(
-        invalid
-            .json::<Value>()
-            .await
-            .unwrap()
-            .get("error")
-            .is_some()
-    );
-    assert_eq!(
-        gateway
-            .request(
-                route.path,
-                Some("invalid"),
-                Some(session),
-                251,
-                "tools/list",
-                json!({}),
-            )
-            .await
-            .status(),
-        StatusCode::UNAUTHORIZED,
-    );
-    assert_eq!(
-        gateway
-            .request(
-                route.path,
-                None,
-                Some(session),
-                252,
-                "tools/list",
-                json!({}),
-            )
-            .await
-            .status(),
-        StatusCode::UNAUTHORIZED,
-    );
+    assert_rpc_error(invalid).await;
+}
+
+async fn assert_bearer_rejected(
+    gateway: &Gateway,
+    route: &HandRoute<'_>,
+    session: &str,
+    bearer: Option<&str>,
+    id: i64,
+) {
+    let response = gateway
+        .request(
+            route.path,
+            bearer,
+            Some(session),
+            RpcInvocation::new(id, "tools/list", json!({})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn assert_hand_rejections(
+    gateway: &Gateway,
+    token: &str,
+    route: &HandRoute<'_>,
+    session: &str,
+) {
+    assert_unknown_tool_rejected(gateway, token, route, session).await;
+    assert_bearer_rejected(gateway, route, session, Some("invalid"), 251).await;
+    assert_bearer_rejected(gateway, route, session, None, 252).await;
 }
 
 async fn exercise_authenticated_hand_route(gateway: &Gateway, token: &str, route: HandRoute<'_>) {
@@ -609,15 +799,8 @@ async fn exercise_authenticated_hand_route(gateway: &Gateway, token: &str, route
     assert_hand_rejections(gateway, token, &route, &session).await;
 }
 
-#[tokio::test]
-async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_and_isolate_hands()
-{
-    let issuer = Issuer::start().await;
-    let github = Hand::start("GitHub Synthetic").await;
-    let signoz = Hand::start("SigNoz Synthetic").await;
-    let gateway = Gateway::start(&issuer, &github, &signoz).await;
-    let token = issuer.token();
-    for route in [
+fn fixture_hand_routes<'a>(github: &'a Hand, signoz: &'a Hand) -> [HandRoute<'a>; 2] {
+    [
         HandRoute {
             path: "/svc/github/mcp",
             name: "GitHub Synthetic",
@@ -628,16 +811,33 @@ async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_
             name: "SigNoz Synthetic",
             state: &signoz.state,
         },
-    ] {
+    ]
+}
+
+async fn assert_root_mcp_is_not_a_hand(gateway: &Gateway, token: &str) {
+    let response = gateway
+        .request(
+            "/mcp",
+            Some(token),
+            None,
+            RpcInvocation::new(900, "initialize", json!({})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn authenticated_frontend_sessions_relay_real_mcp_tools_resources_prompts_and_isolate_hands()
+{
+    let issuer = Issuer::start().await;
+    let github = Hand::start("GitHub Synthetic").await;
+    let signoz = Hand::start("SigNoz Synthetic").await;
+    let gateway = Gateway::start(&issuer, &github, &signoz).await;
+    let token = issuer.token();
+    for route in fixture_hand_routes(&github, &signoz) {
         exercise_authenticated_hand_route(&gateway, &token, route).await;
     }
-    assert_eq!(
-        gateway
-            .request("/mcp", Some(&token), None, 900, "initialize", json!({}))
-            .await
-            .status(),
-        StatusCode::NOT_FOUND,
-    );
+    assert_root_mcp_is_not_a_hand(&gateway, &token).await;
 }
 
 fn has_successful_audit_completion(
@@ -655,12 +855,20 @@ fn has_successful_audit_completion(
     })
 }
 
-async fn register_appium_fixture(client: &Client, origin: &str, webdriver: &str, token: &str) {
-    let profile = json!({
+fn synthetic_appium_profile(webdriver: &str) -> Value {
+    json!({
         "id":"avd","platform":"android","server_url":webdriver,
         "device_id":"emulator-5554","device_name":"Android fixture",
         "app_id":"org.example.fixture","activity":".Main"
-    });
+    })
+}
+
+async fn verify_appium_profile(
+    client: &Client,
+    origin: &str,
+    token: &str,
+    profile: &Value,
+) -> String {
     let checked = client
         .post(format!("{origin}/internal/appium/profiles/verify"))
         .bearer_auth(token)
@@ -670,12 +878,22 @@ async fn register_appium_fixture(client: &Client, origin: &str, webdriver: &str,
         .unwrap();
     assert_eq!(checked.status(), StatusCode::OK);
     let response: Value = checked.json().await.unwrap();
-    let proof = response["proof"].as_str().expect("verified W3C proof");
+    response["proof"]
+        .as_str()
+        .expect("verified W3C proof")
+        .to_owned()
+}
+
+async fn register_appium_fixture(client: &Client, origin: &str, webdriver: &str, token: &str) {
+    let profile = synthetic_appium_profile(webdriver);
+    let proof = verify_appium_profile(client, origin, token, &profile).await;
     let saved = client
         .put(format!("{origin}/internal/appium/profiles"))
         .bearer_auth(token)
-        .json(&json!({"revision":1,"profiles":[profile],
-            "verifications":[{"id":"avd","proof":proof}]}))
+        .json(&json!({
+            "revision":1,"profiles":[profile],
+            "verifications":[{"id":"avd","proof":proof}]
+        }))
         .send()
         .await
         .unwrap();
@@ -692,6 +910,38 @@ impl Drop for OwnedChild {
     }
 }
 
+fn synthetic_webdriver_session(body: &Value) -> Value {
+    let capabilities = &body["capabilities"]["alwaysMatch"];
+    assert_eq!(capabilities["platformName"], "Android");
+    assert_eq!(capabilities["appium:automationName"], "UiAutomator2");
+    assert_eq!(capabilities["appium:udid"], "emulator-5554");
+    assert!(capabilities.get("appium:app").is_none());
+    json!({"sessionId":"fixture-1","capabilities":capabilities})
+}
+
+fn synthetic_webdriver_element(body: &Value) -> Value {
+    assert_eq!(body["using"], "accessibility id");
+    assert_eq!(body["value"], "open");
+    json!({"element-6066-11e4-a52e-4f735466cecf":"button-1"})
+}
+
+fn synthetic_webdriver_result(method: Method, path: &str, body: &Value) -> Value {
+    match (method, path) {
+        (Method::POST, "/session") => synthetic_webdriver_session(body),
+        (Method::GET, "/session/fixture-1/source") => {
+            json!("<hierarchy><button text=\"Open\"/></hierarchy>")
+        }
+        (Method::GET, "/session/fixture-1/screenshot") => json!(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL+nAAAAABJRU5ErkJggg=="
+        ),
+        (Method::POST, "/session/fixture-1/element") => synthetic_webdriver_element(body),
+        (Method::POST, "/session/fixture-1/element/button-1/click")
+        | (Method::POST, "/session/fixture-1/back")
+        | (Method::DELETE, "/session/fixture-1") => Value::Null,
+        (method, path) => panic!("unexpected fixture WebDriver operation: {method} {path}"),
+    }
+}
+
 async fn webdriver_request(
     State(calls): State<Arc<AtomicUsize>>,
     request: Request<Body>,
@@ -704,33 +954,7 @@ async fn webdriver_request(
     } else {
         serde_json::from_slice(&payload).unwrap()
     };
-    let value = match (method, path.as_str()) {
-        (Method::POST, "/session") => {
-            let capabilities = &body["capabilities"]["alwaysMatch"];
-            assert_eq!(capabilities["platformName"], "Android");
-            assert_eq!(capabilities["appium:automationName"], "UiAutomator2");
-            assert_eq!(capabilities["appium:udid"], "emulator-5554");
-            assert!(capabilities.get("appium:app").is_none());
-            json!({"sessionId":"fixture-1","capabilities":capabilities})
-        }
-        (Method::GET, "/session/fixture-1/source") => {
-            json!("<hierarchy><button text=\"Open\"/></hierarchy>")
-        }
-        (Method::GET, "/session/fixture-1/screenshot") => {
-            json!(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL+nAAAAABJRU5ErkJggg=="
-            )
-        }
-        (Method::POST, "/session/fixture-1/element") => {
-            assert_eq!(body["using"], "accessibility id");
-            assert_eq!(body["value"], "open");
-            json!({"element-6066-11e4-a52e-4f735466cecf":"button-1"})
-        }
-        (Method::POST, "/session/fixture-1/element/button-1/click")
-        | (Method::POST, "/session/fixture-1/back")
-        | (Method::DELETE, "/session/fixture-1") => Value::Null,
-        (method, path) => panic!("unexpected fixture WebDriver operation: {method} {path}"),
-    };
+    let value = synthetic_webdriver_result(method, &path, &body);
     calls.fetch_add(1, Ordering::SeqCst);
     Json(json!({"value":value}))
 }
@@ -796,87 +1020,137 @@ async fn wait_for_appium(child: &mut OwnedChild, client: &Client, origin: &str) 
     }
 }
 
-async fn assert_appium_gateway_surface(gateway: &Gateway, token: &str, path: &str) {
+fn appium_initialize_call() -> RpcInvocation<'static> {
+    RpcInvocation::new(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion":"2025-03-26","capabilities":{},
+            "clientInfo":{"name":"native-appium-no-panel","version":"1"}
+        }),
+    )
+}
+
+async fn assert_appium_initialize(gateway: &Gateway, token: &str, path: &str) {
     let init = gateway
+        .request(path, Some(token), None, appium_initialize_call())
+        .await;
+    assert_eq!(init.status(), StatusCode::OK);
+    let response: Value = init.json().await.unwrap();
+    assert_eq!(response["result"]["serverInfo"]["name"], "appium");
+}
+
+async fn assert_appium_tool_catalog(gateway: &Gateway, token: &str, path: &str) {
+    let list = gateway
         .request(
             path,
             Some(token),
             None,
-            1,
-            "initialize",
-            json!({
-                "protocolVersion":"2025-03-26","capabilities":{},
-                "clientInfo":{"name":"native-appium-no-panel","version":"1"}
-            }),
+            RpcInvocation::new(2, "tools/list", json!({})),
         )
         .await;
-    assert_eq!(init.status(), StatusCode::OK);
-    assert_eq!(
-        init.json::<Value>().await.unwrap()["result"]["serverInfo"]["name"],
-        "appium"
-    );
-    let list = gateway
-        .request(path, Some(token), None, 2, "tools/list", json!({}))
-        .await;
     assert_eq!(list.status(), StatusCode::OK);
-    assert_eq!(
-        list.json::<Value>().await.unwrap()["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .len(),
-        8,
-    );
-    assert_eq!(
-        gateway.request(
-            "/mobile/appium/mcp", Some(token), None, 12, "initialize",
-            json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"retired-route","version":"1"}}),
-        ).await.status(),
-        StatusCode::NOT_FOUND,
-    );
-    assert_eq!(
-        gateway
-            .request(path, None, None, 3, "tools/list", json!({}))
-            .await
-            .status(),
-        StatusCode::UNAUTHORIZED,
-    );
+    let response: Value = list.json().await.unwrap();
+    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
+}
+
+async fn assert_retired_appium_route(gateway: &Gateway, token: &str) {
+    let response = gateway
+        .request(
+            "/mobile/appium/mcp",
+            Some(token),
+            None,
+            RpcInvocation::new(
+                12,
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-03-26","capabilities":{},
+                    "clientInfo":{"name":"retired-route","version":"1"}
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+async fn assert_anonymous_appium_denied(gateway: &Gateway, path: &str) {
+    let response = gateway
+        .request(
+            path,
+            None,
+            None,
+            RpcInvocation::new(3, "tools/list", json!({})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn assert_appium_gateway_surface(gateway: &Gateway, token: &str, path: &str) {
+    assert_appium_initialize(gateway, token, path).await;
+    assert_appium_tool_catalog(gateway, token, path).await;
+    assert_retired_appium_route(gateway, token).await;
+    assert_anonymous_appium_denied(gateway, path).await;
+}
+
+struct AppiumToolCommand {
+    id: i64,
+    name: &'static str,
+    arguments: Value,
+}
+
+impl AppiumToolCommand {
+    fn new(id: i64, name: &'static str, arguments: Value) -> Self {
+        Self {
+            id,
+            name,
+            arguments,
+        }
+    }
 }
 
 async fn appium_tool_call(
     gateway: &Gateway,
     token: &str,
     path: &str,
-    id: i64,
-    name: &'static str,
-    arguments: Value,
+    command: AppiumToolCommand,
 ) -> reqwest::Response {
     gateway
         .request(
             path,
             Some(token),
             None,
-            id,
-            "tools/call",
-            json!({"name":name,"arguments":arguments}),
+            RpcInvocation::new(
+                command.id,
+                "tools/call",
+                json!({"name":command.name,"arguments":command.arguments}),
+            ),
         )
         .await
 }
 
-async fn create_mobile_lease(gateway: &Gateway, token: &str, path: &str) -> String {
-    let profiles =
-        appium_tool_call(gateway, token, path, 4, "list_mobile_profiles", json!({})).await;
+async fn assert_appium_profiles(gateway: &Gateway, token: &str, path: &str) {
+    let profiles = appium_tool_call(
+        gateway,
+        token,
+        path,
+        AppiumToolCommand::new(4, "list_mobile_profiles", json!({})),
+    )
+    .await;
     assert_eq!(profiles.status(), StatusCode::OK);
+    let response: Value = profiles.json().await.unwrap();
     assert_eq!(
-        profiles.json::<Value>().await.unwrap()["result"]["structuredContent"]["profiles"][0]["profile_id"],
-        "avd",
+        response["result"]["structuredContent"]["profiles"][0]["profile_id"],
+        "avd"
     );
+}
+
+async fn create_mobile_lease(gateway: &Gateway, token: &str, path: &str) -> String {
+    assert_appium_profiles(gateway, token, path).await;
     let created = appium_tool_call(
         gateway,
         token,
         path,
-        5,
-        "create_mobile_session",
-        json!({"profile_id":"avd"}),
+        AppiumToolCommand::new(5, "create_mobile_session", json!({"profile_id":"avd"})),
     )
     .await;
     assert_eq!(created.status(), StatusCode::OK);
@@ -888,53 +1162,121 @@ async fn create_mobile_lease(gateway: &Gateway, token: &str, path: &str) -> Stri
         .to_owned()
 }
 
+fn owned_mobile(lease: &str) -> Value {
+    json!({"profile_id":"avd","lease_id":lease})
+}
+
+async fn assert_mobile_xml(gateway: &Gateway, token: &str, path: &str, lease: &str) {
+    let xml = appium_tool_call(
+        gateway,
+        token,
+        path,
+        AppiumToolCommand::new(6, "get_mobile_ui", owned_mobile(lease)),
+    )
+    .await;
+    assert_eq!(xml.status(), StatusCode::OK);
+    let response: Value = xml.json().await.unwrap();
+    assert!(
+        response["result"]["structuredContent"]["xml"]
+            .as_str()
+            .unwrap()
+            .contains("<hierarchy>")
+    );
+}
+
+async fn assert_mobile_screenshot(gateway: &Gateway, token: &str, path: &str, lease: &str) {
+    let image = appium_tool_call(
+        gateway,
+        token,
+        path,
+        AppiumToolCommand::new(7, "get_mobile_screenshot", owned_mobile(lease)),
+    )
+    .await;
+    assert_eq!(image.status(), StatusCode::OK);
+    let response: Value = image.json().await.unwrap();
+    assert_eq!(response["result"]["content"][0]["mimeType"], "image/png");
+}
+
+fn mobile_find_arguments(lease: &str) -> Value {
+    json!({
+        "profile_id":"avd","lease_id":lease,
+        "strategy":"accessibility id","selector":"open"
+    })
+}
+
+async fn assert_mobile_find(gateway: &Gateway, token: &str, path: &str, lease: &str) -> String {
+    let found = appium_tool_call(
+        gateway,
+        token,
+        path,
+        AppiumToolCommand::new(8, "find_mobile_element", mobile_find_arguments(lease)),
+    )
+    .await;
+    assert_eq!(found.status(), StatusCode::OK);
+    let response: Value = found.json().await.unwrap();
+    assert_eq!(
+        response["result"]["structuredContent"]["elementId"],
+        "button-1"
+    );
+    "button-1".into()
+}
+
 async fn assert_mobile_observation(
     gateway: &Gateway,
     token: &str,
     path: &str,
     lease: &str,
 ) -> String {
-    let owned = json!({"profile_id":"avd","lease_id":lease});
-    let xml = appium_tool_call(gateway, token, path, 6, "get_mobile_ui", owned.clone()).await;
-    assert_eq!(xml.status(), StatusCode::OK);
-    assert!(
-        xml.json::<Value>().await.unwrap()["result"]["structuredContent"]["xml"]
-            .as_str()
-            .unwrap()
-            .contains("<hierarchy>")
-    );
-    let image = appium_tool_call(
+    assert_mobile_xml(gateway, token, path, lease).await;
+    assert_mobile_screenshot(gateway, token, path, lease).await;
+    assert_mobile_find(gateway, token, path, lease).await
+}
+
+async fn assert_mobile_tap(
+    gateway: &Gateway,
+    token: &str,
+    path: &str,
+    lease: &str,
+    element_id: &str,
+) {
+    let tapped = appium_tool_call(
         gateway,
         token,
         path,
-        7,
-        "get_mobile_screenshot",
-        owned.clone(),
+        AppiumToolCommand::new(
+            9,
+            "tap_mobile_element",
+            json!({
+                "profile_id":"avd","lease_id":lease,"element_id":element_id
+            }),
+        ),
     )
     .await;
-    assert_eq!(image.status(), StatusCode::OK);
-    assert_eq!(
-        image.json::<Value>().await.unwrap()["result"]["content"][0]["mimeType"],
-        "image/png",
-    );
-    let found = appium_tool_call(
+    assert_eq!(tapped.status(), StatusCode::OK);
+}
+
+async fn assert_mobile_back(gateway: &Gateway, token: &str, path: &str, lease: &str) {
+    let back = appium_tool_call(
         gateway,
         token,
         path,
-        8,
-        "find_mobile_element",
-        json!({
-            "profile_id":"avd","lease_id":lease,
-            "strategy":"accessibility id","selector":"open"
-        }),
+        AppiumToolCommand::new(10, "mobile_back", owned_mobile(lease)),
     )
     .await;
-    assert_eq!(found.status(), StatusCode::OK);
-    assert_eq!(
-        found.json::<Value>().await.unwrap()["result"]["structuredContent"]["elementId"],
-        "button-1",
-    );
-    "button-1".into()
+    assert_eq!(back.status(), StatusCode::OK);
+}
+
+async fn assert_mobile_close(gateway: &Gateway, token: &str, path: &str, lease: &str) {
+    let closed = appium_tool_call(
+        gateway,
+        token,
+        path,
+        AppiumToolCommand::new(11, "close_mobile_session", owned_mobile(lease)),
+    )
+    .await;
+    assert_eq!(closed.status(), StatusCode::OK);
+    let response: Value = closed.json().await.unwrap();
+    assert_eq!(response["result"]["structuredContent"]["closed"], true);
 }
 
 async fn assert_mobile_controls(
@@ -944,29 +1286,9 @@ async fn assert_mobile_controls(
     lease: &str,
     element_id: &str,
 ) {
-    let owned = json!({"profile_id":"avd","lease_id":lease});
-    let tapped = appium_tool_call(
-        gateway,
-        token,
-        path,
-        9,
-        "tap_mobile_element",
-        json!({"profile_id":"avd","lease_id":lease,"element_id":element_id}),
-    )
-    .await;
-    assert_eq!(tapped.status(), StatusCode::OK);
-    assert_eq!(
-        appium_tool_call(gateway, token, path, 10, "mobile_back", owned.clone())
-            .await
-            .status(),
-        StatusCode::OK,
-    );
-    let closed = appium_tool_call(gateway, token, path, 11, "close_mobile_session", owned).await;
-    assert_eq!(closed.status(), StatusCode::OK);
-    assert_eq!(
-        closed.json::<Value>().await.unwrap()["result"]["structuredContent"]["closed"],
-        true
-    );
+    assert_mobile_tap(gateway, token, path, lease, element_id).await;
+    assert_mobile_back(gateway, token, path, lease).await;
+    assert_mobile_close(gateway, token, path, lease).await;
 }
 
 async fn exercise_mobile_session(gateway: &Gateway, token: &str, path: &str) {
@@ -975,32 +1297,38 @@ async fn exercise_mobile_session(gateway: &Gateway, token: &str, path: &str) {
     assert_mobile_controls(gateway, token, path, &lease, &element).await;
 }
 
-async fn assert_appium_audit(gateway: &Gateway) {
-    let record_path = gateway
+fn gateway_audit_path(gateway: &Gateway) -> PathBuf {
+    gateway
         .home
         .join(".local/state/briareus/gateway/audit")
         .join(gateway.origin.rsplit(':').next().unwrap())
-        .join("events.ndjson");
-    // Gateway records completion asynchronously at response EOF; check for
-    // durable journal visibility with a bounded deadline, not immediately.
+        .join("events.ndjson")
+}
+
+fn appium_audit_complete(audit: &str) -> bool {
+    let records = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let started_ids = records
+        .iter()
+        .filter(|entry| entry["event"] == "started" && entry["service"] == "appium")
+        .filter_map(|entry| entry["id"].as_u64())
+        .collect::<HashSet<_>>();
+    // Completion omits principal/service; durable ID correlates the admitted call.
+    !started_ids.is_empty()
+        && ["close_mobile_session", "get_mobile_screenshot"]
+            .iter()
+            .all(|tool| has_successful_audit_completion(&records, &started_ids, tool))
+}
+
+async fn assert_appium_audit(gateway: &Gateway) {
+    let record_path = gateway_audit_path(gateway);
+    // Gateway completion follows response EOF; wait only for bounded durable visibility.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let audit = fs::read_to_string(&record_path).unwrap();
-        let records = audit
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        let started_ids = records
-            .iter()
-            .filter(|entry| entry["event"] == "started" && entry["service"] == "appium")
-            .filter_map(|entry| entry["id"].as_u64())
-            .collect::<HashSet<_>>();
-        // Completion intentionally omits subject/service; the durable ID
-        // correlates its sanitized outcome with the authenticated admission.
-        let both_succeeded = ["close_mobile_session", "get_mobile_screenshot"]
-            .iter()
-            .all(|tool| has_successful_audit_completion(&records, &started_ids, tool));
-        if !started_ids.is_empty() && both_succeeded {
+        if appium_audit_complete(&audit) {
             assert!(!audit.contains("fixture-1") && !audit.contains("button-1"));
             return;
         }
@@ -1020,6 +1348,47 @@ fn assert_appium_reservations_empty(path: &PathBuf) {
     );
 }
 
+async fn ready_appium_hand(
+    executable: &str,
+    webdriver_origin: &str,
+    home: &tempfile::TempDir,
+) -> (OwnedChild, String, PathBuf) {
+    let reservations = home.path().join("reservations.json");
+    let port = unused_port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let token = "appium-fixture-management-token-0000000000000001";
+    let mut child = launch_appium_process(
+        executable,
+        port,
+        &reservations,
+        home.path().join("profiles.sqlite"),
+        token,
+    );
+    let client = appium_http_client();
+    wait_for_appium(&mut child, &client, &origin).await;
+    register_appium_fixture(&client, &origin, webdriver_origin, token).await;
+    (child, origin, reservations)
+}
+
+async fn exercise_appium_gateway(
+    appium_origin: &str,
+    remote_calls: &Arc<AtomicUsize>,
+    reservations: &PathBuf,
+) {
+    let issuer = Issuer::start().await;
+    let github = Hand::start("GitHub Synthetic").await;
+    let signoz = Hand::start("SigNoz Synthetic").await;
+    // Both Control Panel origins remain unreachable; Gateway owns OAuth and audit.
+    let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(appium_origin)).await;
+    let token = issuer.token();
+    let path = "/virtualization/appium/mcp";
+    assert_appium_gateway_surface(&gateway, &token, path).await;
+    exercise_mobile_session(&gateway, &token, path).await;
+    assert_eq!(remote_calls.load(Ordering::SeqCst), 10);
+    assert_appium_audit(&gateway).await;
+    assert_appium_reservations_empty(reservations);
+}
+
 #[tokio::test]
 #[ignore = "requires BRIAREUS_APPIUM_BIN built from the Appium owner"]
 async fn authenticated_gateway_calls_real_appium_without_running_control_panel() {
@@ -1027,33 +1396,8 @@ async fn authenticated_gateway_calls_real_appium_without_running_control_panel()
         .expect("Set BRIAREUS_APPIUM_BIN to the validated native Appium Hand executable");
     let (webdriver_origin, remote_calls, webdriver_task) = start_webdriver_fixture().await;
     let home = tempfile::tempdir().unwrap();
-    let reservations = home.path().join("reservations.json");
-    let appium_port = unused_port();
-    let appium_origin = format!("http://127.0.0.1:{appium_port}");
-    let admin_token = "appium-fixture-management-token-0000000000000001";
-    let mut child = launch_appium_process(
-        &executable,
-        appium_port,
-        &reservations,
-        home.path().join("profiles.sqlite"),
-        admin_token,
-    );
-    let client = appium_http_client();
-    wait_for_appium(&mut child, &client, &appium_origin).await;
-    register_appium_fixture(&client, &appium_origin, &webdriver_origin, admin_token).await;
-
-    let issuer = Issuer::start().await;
-    let github = Hand::start("GitHub Synthetic").await;
-    let signoz = Hand::start("SigNoz Synthetic").await;
-    // The test Gateway has only unreachable Control Panel origins, no panel
-    // process or API. OAuth verification and its audit are owned by Gateway.
-    let gateway = Gateway::start_with_appium(&issuer, &github, &signoz, Some(&appium_origin)).await;
-    let token = issuer.token();
-    let path = "/virtualization/appium/mcp";
-    assert_appium_gateway_surface(&gateway, &token, path).await;
-    exercise_mobile_session(&gateway, &token, path).await;
-    assert_eq!(remote_calls.load(Ordering::SeqCst), 10);
-    assert_appium_audit(&gateway).await;
-    assert_appium_reservations_empty(&reservations);
+    let (_appium_child, origin, reservations) =
+        ready_appium_hand(&executable, &webdriver_origin, &home).await;
+    exercise_appium_gateway(&origin, &remote_calls, &reservations).await;
     webdriver_task.abort();
 }
