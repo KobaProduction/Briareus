@@ -121,7 +121,28 @@ pub enum ExchangeFailure {
 }
 
 impl ExchangeFailure {
+    fn id_token_reason(self) -> Option<&'static str> {
+        match self {
+            Self::IdTokenMissing => Some("id_token_missing"),
+            Self::IdTokenAlgorithm => Some("id_token_algorithm"),
+            Self::IdTokenAudience => Some("id_token_audience"),
+            Self::IdTokenAuthorizedParty => Some("id_token_authorized_party"),
+            Self::IdTokenProjectBinding => Some("id_token_project_binding"),
+            Self::IdTokenIssuer => Some("id_token_issuer"),
+            Self::IdTokenNonce => Some("id_token_nonce"),
+            Self::IdTokenExpired => Some("id_token_expired"),
+            Self::IdTokenSignature => Some("id_token_signature"),
+            Self::IdTokenClaims => Some("id_token_claims"),
+            Self::IdTokenAccessHashMissing => Some("id_token_access_hash_missing"),
+            Self::IdTokenAccessHash => Some("id_token_access_hash"),
+            _ => None,
+        }
+    }
+
     pub fn reason(self) -> &'static str {
+        if let Some(reason) = self.id_token_reason() {
+            return reason;
+        }
         match self {
             Self::TransactionExpired => "transaction_expired",
             Self::InvalidState => "transaction_state",
@@ -129,24 +150,13 @@ impl ExchangeFailure {
             Self::ProviderUnavailable => "provider_unavailable",
             Self::CodeExchange => "code_exchange",
             Self::MissingGrant => "missing_grant",
-            Self::IdTokenMissing => "id_token_missing",
-            Self::IdTokenAlgorithm => "id_token_algorithm",
-            Self::IdTokenAudience => "id_token_audience",
-            Self::IdTokenAuthorizedParty => "id_token_authorized_party",
-            Self::IdTokenProjectBinding => "id_token_project_binding",
-            Self::IdTokenIssuer => "id_token_issuer",
-            Self::IdTokenNonce => "id_token_nonce",
-            Self::IdTokenExpired => "id_token_expired",
-            Self::IdTokenSignature => "id_token_signature",
-            Self::IdTokenClaims => "id_token_claims",
-            Self::IdTokenAccessHashMissing => "id_token_access_hash_missing",
-            Self::IdTokenAccessHash => "id_token_access_hash",
             Self::AccessTokenType => "access_token_type",
             Self::AccessTokenInvalid => "access_token_invalid",
             Self::AccessTokenClaims => "access_token_claims",
             Self::AccessTokenAudience => "access_token_audience",
             Self::AccessTokenIdentity => "access_token_identity",
             Self::TokenVerification => "token_verification",
+            _ => unreachable!("ID-token failures were handled above"),
         }
     }
 }
@@ -208,5 +218,54 @@ mod tests {
             ReturnTarget::from_requested(Some("/admin/#files")).as_str(),
             "/admin/#files"
         );
+    }
+
+    const EXCHANGE_REASON_CASES: [(ExchangeFailure, &str); 24] = [
+        (ExchangeFailure::TransactionExpired, "transaction_expired"),
+        (ExchangeFailure::InvalidState, "transaction_state"),
+        (ExchangeFailure::InvalidCode, "invalid_authorization_code"),
+        (ExchangeFailure::ProviderUnavailable, "provider_unavailable"),
+        (ExchangeFailure::CodeExchange, "code_exchange"),
+        (ExchangeFailure::MissingGrant, "missing_grant"),
+        (ExchangeFailure::IdTokenMissing, "id_token_missing"),
+        (ExchangeFailure::IdTokenAlgorithm, "id_token_algorithm"),
+        (ExchangeFailure::IdTokenAudience, "id_token_audience"),
+        (
+            ExchangeFailure::IdTokenAuthorizedParty,
+            "id_token_authorized_party",
+        ),
+        (
+            ExchangeFailure::IdTokenProjectBinding,
+            "id_token_project_binding",
+        ),
+        (ExchangeFailure::IdTokenIssuer, "id_token_issuer"),
+        (ExchangeFailure::IdTokenNonce, "id_token_nonce"),
+        (ExchangeFailure::IdTokenExpired, "id_token_expired"),
+        (ExchangeFailure::IdTokenSignature, "id_token_signature"),
+        (ExchangeFailure::IdTokenClaims, "id_token_claims"),
+        (
+            ExchangeFailure::IdTokenAccessHashMissing,
+            "id_token_access_hash_missing",
+        ),
+        (ExchangeFailure::IdTokenAccessHash, "id_token_access_hash"),
+        (ExchangeFailure::AccessTokenType, "access_token_type"),
+        (ExchangeFailure::AccessTokenInvalid, "access_token_invalid"),
+        (ExchangeFailure::AccessTokenClaims, "access_token_claims"),
+        (
+            ExchangeFailure::AccessTokenAudience,
+            "access_token_audience",
+        ),
+        (
+            ExchangeFailure::AccessTokenIdentity,
+            "access_token_identity",
+        ),
+        (ExchangeFailure::TokenVerification, "token_verification"),
+    ];
+
+    #[test]
+    fn all_exchange_failure_codes_keep_their_public_contract() {
+        for (error, expected) in EXCHANGE_REASON_CASES {
+            assert_eq!(error.reason(), expected);
+        }
     }
 }

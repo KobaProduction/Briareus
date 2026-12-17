@@ -164,6 +164,22 @@ impl ExchangeResources {
 }
 
 impl ExchangeAdmission {
+    fn new(
+        authority: RequestAuthority,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        surface: SurfaceAdmission,
+        ticket: AuditTicket,
+    ) -> Self {
+        let deadlines = ExchangeDeadlines::new(&authority.method, authority.deadline);
+        Self {
+            authority,
+            permit,
+            surface,
+            ticket,
+            deadlines,
+        }
+    }
+
     fn into_exchange(
         self,
         audit: Option<AuditTap>,
@@ -826,15 +842,8 @@ impl McpGateway {
         let ticket = self
             .begin_audit(&surface.service_id, principal, &authority.method)
             .await?;
-        let deadlines = ExchangeDeadlines::new(&authority.method, authority.deadline);
         Ok((
-            ExchangeAdmission {
-                authority,
-                permit,
-                surface,
-                ticket,
-                deadlines,
-            },
+            ExchangeAdmission::new(authority, permit, surface, ticket),
             request,
         ))
     }

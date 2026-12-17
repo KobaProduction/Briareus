@@ -116,6 +116,48 @@ pub(crate) struct ZitadelRoleProvisioner {
     token: String,
 }
 
+// A successful ZITADEL response is consumed as a bounded stream; all other
+// status codes retain their original status-only classification.
+async fn read_bounded_response(response: reqwest::Response) -> Result<Vec<u8>, ProvisioningError> {
+    let mut result = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| ProvisioningError)?;
+        if chunk.len() > MAX_RESPONSE - result.len() {
+            return Err(ProvisioningError);
+        }
+        result.extend_from_slice(&chunk);
+    }
+    Ok(result)
+}
+
+fn list_role_filter(role: &NodeRole) -> ListRoles<'_> {
+    ListRoles {
+        project_id: role.project(),
+        filters: [RoleFilter {
+            role_key_filter: RoleKeyFilter {
+                key: role.key(),
+                method: "TEXT_FILTER_METHOD_EQUALS",
+            },
+        }],
+    }
+}
+
+fn add_node_role(role: &NodeRole) -> AddRole<'_> {
+    let key = role.key();
+    AddRole {
+        project_id: role.project(),
+        role_key: key,
+        display_name: format!("{}{}", key[..1].to_ascii_uppercase(), &key[1..]),
+        group: "Nodes",
+    }
+}
+
+fn confirmed_creation(body: &[u8]) -> Result<RoleRegistration, ProvisioningError> {
+    let created: Created = serde_json::from_slice(body).map_err(|_| ProvisioningError)?;
+    chrono::DateTime::parse_from_rfc3339(&created.creation_date).map_err(|_| ProvisioningError)?;
+    Ok(RoleRegistration::Created)
+}
 impl ZitadelRoleProvisioner {
     pub(crate) fn new(issuer: &str, token: &str) -> anyhow::Result<Self> {
         let origin = PublicOrigin::parse(issuer)?;
@@ -150,35 +192,29 @@ impl ZitadelRoleProvisioner {
             .await
             .map_err(|_| ProvisioningError)?;
         let status = response.status();
-        if status != StatusCode::OK {
-            return Ok((status, Vec::new()));
+        let body = if status == StatusCode::OK {
+            read_bounded_response(response).await?
+        } else {
+            Vec::new()
+        };
+        Ok((status, body))
+    }
+
+    async fn confirm_concurrent_creation(
+        &self,
+        role: &NodeRole,
+    ) -> Result<RoleRegistration, ProvisioningError> {
+        // A concurrent creation counts only if the exact project-role key exists.
+        if self.exists(role).await? {
+            Ok(RoleRegistration::Existing)
+        } else {
+            Err(ProvisioningError)
         }
-        let mut result = Vec::new();
-        let mut chunks = response.bytes_stream();
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(|_| ProvisioningError)?;
-            if result.len() + chunk.len() > MAX_RESPONSE {
-                return Err(ProvisioningError);
-            }
-            result.extend_from_slice(&chunk);
-        }
-        Ok((status, result))
     }
 
     async fn exists(&self, role: &NodeRole) -> Result<bool, ProvisioningError> {
         let (status, body) = self
-            .call(
-                "ListProjectRoles",
-                &ListRoles {
-                    project_id: role.project(),
-                    filters: [RoleFilter {
-                        role_key_filter: RoleKeyFilter {
-                            key: role.key(),
-                            method: "TEXT_FILTER_METHOD_EQUALS",
-                        },
-                    }],
-                },
-            )
+            .call("ListProjectRoles", &list_role_filter(role))
             .await?;
         if status != StatusCode::OK {
             return Err(ProvisioningError);
@@ -193,33 +229,14 @@ impl NodeRoleProvisioner for ZitadelRoleProvisioner {
         if self.exists(role).await? {
             return Ok(RoleRegistration::Existing);
         }
-        let key = role.key();
-        let (status, body) = self
-            .call(
-                "AddProjectRole",
-                &AddRole {
-                    project_id: role.project(),
-                    role_key: key,
-                    display_name: format!("{}{}", key[..1].to_ascii_uppercase(), &key[1..]),
-                    group: "Nodes",
-                },
-            )
-            .await?;
+        let (status, body) = self.call("AddProjectRole", &add_node_role(role)).await?;
         if status == StatusCode::CONFLICT {
-            // A concurrent creation is accepted only after confirming the exact role.
-            return if self.exists(role).await? {
-                Ok(RoleRegistration::Existing)
-            } else {
-                Err(ProvisioningError)
-            };
+            return self.confirm_concurrent_creation(role).await;
         }
         if status != StatusCode::OK {
             return Err(ProvisioningError);
         }
-        let created: Created = serde_json::from_slice(&body).map_err(|_| ProvisioningError)?;
-        chrono::DateTime::parse_from_rfc3339(&created.creation_date)
-            .map_err(|_| ProvisioningError)?;
-        Ok(RoleRegistration::Created)
+        confirmed_creation(&body)
     }
 }
 
@@ -250,42 +267,53 @@ mod tests {
         assert!(check("{}").is_err());
     }
 
+    fn conflict_role_rows(confirm: bool, attempt: usize) -> serde_json::Value {
+        if attempt > 0 && confirm {
+            json!({"projectRoles":[{"projectId":"project","key":"node"}]})
+        } else {
+            json!({"projectRoles":[{"projectId":"other","key":"node"}]})
+        }
+    }
+
+    fn conflict_fixture_routes(confirm: bool, calls: Arc<AtomicUsize>) -> Router {
+        let role_lookup = post(move |State(calls): State<Arc<AtomicUsize>>| async move {
+            let attempt = calls.fetch_add(1, Ordering::SeqCst);
+            Json(conflict_role_rows(confirm, attempt))
+        });
+        Router::new()
+            .route(
+                "/zitadel.project.v2.ProjectService/ListProjectRoles",
+                role_lookup,
+            )
+            .route(
+                "/zitadel.project.v2.ProjectService/AddProjectRole",
+                post(|| async { StatusCode::CONFLICT.into_response() }),
+            )
+            .with_state(calls)
+    }
+
+    async fn assert_conflict_requires_confirmation(confirm: bool) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let routes = conflict_fixture_routes(confirm, calls.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let adapter = ZitadelRoleProvisioner::new(&issuer, "synthetic-provisioner").unwrap();
+        let role = NodeRole::new("project", "node").unwrap();
+        let result = adapter.ensure_role(&role).await;
+        if confirm {
+            assert_eq!(result.unwrap(), RoleRegistration::Existing);
+        } else {
+            assert!(result.is_err());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn conflicting_creation_requires_confirmation_of_exact_role() {
         for confirm in [true, false] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let routes = Router::new()
-                .route(
-                    "/zitadel.project.v2.ProjectService/ListProjectRoles",
-                    post({
-                        move |State(calls): State<Arc<AtomicUsize>>| async move {
-                            let attempt = calls.fetch_add(1, Ordering::SeqCst);
-                            Json(if attempt > 0 && confirm {
-                                json!({"projectRoles":[{"projectId":"project","key":"node"}]})
-                            } else {
-                                json!({"projectRoles":[{"projectId":"other","key":"node"}]})
-                            })
-                        }
-                    }),
-                )
-                .route(
-                    "/zitadel.project.v2.ProjectService/AddProjectRole",
-                    post(|| async { StatusCode::CONFLICT.into_response() }),
-                )
-                .with_state(calls.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let issuer = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-            let adapter = ZitadelRoleProvisioner::new(&issuer, "synthetic-provisioner").unwrap();
-            let role = NodeRole::new("project", "node").unwrap();
-            let result = adapter.ensure_role(&role).await;
-            if confirm {
-                assert_eq!(result.unwrap(), RoleRegistration::Existing);
-            } else {
-                assert!(result.is_err());
-            }
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-            server.abort();
+            assert_conflict_requires_confirmation(confirm).await;
         }
     }
 }

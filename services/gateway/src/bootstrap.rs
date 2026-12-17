@@ -385,6 +385,39 @@ struct GatewayServices {
     shutdown_guard: StartupTelemetryGuard,
 }
 
+struct GatewayLaunch {
+    runtime: RuntimeConfig,
+    commit: String,
+    websocket_max_bytes: usize,
+}
+
+impl GatewayLaunch {
+    fn new(runtime: RuntimeConfig, commit: String, websocket_max_bytes: usize) -> Self {
+        Self {
+            runtime,
+            commit,
+            websocket_max_bytes,
+        }
+    }
+
+    fn finish(
+        self,
+        dependencies: GatewayDependencies,
+        telemetry: GatewayTelemetry,
+        shutdown_guard: StartupTelemetryGuard,
+    ) -> GatewayServices {
+        GatewayServices {
+            address: SocketAddr::new(self.runtime.ip, self.runtime.port),
+            runtime: self.runtime,
+            commit: self.commit,
+            websocket_max_bytes: self.websocket_max_bytes,
+            dependencies,
+            telemetry,
+            shutdown_guard,
+        }
+    }
+}
+
 fn build_gateway_directory(
     config: crate::config::DirectoryConfig,
 ) -> anyhow::Result<GatewayDirectory> {
@@ -442,15 +475,8 @@ async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<Gatew
     .await?;
     let mcp = prepare_mcp_services(&config.audit_root, &telemetry)?;
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());
-    Ok(GatewayServices {
-        address: SocketAddr::new(runtime.ip, runtime.port),
-        runtime,
-        commit: config.commit,
-        websocket_max_bytes: config.websocket_max_bytes,
-        dependencies,
-        telemetry,
-        shutdown_guard,
-    })
+    let launch = GatewayLaunch::new(runtime, config.commit, config.websocket_max_bytes);
+    Ok(launch.finish(dependencies, telemetry, shutdown_guard))
 }
 
 async fn prepare_gateway() -> anyhow::Result<PreparedGateway> {

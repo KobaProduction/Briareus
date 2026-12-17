@@ -467,6 +467,23 @@ fn read_recent(
     Ok(recent_value(inner, records, limit, has_more))
 }
 
+fn append_started_ticket(
+    journal: AuditJournal,
+    value: Value,
+    started: std::time::Instant,
+) -> Result<AuditTicket, JournalError> {
+    let id = {
+        let mut inner = journal.0.lock().map_err(|_| JournalError)?;
+        append_started(&mut inner, value)?
+    };
+    Ok(AuditTicket {
+        journal,
+        id,
+        started,
+        finalized: false,
+    })
+}
+
 impl AuditJournal {
     /// A private persistent directory must be mounted writable by the Gateway
     /// UID. Never silently create another in-memory or temporary audit store.
@@ -497,20 +514,9 @@ impl AuditJournal {
         let value = started_record(service, principal, method);
         let journal = self.clone();
         let started = std::time::Instant::now();
-        tokio::task::spawn_blocking(move || {
-            let id = {
-                let mut inner = journal.0.lock().map_err(|_| JournalError)?;
-                append_started(&mut inner, value)?
-            };
-            Ok(AuditTicket {
-                journal,
-                id,
-                started,
-                finalized: false,
-            })
-        })
-        .await
-        .map_err(|_| JournalError)?
+        tokio::task::spawn_blocking(move || append_started_ticket(journal, value, started))
+            .await
+            .map_err(|_| JournalError)?
     }
 
     /// Persist only the validated tool name after the request body is parsed,

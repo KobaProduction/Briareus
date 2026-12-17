@@ -25,31 +25,35 @@ fn gateway() -> PathBuf {
     root().join("services/gateway")
 }
 
+fn yaml_number(value: String) -> Value {
+    let number: f64 = value.parse().expect("valid YAML number");
+    assert!(
+        number.is_finite(),
+        "non-finite YAML numbers are not supported"
+    );
+    json!(number)
+}
+
+fn yaml_mapping(items: impl IntoIterator<Item = (Yaml, Yaml)>) -> Value {
+    let mut fields = serde_json::Map::new();
+    for (key, value) in items {
+        let Yaml::String(key) = key else {
+            panic!("Gateway Compose mapping keys must be strings")
+        };
+        fields.insert(key, yaml_value(value));
+    }
+    Value::Object(fields)
+}
+
 fn yaml_value(yaml: Yaml) -> Value {
     match yaml {
         Yaml::Null => Value::Null,
         Yaml::Boolean(value) => json!(value),
         Yaml::Integer(value) => json!(value),
-        Yaml::Real(value) => {
-            let number: f64 = value.parse().expect("valid YAML number");
-            assert!(
-                number.is_finite(),
-                "non-finite YAML numbers are not supported"
-            );
-            json!(number)
-        }
+        Yaml::Real(value) => yaml_number(value),
         Yaml::String(value) => json!(value),
         Yaml::Array(items) => Value::Array(items.into_iter().map(yaml_value).collect()),
-        Yaml::Hash(items) => {
-            let mut fields = serde_json::Map::new();
-            for (key, value) in items {
-                let Yaml::String(key) = key else {
-                    panic!("Gateway Compose mapping keys must be strings")
-                };
-                fields.insert(key, yaml_value(value));
-            }
-            Value::Object(fields)
-        }
+        Yaml::Hash(items) => yaml_mapping(items),
         _ => panic!("unsupported Gateway Compose YAML"),
     }
 }
@@ -70,26 +74,38 @@ fn model(path: &str) -> Value {
     document
 }
 
-fn child_failure(args: &[&str], vars: &[(&str, String)], timeout: Duration) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"));
-    command
+fn spawn_rejected_gateway(args: &[&str], vars: &[(&str, String)]) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
         .args(args)
         .env_clear()
         .envs(vars.iter().map(|(key, value)| (*key, value.as_str())))
         .current_dir(root())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn built native Gateway binary");
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn built native Gateway binary")
+}
+
+fn verified_rejected_process(
+    child: std::process::Child,
+    status: std::process::ExitStatus,
+    args: &[&str],
+) -> Output {
+    let output = child.wait_with_output().expect("capture Gateway process");
+    assert_eq!(output.status, status);
+    assert!(
+        !output.status.success(),
+        "Gateway unexpectedly accepted forbidden startup: args={args:?}"
+    );
+    output
+}
+
+fn child_failure(args: &[&str], vars: &[(&str, String)], timeout: Duration) -> Output {
+    let mut child = spawn_rejected_gateway(args, vars);
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("poll Gateway process") {
-            let output = child.wait_with_output().expect("capture Gateway process");
-            assert_eq!(output.status, status);
-            assert!(
-                !output.status.success(),
-                "Gateway unexpectedly accepted forbidden startup: args={args:?}"
-            );
-            return output;
+            return verified_rejected_process(child, status, args);
         }
         if started.elapsed() > timeout {
             let _ = child.kill();
@@ -104,18 +120,25 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
 
+fn collect_rust_entry(entry: fs::DirEntry, paths: &mut Vec<PathBuf>, pending: &mut Vec<PathBuf>) {
+    let kind = entry.file_type().expect("Gateway source metadata");
+    if kind.is_dir() {
+        pending.push(entry.path());
+    } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "rs") {
+        paths.push(entry.path());
+    }
+}
+
 fn all_rust_sources(directory: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).expect("enumerate Gateway Rust source") {
-            let entry = entry.expect("read Gateway source entry");
-            let kind = entry.file_type().expect("Gateway source metadata");
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "rs") {
-                paths.push(entry.path());
-            }
+            collect_rust_entry(
+                entry.expect("read Gateway source entry"),
+                &mut paths,
+                &mut pending,
+            );
         }
     }
     assert!(!paths.is_empty(), "Gateway Rust sources must exist");
@@ -132,13 +155,7 @@ fn assert_no_pattern(source: &str, expression: &str, path: &Path) {
     );
 }
 
-#[test]
-fn only_public_coolify_entrypoint_owns_ingress() {
-    let local = model("docker-compose.yaml");
-    let public = model("docker-compose.coolify.yaml");
-    let services = public["services"].as_object().expect("services mapping");
-    assert_eq!(services.len(), 1);
-    let service = &services["gateway"];
+fn assert_gateway_ingress(local: &Value, service: &Value) {
     assert_eq!(service["command"], json!(["--public"]));
     assert_eq!(local["services"]["gateway"]["command"], json!(["--local"]));
     assert_eq!(
@@ -148,6 +165,9 @@ fn only_public_coolify_entrypoint_owns_ingress() {
     for key in ["ports", "labels", "container_name", "hostname"] {
         assert!(service.get(key).is_none(), "Coolify must own {key}");
     }
+}
+
+fn assert_gateway_hardening(public: &Value, service: &Value) {
     assert_eq!(service["networks"], json!(["default"]));
     assert_eq!(public["networks"], json!({"default": {}}));
     assert_eq!(service["read_only"], true);
@@ -158,6 +178,9 @@ fn only_public_coolify_entrypoint_owns_ingress() {
             .get("GATEWAY_PRIVATE_PREVIEW")
             .is_none()
     );
+}
+
+fn assert_required_gateway_inputs(service: &Value) {
     for name in [
         "OIDC_ISSUER_URL",
         "OIDC_AUDIENCE",
@@ -173,6 +196,39 @@ fn only_public_coolify_entrypoint_owns_ingress() {
 }
 
 #[test]
+fn only_public_coolify_entrypoint_owns_ingress() {
+    let local = model("docker-compose.yaml");
+    let public = model("docker-compose.coolify.yaml");
+    let services = public["services"].as_object().expect("services mapping");
+    assert_eq!(services.len(), 1);
+    let service = &services["gateway"];
+    assert_gateway_ingress(&local, service);
+    assert_gateway_hardening(&public, service);
+    assert_required_gateway_inputs(service);
+}
+
+fn assert_docker_copy_inputs(line: &str) {
+    if !line.starts_with("COPY ") || line.contains("--from=") {
+        return;
+    }
+    let fields = line.split_whitespace().collect::<Vec<_>>();
+    for source in &fields[1..fields.len() - 1] {
+        assert!(
+            root().join(source).exists(),
+            "missing Docker input: {source}"
+        );
+        assert!(
+            !source.contains("tests/fixtures/"),
+            "fixtures must not ship to production"
+        );
+        assert!(
+            !source.ends_with(".py"),
+            "Python must not enter the Gateway image"
+        );
+    }
+}
+
+#[test]
 fn docker_context_contains_only_native_source() {
     let recipe = fs::read_to_string(gateway().join("Dockerfile")).unwrap();
     let ignored = fs::read_to_string(gateway().join("Dockerfile.dockerignore")).unwrap();
@@ -180,50 +236,31 @@ fn docker_context_contains_only_native_source() {
     assert!(recipe.contains("cargo build --release --locked"));
     assert!(ignored.contains("**/target/**"));
     for line in recipe.lines() {
-        if !line.starts_with("COPY ") || line.contains("--from=") {
-            continue;
-        }
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        for source in &fields[1..fields.len() - 1] {
-            assert!(
-                root().join(source).exists(),
-                "missing Docker input: {source}"
-            );
-            assert!(
-                !source.contains("tests/fixtures/"),
-                "fixtures must not ship to production"
-            );
-            assert!(
-                !source.ends_with(".py"),
-                "Python must not enter the Gateway image"
-            );
-        }
+        assert_docker_copy_inputs(line);
     }
 }
 
-#[test]
-fn configuration_and_inner_layer_boundaries() {
-    let src = gateway().join("src");
-    for path in all_rust_sources(&src) {
-        let source = fs::read_to_string(&path).expect("read Rust source");
-        if path.file_name().unwrap() != "config.rs" {
-            assert_no_pattern(&source, r"env::(?:var|vars|args)", &path);
-        }
-        let in_domain = path.starts_with(src.join("domain"));
-        let in_application = path.starts_with(src.join("application"));
-        if in_domain || in_application {
-            for pattern in [
-                r"\b(?:axum|reqwest|openidconnect|rmcp)::",
-                r"\b(?:presentation|infrastructure)::",
-                r"\bserde_json::(?:Value|json!)",
-            ] {
-                assert_no_pattern(&source, pattern, &path);
-            }
-        }
-        if in_domain {
-            assert_no_pattern(&source, r"\bapplication::", &path);
+fn assert_source_layer(path: &Path, src: &Path, source: &str) {
+    if path.file_name().unwrap() != "config.rs" {
+        assert_no_pattern(source, r"env::(?:var|vars|args)", path);
+    }
+    let in_domain = path.starts_with(src.join("domain"));
+    let in_application = path.starts_with(src.join("application"));
+    if in_domain || in_application {
+        for pattern in [
+            r"\b(?:axum|reqwest|openidconnect|rmcp)::",
+            r"\b(?:presentation|infrastructure)::",
+            r"\bserde_json::(?:Value|json!)",
+        ] {
+            assert_no_pattern(source, pattern, path);
         }
     }
+    if in_domain {
+        assert_no_pattern(source, r"\bapplication::", path);
+    }
+}
+
+fn assert_browser_layer(src: &Path) {
     let browser = src.join("presentation/browser_sessions.rs");
     let http = fs::read_to_string(&browser).unwrap();
     assert_no_pattern(&http, r"\bopenidconnect::", &browser);
@@ -242,18 +279,28 @@ fn configuration_and_inner_layer_boundaries() {
 }
 
 #[test]
-fn public_gateway_owns_identity_configuration_contract() {
-    let public = model("docker-compose.coolify.yaml");
-    let env = public["services"]["gateway"]["environment"]
-        .as_object()
-        .expect("public environment");
+fn configuration_and_inner_layer_boundaries() {
+    let src = gateway().join("src");
+    for path in all_rust_sources(&src) {
+        let source = fs::read_to_string(&path).expect("read Rust source");
+        assert_source_layer(&path, &src, &source);
+    }
+    assert_browser_layer(&src);
+}
+
+fn assert_gateway_public_urls(env: &serde_json::Map<String, Value>, local: &Value) {
     assert_eq!(env["SERVICE_URL_GATEWAY_8000"], "/");
     assert_eq!(env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}");
     assert!(!env.contains_key("MCP_PUBLIC_BASE_URL"));
-    let local = model("docker-compose.yaml");
     let local_env = &local["services"]["gateway"]["environment"];
     assert_eq!(local_env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY:?}");
     assert!(local_env.get("MCP_PUBLIC_BASE_URL").is_none());
+    assert_eq!(env["CONTROL_PANEL_URL"], "http://control-panel-api:8000");
+    assert_eq!(env["CONTROL_PANEL_UI_URL"], "http://control-panel-ui:8080");
+    assert_eq!(env["VALKEY_URL"], "redis://valkey:6379/0");
+}
+
+fn assert_required_public_identity(env: &serde_json::Map<String, Value>) {
     for key in [
         "OIDC_ISSUER_URL",
         "OIDC_AUDIENCE",
@@ -270,9 +317,9 @@ fn public_gateway_owns_identity_configuration_contract() {
         env["MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL"],
         "${MACHINE_OAUTH_CLIENT_JWT_CREDENTIAL:-}"
     );
-    assert_eq!(env["CONTROL_PANEL_URL"], "http://control-panel-api:8000");
-    assert_eq!(env["CONTROL_PANEL_UI_URL"], "http://control-panel-ui:8080");
-    assert_eq!(env["VALKEY_URL"], "redis://valkey:6379/0");
+}
+
+fn assert_retired_identity_inputs_absent(env: &serde_json::Map<String, Value>) {
     for key in [
         "OIDC_PANEL_CLIENT_ID",
         "OIDC_CLIENT_SECRET",
@@ -290,32 +337,50 @@ fn public_gateway_owns_identity_configuration_contract() {
 }
 
 #[test]
-fn isolated_local_launch_fails_closed_when_identity_provider_is_unreachable() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("allocate local-only port");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+fn public_gateway_owns_identity_configuration_contract() {
+    let public = model("docker-compose.coolify.yaml");
+    let env = public["services"]["gateway"]["environment"]
+        .as_object()
+        .expect("public environment");
+    let local = model("docker-compose.yaml");
+    assert_gateway_public_urls(env, &local);
+    assert_required_public_identity(env);
+    assert_retired_identity_inputs_absent(env);
+}
+
+const DISCONNECTED_LOCAL_ENV: [(&str, &str); 14] = [
+    ("BIND_HOST", "0.0.0.0"),
+    ("BRIAREUS_NODE_ID", "test"),
+    ("CONTROL_PANEL_URL", "http://127.0.0.1:1"),
+    ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1"),
+    ("OIDC_ISSUER_URL", "http://127.0.0.1:1"),
+    ("OIDC_AUDIENCE", "synthetic-project"),
+    ("BRIAREUS_SERVICE_TOKEN", "synthetic-private-service"),
+    ("OIDC_TOKEN_VERIFICATION", "jwt"),
+    ("OIDC_JWT_ALGORITHMS", "RS256"),
+    ("VALKEY_PASSWORD", "synthetic-valkey-password"),
+    ("VALKEY_URL", "redis://127.0.0.1:1/0"),
+    ("DEPLOYMENT_ENVIRONMENT", "test"),
+    ("OIDC_CLIENT_ID", "synthetic-public"),
+    ("OIDC_PROVISIONING_TOKEN", "synthetic-existing-provisioner"),
+];
+
+fn disconnected_local_env(port: u16) -> Vec<(&'static str, String)> {
     let mut env = BTreeMap::<&str, String>::new();
-    for (key, value) in [
-        ("BIND_HOST", "0.0.0.0"),
-        ("BRIAREUS_NODE_ID", "test"),
-        ("CONTROL_PANEL_URL", "http://127.0.0.1:1"),
-        ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1"),
-        ("OIDC_ISSUER_URL", "http://127.0.0.1:1"),
-        ("OIDC_AUDIENCE", "synthetic-project"),
-        ("BRIAREUS_SERVICE_TOKEN", "synthetic-private-service"),
-        ("OIDC_TOKEN_VERIFICATION", "jwt"),
-        ("OIDC_JWT_ALGORITHMS", "RS256"),
-        ("VALKEY_PASSWORD", "synthetic-valkey-password"),
-        ("VALKEY_URL", "redis://127.0.0.1:1/0"),
-        ("DEPLOYMENT_ENVIRONMENT", "test"),
-        ("OIDC_CLIENT_ID", "synthetic-public"),
-        ("OIDC_PROVISIONING_TOKEN", "synthetic-existing-provisioner"),
-    ] {
+    for (key, value) in DISCONNECTED_LOCAL_ENV {
         env.insert(key, value.into());
     }
     env.insert("PORT", port.to_string());
     env.insert("SERVICE_URL_GATEWAY", format!("http://127.0.0.1:{port}"));
-    let vars: Vec<_> = env.into_iter().collect();
+    env.into_iter().collect()
+}
+
+#[test]
+fn isolated_local_launch_fails_closed_when_identity_provider_is_unreachable() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("allocate local-only port");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let vars = disconnected_local_env(port);
     let output = child_failure(&["--local"], &vars, Duration::from_secs(15));
     assert!(
         !text(&output).contains("requires"),
@@ -340,36 +405,58 @@ fn local_launch_refuses_shadow_test_target_overrides() {
     );
 }
 
-#[test]
-fn process_rejects_unsafe_launch_modes_before_network_access() {
+struct UnsafeLaunchCase {
+    args: &'static [&'static str],
+    changes: &'static [(&'static str, &'static str)],
+}
+
+const UNSAFE_LAUNCH_CASES: [UnsafeLaunchCase; 5] = [
+    UnsafeLaunchCase {
+        args: &["--local"],
+        changes: &[],
+    },
+    UnsafeLaunchCase {
+        args: &[],
+        changes: &[("GATEWAY_TEST_MODE", "true"), ("BIND_HOST", "0.0.0.0")],
+    },
+    UnsafeLaunchCase {
+        args: &["--local"],
+        changes: &[("BIND_HOST", "0.0.0.0")],
+    },
+    UnsafeLaunchCase {
+        args: &["--local"],
+        changes: &[("GATEWAY_TEST_MODE", "true")],
+    },
+    UnsafeLaunchCase {
+        args: &["--public"],
+        changes: &[("GATEWAY_TEST_MODE", "true")],
+    },
+];
+
+fn assert_unsafe_launch_rejected(args: &[&str], changes: &[(&str, &str)]) {
     let base = [
         ("BIND_HOST", "127.0.0.1".into()),
         ("BRIAREUS_NODE_ID", "test".into()),
         ("CONTROL_PANEL_URL", "http://127.0.0.1:1".into()),
         ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".into()),
     ];
-    let cases = [
-        (&["--local"][..], &[][..]),
-        (
-            &[][..],
-            &[("GATEWAY_TEST_MODE", "true"), ("BIND_HOST", "0.0.0.0")][..],
-        ),
-        (&["--local"][..], &[("BIND_HOST", "0.0.0.0")][..]),
-        (&["--local"][..], &[("GATEWAY_TEST_MODE", "true")][..]),
-        (&["--public"][..], &[("GATEWAY_TEST_MODE", "true")][..]),
-    ];
-    for (args, changes) in cases {
-        let mut env: BTreeMap<&str, String> = base.clone().into();
-        for (key, value) in changes {
-            env.insert(key, (*value).into());
-        }
-        let vars: Vec<_> = env.into_iter().collect();
-        let output = child_failure(args, &vars, Duration::from_secs(5));
-        assert!(
-            text(&output).contains("Gateway requires"),
-            "case {args:?} {changes:?}: {}",
-            text(&output)
-        );
+    let mut env: BTreeMap<&str, String> = base.into();
+    for (key, value) in changes {
+        env.insert(key, (*value).into());
+    }
+    let vars: Vec<_> = env.into_iter().collect();
+    let output = child_failure(args, &vars, Duration::from_secs(5));
+    assert!(
+        text(&output).contains("Gateway requires"),
+        "case {args:?} {changes:?}: {}",
+        text(&output)
+    );
+}
+
+#[test]
+fn process_rejects_unsafe_launch_modes_before_network_access() {
+    for case in UNSAFE_LAUNCH_CASES {
+        assert_unsafe_launch_rejected(case.args, case.changes);
     }
 }
 

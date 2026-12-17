@@ -203,7 +203,7 @@ impl ForwardingScenario {
         let _ = to_bytes(response.into_body(), 65536).await.unwrap();
     }
 
-    async fn assert_authority_and_header_binding(&self) {
+    async fn assert_foreign_authorities_rejected(&self) {
         for wrong in [
             principal("bob", "client", 60),
             principal("alice", "other-client", 60),
@@ -215,6 +215,9 @@ impl ForwardingScenario {
                 StatusCode::NOT_FOUND
             );
         }
+    }
+
+    async fn assert_duplicate_session_header_rejected(&self) {
         let mut duplicate = request(Method::POST, Some("hand-session"), FORWARDING_NEW);
         duplicate
             .headers_mut()
@@ -230,6 +233,11 @@ impl ForwardingScenario {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(self.calls.load(Ordering::SeqCst), 1);
+    }
+
+    async fn assert_authority_and_header_binding(&self) {
+        self.assert_foreign_authorities_rejected().await;
+        self.assert_duplicate_session_header_rejected().await;
     }
 
     async fn assert_valid_call_after_token_rotation(&self) {
@@ -1157,32 +1165,43 @@ async fn assert_initialization_parity(context: &WireContext<'_>) -> (String, Str
     (direct, relay)
 }
 
-async fn assert_initialized_parity(context: &WireContext<'_>, sessions: WireSessionPair<'_>) {
-    let message = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-    let expected = context
+async fn direct_initialized_status(
+    context: &WireContext<'_>,
+    session: &str,
+    message: &serde_json::Value,
+) -> StatusCode {
+    context
         .direct
         .post(context.url)
-        .header(SESSION_HEADER, sessions.direct)
-        .json(&message)
+        .header(SESSION_HEADER, session)
+        .json(message)
         .send()
         .await
         .unwrap()
-        .status();
-    let actual = context
+        .status()
+}
+
+async fn relayed_initialized_status(
+    context: &WireContext<'_>,
+    session: &str,
+    message: serde_json::Value,
+) -> StatusCode {
+    context
         .gateway
         .handle(
             context.identity.clone(),
             context.url.to_owned(),
             context.owner,
-            relay_mcp_request(
-                Method::POST,
-                context.protocol,
-                Some(sessions.relay),
-                message,
-            ),
+            relay_mcp_request(Method::POST, context.protocol, Some(session), message),
         )
         .await
-        .status();
+        .status()
+}
+
+async fn assert_initialized_parity(context: &WireContext<'_>, sessions: WireSessionPair<'_>) {
+    let message = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let expected = direct_initialized_status(context, sessions.direct, &message).await;
+    let actual = relayed_initialized_status(context, sessions.relay, message).await;
     assert_eq!(actual, expected);
 }
 
@@ -1325,6 +1344,15 @@ async fn assert_wire_delete_parity(context: &WireContext<'_>, sessions: WireSess
     );
 }
 
+fn closed_wire_session_request(protocol: &str, session: &str) -> Request<Body> {
+    relay_mcp_request(
+        Method::POST,
+        protocol,
+        Some(session),
+        serde_json::json!({"jsonrpc":"2.0","id":750,"method":"tools/list","params":{}}),
+    )
+}
+
 async fn assert_wire_session_closed(context: &WireContext<'_>, session: &str) {
     let response = context
         .gateway
@@ -1332,12 +1360,7 @@ async fn assert_wire_session_closed(context: &WireContext<'_>, session: &str) {
             context.identity.clone(),
             context.url.to_owned(),
             context.owner,
-            relay_mcp_request(
-                Method::POST,
-                context.protocol,
-                Some(session),
-                serde_json::json!({"jsonrpc":"2.0","id":750,"method":"tools/list","params":{}}),
-            ),
+            closed_wire_session_request(context.protocol, session),
         )
         .await;
     assert_eq!(
@@ -1438,30 +1461,31 @@ fn assert_mcp_origin_contract(
     );
 }
 
+const HOST_ORIGIN_CASES: [(&str, &[&str], Result<(), StatusCode>); 5] = [
+    ("briareus.example", &[], Ok(())),
+    ("briareus.example", &["https://briareus.example"], Ok(())),
+    (
+        "untrusted.example",
+        &[],
+        Err(StatusCode::MISDIRECTED_REQUEST),
+    ),
+    (
+        "briareus.example",
+        &["https://untrusted.example"],
+        Err(StatusCode::FORBIDDEN),
+    ),
+    (
+        "briareus.example",
+        &["https://briareus.example", "https://briareus.example"],
+        Err(StatusCode::FORBIDDEN),
+    ),
+];
+
 #[test]
 fn gateway_mcp_host_origin_contract_does_not_trust_external_headers() {
     let auth = mcp_origin_auth();
-    let cases = [
-        ("briareus.example", Vec::<&str>::new(), Ok(())),
-        ("briareus.example", vec!["https://briareus.example"], Ok(())),
-        (
-            "untrusted.example",
-            vec![],
-            Err(StatusCode::MISDIRECTED_REQUEST),
-        ),
-        (
-            "briareus.example",
-            vec!["https://untrusted.example"],
-            Err(StatusCode::FORBIDDEN),
-        ),
-        (
-            "briareus.example",
-            vec!["https://briareus.example", "https://briareus.example"],
-            Err(StatusCode::FORBIDDEN),
-        ),
-    ];
-    for (host, origins, expected) in cases {
-        assert_mcp_origin_contract(&auth, host, &origins, expected);
+    for (host, origins, expected) in HOST_ORIGIN_CASES {
+        assert_mcp_origin_contract(&auth, host, origins, expected);
     }
 }
 

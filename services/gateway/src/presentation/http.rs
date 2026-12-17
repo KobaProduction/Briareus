@@ -92,14 +92,17 @@ async fn admin_route(state: &AppState, mut request: Request<Body>) -> Response {
     forward_panel(state.ui.as_ref(), request, ProxyKind::Ui).await
 }
 
-async fn metadata_route(state: &AppState, request: Request<Body>) -> Response {
-    // Metadata queries only require the URI and headers, never the request body.
-    let request = request.map(|_| ());
-    let Some(path) = request
+fn protected_resource_path(request: &Request<()>) -> Option<&str> {
+    request
         .uri()
         .path()
         .strip_prefix("/.well-known/oauth-protected-resource")
-    else {
+}
+
+async fn metadata_route(state: &AppState, request: Request<Body>) -> Response {
+    // Metadata queries only require the URI and headers, never the request body.
+    let request = request.map(|_| ());
+    let Some(path) = protected_resource_path(&request) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if request.method() == axum::http::Method::GET
