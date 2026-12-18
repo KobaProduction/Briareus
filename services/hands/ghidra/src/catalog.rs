@@ -1649,27 +1649,16 @@ mod catalog_query_contract_tests {
     #[test]
     fn native_cross_project_copy_descriptor_is_narrow_and_explicit() {
         let copy = cross_project_copy_entry();
+        let schema = &copy.tool.input_schema;
         assert_eq!(copy.tool.name, "start_cross_project_copy_job");
         assert_eq!(
-            copy.tool.input_schema["properties"]["mode"]["enum"],
+            schema["properties"]["mode"]["enum"],
             json!(["copy", "move"])
         );
-        assert!(
-            copy.tool.input_schema["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("source_project_id"))
-        );
-        assert!(
-            copy.tool.input_schema["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("destination_project_id"))
-        );
-        assert!(
-            copy.tool.input_schema["properties"]
-                .get("renames")
-                .is_none()
-        );
+        let required = schema["required"].as_array().unwrap();
+        for name in ["source_project_id", "destination_project_id"] {
+            assert!(required.contains(&json!(name)));
+        }
+        assert!(schema["properties"].get("renames").is_none());
     }
 }

@@ -629,16 +629,32 @@ impl Ghidra {
         .await
     }
 
+    fn require_managed_jobs(&self) -> Result<&crate::jobs::Jobs, EngineError> {
+        self.jobs
+            .as_ref()
+            .ok_or(EngineError::Invalid("managed jobs not configured"))
+    }
+
+    async fn start_managed_copy(
+        &self,
+        jobs: &crate::jobs::Jobs,
+        args: Arguments,
+    ) -> Result<Value, EngineError> {
+        let transfers = self
+            .transfers
+            .clone()
+            .ok_or(EngineError::Invalid("workspace transfer not configured"))?;
+        jobs.start_cross_project_copy(&self.projects, decode_managed(args)?, transfers)
+            .await
+    }
+
     async fn managed_job_tool(
         &self,
         kind: LocalTool,
         args: Arguments,
         catalog: &Catalog,
     ) -> Result<Value, EngineError> {
-        let jobs = self
-            .jobs
-            .as_ref()
-            .ok_or(EngineError::Invalid("managed jobs not configured"))?;
+        let jobs = self.require_managed_jobs()?;
         match kind {
             LocalTool::StartScriptJob => {
                 jobs.start_script(&self.projects, decode_managed(args)?)
@@ -651,14 +667,7 @@ impl Ghidra {
             LocalTool::StartProjectAnalysisJob => {
                 self.start_managed_analysis(jobs, args, catalog).await
             }
-            LocalTool::StartCrossProjectCopyJob => {
-                let transfers = self
-                    .transfers
-                    .clone()
-                    .ok_or(EngineError::Invalid("workspace transfer not configured"))?;
-                jobs.start_cross_project_copy(&self.projects, decode_managed(args)?, transfers)
-                    .await
-            }
+            LocalTool::StartCrossProjectCopyJob => self.start_managed_copy(jobs, args).await,
             _ => existing_managed_result(jobs, kind, &args),
         }
     }

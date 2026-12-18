@@ -530,6 +530,65 @@ fn validate_copy_spec(spec: &CrossProjectCopyJob) -> Result<Uuid, EngineError> {
     Ok(id)
 }
 
+struct ExportedCopy {
+    workspace: String,
+    payload: Value,
+}
+
+struct CopyReceipts<'a> {
+    exported: &'a Value,
+    imported: &'a Value,
+}
+
+fn copy_admission(spec: &CrossProjectCopyJob) -> Value {
+    json!({
+        "source":spec.source_project_id,"destination":spec.destination_project_id,
+        "source_path":spec.source_program_path,"target_folder":spec.target_folder,
+        "target_name":spec.target_name
+    })
+}
+
+fn copy_transfers(work: &Work) -> Result<&crate::transfer::Transfers, EngineError> {
+    work.transfers
+        .as_ref()
+        .ok_or(EngineError::Invalid("workspace transfer unavailable"))
+}
+
+fn copy_export_request(
+    spec: &CrossProjectCopyJob,
+    workspace: &str,
+) -> crate::transfer::ExportProgram {
+    crate::transfer::ExportProgram {
+        project_id: spec.source_project_id.clone(),
+        program_name: spec.source_program_path.clone(),
+        workspace_path: workspace.into(),
+        overwrite: false,
+    }
+}
+
+fn copy_import_request(
+    spec: &CrossProjectCopyJob,
+    workspace: &str,
+) -> crate::transfer::ImportProgram {
+    crate::transfer::ImportProgram {
+        project_id: spec.destination_project_id.clone(),
+        workspace_path: workspace.into(),
+        target_folder: spec.target_folder.clone(),
+        target_name: spec.target_name.clone(),
+        overwrite: false,
+    }
+}
+
+fn copy_native_request() -> NativeRequest {
+    NativeRequest {
+        method: Method::GET,
+        path: "/cross_project_copy".into(),
+        query: BTreeMap::new(),
+        body: None,
+        timeout: Duration::from_secs(1800),
+    }
+}
+
 fn copy_work(
     spec: CrossProjectCopyJob,
     transfers: crate::transfer::Transfers,
@@ -541,13 +600,7 @@ fn copy_work(
         id,
         project: source,
         program,
-        request: NativeRequest {
-            method: Method::GET,
-            path: "/cross_project_copy".into(),
-            query: BTreeMap::new(),
-            body: None,
-            timeout: Duration::from_secs(1800),
-        },
+        request: copy_native_request(),
         script: false,
         source: None,
         project_analysis: None,
@@ -718,16 +771,21 @@ impl Work {
         if let Some(spec) = &self.cross_copy {
             identity["cross_copy"] = serde_json::to_value(spec).map_err(|_| storage())?;
         }
+        self.add_script_fingerprint(&mut identity)?;
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).map_err(|_| storage())?)
+        ))
+    }
+
+    fn add_script_fingerprint(&self, identity: &mut Value) -> Result<(), EngineError> {
         if let Some(source) = &self.source {
             identity["script_source"] = serde_json::to_value(source).map_err(|_| storage())?;
             if let Some(body) = identity["body"].as_object_mut() {
                 body.remove("code");
             }
         }
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&identity).map_err(|_| storage())?)
-        ))
+        Ok(())
     }
 }
 
@@ -1169,6 +1227,16 @@ fn identical_job(record: &Record, fingerprint: &str) -> Result<Value, EngineErro
     Ok(record.public())
 }
 
+fn analysis_inventory_request(args: &ProjectAnalysisJob) -> NativeRequest {
+    NativeRequest {
+        method: Method::GET,
+        path: "/list_project_files".into(),
+        query: BTreeMap::from([("folder".into(), args.folder.clone())]),
+        body: None,
+        timeout: Duration::from_secs(args.timeout_seconds),
+    }
+}
+
 fn analysis_work(
     args: &ProjectAnalysisJob,
     id: Uuid,
@@ -1178,13 +1246,7 @@ fn analysis_work(
         id,
         project: args.project_id.clone(),
         program: String::new(),
-        request: NativeRequest {
-            method: Method::GET,
-            path: "/list_project_files".into(),
-            query: BTreeMap::from([("folder".into(), args.folder.clone())]),
-            body: None,
-            timeout: Duration::from_secs(args.timeout_seconds),
-        },
+        request: analysis_inventory_request(args),
         script: false,
         source: None,
         project_analysis: Some(args.clone()),
@@ -1415,8 +1477,20 @@ fn admit_job_capacity(journal: &Journal, work: &Work) -> Result<(), EngineError>
     Ok(())
 }
 
+fn record_has_conflicting_project(
+    record: &Record,
+    source: &str,
+    destination: Option<&str>,
+) -> bool {
+    let current = record.project_id.as_str();
+    let other = record.destination_project_id.as_deref();
+    current == source
+        || other == Some(source)
+        || destination.is_some_and(|target| target == current || other == Some(target))
+}
+
 fn admit_project_ownership(journal: &Journal, work: &Work) -> Result<(), EngineError> {
-    let source = &work.project;
+    let source = work.project.as_str();
     let destination = work
         .cross_copy
         .as_ref()
@@ -1425,13 +1499,7 @@ fn admit_project_ownership(journal: &Journal, work: &Work) -> Result<(), EngineE
         .records
         .values()
         .filter(|record| active_job(record))
-        .any(|record| {
-            let current = record.project_id.as_str();
-            let other = record.destination_project_id.as_deref();
-            current == source
-                || other == Some(source.as_str())
-                || destination.is_some_and(|target| target == current || other == Some(target))
-        });
+        .any(|record| record_has_conflicting_project(record, source, destination));
     if busy {
         return Err(EngineError::CallerRejected(
             "Source or destination project has an active or unconfirmed managed job".into(),
@@ -1482,8 +1550,8 @@ fn accepted_record(work: &Work, fingerprint: String) -> Record {
     record
 }
 
-fn base_record(work: &Work, fingerprint: String) -> Record {
-    let operation = if work.cross_copy.is_some() {
+fn work_operation(work: &Work) -> &'static str {
+    if work.cross_copy.is_some() {
         "cross_project_copy"
     } else if work.project_analysis.is_some() {
         "project_analysis"
@@ -1492,7 +1560,10 @@ fn base_record(work: &Work, fingerprint: String) -> Record {
     } else {
         "behavior"
     }
-    .into();
+}
+
+fn base_record(work: &Work, fingerprint: String) -> Record {
+    let operation = work_operation(work).into();
     Record {
         job_id: work.id,
         fingerprint,
@@ -1780,6 +1851,23 @@ fn restart_generation_confirmed(
     Ok(())
 }
 
+fn copy_generation_changed(
+    supervisor: &crate::supervisor::Supervisor,
+    snapshot: &Value,
+) -> Result<bool, EngineError> {
+    let index = snapshot["worker_index"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or(EngineError::InvalidResponse)?;
+    let old = snapshot["worker_pid"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or(EngineError::InvalidResponse)?;
+    let current = supervisor.pid(index)?;
+    let stopped = supervisor.stopped(index)?;
+    Ok((stopped && current.is_none()) || current.is_some_and(|pid| pid != old))
+}
+
 fn cross_copy_generations_confirmed(
     supervisor: Option<&crate::supervisor::Supervisor>,
     record: &Record,
@@ -1795,22 +1883,42 @@ fn cross_copy_generations_confirmed(
         let Some(snapshot) = stages.get(stage) else {
             continue;
         };
-        let index = snapshot["worker_index"]
-            .as_u64()
-            .and_then(|v| usize::try_from(v).ok())
-            .ok_or(EngineError::InvalidResponse)?;
-        let old = snapshot["worker_pid"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or(EngineError::InvalidResponse)?;
-        let current = supervisor.pid(index)?;
-        let stopped = supervisor.stopped(index)?;
-        if !(stopped && current.is_none()) && current.is_none_or(|pid| pid == old) {
+        if !copy_generation_changed(supervisor, snapshot)? {
             return Ok(false);
         }
         found = true;
     }
     Ok(found)
+}
+
+fn restart_record_confirmed(
+    supervisor: Option<&crate::supervisor::Supervisor>,
+    record: &Record,
+) -> Result<bool, EngineError> {
+    if record.operation == "cross_project_copy" {
+        return cross_copy_generations_confirmed(supervisor, record);
+    }
+    restart_generation_confirmed(supervisor, record)?;
+    Ok(true)
+}
+
+fn reconcile_pending_copies(
+    journal: &mut Journal,
+    supervisor: &crate::supervisor::Supervisor,
+) -> Result<(), EngineError> {
+    let pending = journal
+        .records
+        .values()
+        .filter(|r| r.operation == "cross_project_copy" && unresolved_record(r))
+        .cloned()
+        .collect::<Vec<_>>();
+    for mut record in pending {
+        if cross_copy_generations_confirmed(Some(supervisor), &record)? {
+            confirm_termination(&mut record);
+            journal.put(record)?;
+        }
+    }
+    Ok(())
 }
 
 fn confirm_termination(record: &mut Record) {
@@ -2171,16 +2279,10 @@ impl Jobs {
             .cloned()
             .collect::<Vec<_>>();
         for mut record in pending {
-            if record.operation == "cross_project_copy" {
-                if cross_copy_generations_confirmed(self.supervisor.as_ref(), &record)? {
-                    confirm_termination(&mut record);
-                    journal.put(record)?;
-                }
-                continue;
+            if restart_record_confirmed(self.supervisor.as_ref(), &record)? {
+                confirm_termination(&mut record);
+                journal.put(record)?;
             }
-            restart_generation_confirmed(self.supervisor.as_ref(), &record)?;
-            confirm_termination(&mut record);
-            journal.put(record)?;
         }
         Ok(())
     }
@@ -2538,30 +2640,21 @@ impl Jobs {
         spec: &CrossProjectCopyJob,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Value, EngineError> {
-        self.transfer_stage(
-            work.id,
-            "admitted",
-            json!({
-                "source":spec.source_project_id,"destination":spec.destination_project_id,
-                "source_path":spec.source_program_path,"target_folder":spec.target_folder,
-                "target_name":spec.target_name
-            }),
-        )?;
+        self.transfer_stage(work.id, "admitted", copy_admission(spec))?;
         self.cross_copy_preflight(pool, spec).await?;
         if *cancel.borrow() {
             return Err(EngineError::Invalid("Copy cancelled before export"));
         }
-        let (workspace, export) = self.cross_copy_export(pool, work, spec).await?;
+        let exported = self.cross_copy_export(pool, work, spec).await?;
         if *cancel.borrow() {
             return Err(EngineError::Invalid("Copy cancelled before import"));
         }
-        let imported = self
-            .cross_copy_import(pool, work, spec, &workspace, &export)
-            .await?;
-        let proof = self
-            .cross_copy_readback(pool, work, spec, &imported, &export)
-            .await?;
-        Ok(proof)
+        let imported = self.cross_copy_import(pool, work, spec, &exported).await?;
+        let receipts = CopyReceipts {
+            exported: &exported.payload,
+            imported: &imported,
+        };
+        self.cross_copy_readback(pool, work, spec, receipts).await
     }
 
     async fn cross_copy_preflight(
@@ -2610,28 +2703,19 @@ impl Jobs {
         pool: &ProjectPool,
         work: &Work,
         spec: &CrossProjectCopyJob,
-    ) -> Result<(String, Value), EngineError> {
+    ) -> Result<ExportedCopy, EngineError> {
         let workspace = format!("cross-project-transfers/{}.gzf", work.id);
-        let transfers = work
-            .transfers
-            .as_ref()
-            .ok_or(EngineError::Invalid("workspace transfer unavailable"))?;
+        let transfers = copy_transfers(work)?;
         let mut lease = pool.lease(&spec.source_project_id).await?;
         self.snapshot_held_worker(work.id, &lease, &spec.source_project_id, "worker_source")?;
-        let export = transfers
-            .export_program_leased(
-                &mut lease,
-                crate::transfer::ExportProgram {
-                    project_id: spec.source_project_id.clone(),
-                    program_name: spec.source_program_path.clone(),
-                    workspace_path: workspace.clone(),
-                    overwrite: false,
-                },
-            )
-            .await?;
+        let request = copy_export_request(spec, &workspace);
+        let export = transfers.export_program_leased(&mut lease, request).await?;
         confirmed_copy_digest(&export, &workspace)?;
         self.transfer_stage(work.id, "export", export.clone())?;
-        Ok((workspace, export))
+        Ok(ExportedCopy {
+            workspace,
+            payload: export,
+        })
     }
 
     async fn cross_copy_import(
@@ -2639,14 +2723,10 @@ impl Jobs {
         pool: &ProjectPool,
         work: &Work,
         spec: &CrossProjectCopyJob,
-        workspace: &str,
-        export: &Value,
+        exported: &ExportedCopy,
     ) -> Result<Value, EngineError> {
-        let transfers = work
-            .transfers
-            .as_ref()
-            .ok_or(EngineError::Invalid("workspace transfer unavailable"))?;
-        let digest = confirmed_copy_digest(export, workspace)?;
+        let transfers = copy_transfers(work)?;
+        let digest = confirmed_copy_digest(&exported.payload, &exported.workspace)?;
         let mut lease = pool.lease(&spec.destination_project_id).await?;
         self.snapshot_held_worker(
             work.id,
@@ -2654,18 +2734,8 @@ impl Jobs {
             &spec.destination_project_id,
             "worker_destination",
         )?;
-        let response = transfers
-            .import_program_leased(
-                &mut lease,
-                crate::transfer::ImportProgram {
-                    project_id: spec.destination_project_id.clone(),
-                    workspace_path: workspace.into(),
-                    target_folder: spec.target_folder.clone(),
-                    target_name: spec.target_name.clone(),
-                    overwrite: false,
-                },
-            )
-            .await?;
+        let request = copy_import_request(spec, &exported.workspace);
+        let response = transfers.import_program_leased(&mut lease, request).await?;
         verified_copy_import(spec, &response, digest).map_err(|_| EngineError::OutcomeUnknown)?;
         self.transfer_stage(work.id, "import", response.clone())?;
         Ok(response)
@@ -2676,8 +2746,7 @@ impl Jobs {
         pool: &ProjectPool,
         work: &Work,
         spec: &CrossProjectCopyJob,
-        imported: &Value,
-        export: &Value,
+        receipts: CopyReceipts<'_>,
     ) -> Result<Value, EngineError> {
         let target_path = destination_path(&spec.target_folder, &spec.target_name);
         let readback = self
@@ -2687,7 +2756,7 @@ impl Jobs {
         if !readback {
             return Err(EngineError::OutcomeUnknown);
         }
-        let proof = copy_proof(spec, export, imported, &target_path);
+        let proof = copy_proof(spec, receipts.exported, receipts.imported, &target_path);
         self.transfer_stage(work.id, "readback", proof.clone())?;
         Ok(proof)
     }
@@ -2766,6 +2835,20 @@ impl Jobs {
         }
     }
 
+    fn try_script_permit(
+        &self,
+        work: &Work,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, EngineError> {
+        if !work.script {
+            return Ok(None);
+        }
+        let permit = self
+            .script_gate
+            .try_lock()
+            .map_err(|_| EngineError::Invalid("script runtime busy"))?;
+        Ok(Some(permit))
+    }
+
     async fn run(
         &self,
         pool: &ProjectPool,
@@ -2778,15 +2861,7 @@ impl Jobs {
         if let Some(copy) = &work.cross_copy {
             return self.run_cross_copy(pool, work, copy, cancel).await;
         }
-        let _script = if work.script {
-            Some(
-                self.script_gate
-                    .try_lock()
-                    .map_err(|_| EngineError::Invalid("script runtime busy"))?,
-            )
-        } else {
-            None
-        };
+        let _script = self.try_script_permit(work)?;
         let mut lease = pool.lease(&work.project).await?;
         if work.project_analysis.is_some() {
             self.run_analysis(&mut lease, work, cancel).await
@@ -2831,19 +2906,7 @@ impl Jobs {
                 journal.put(record)?;
             }
         }
-        let pending = journal
-            .records
-            .values()
-            .filter(|r| r.operation == "cross_project_copy" && unresolved_record(r))
-            .cloned()
-            .collect::<Vec<_>>();
-        for mut record in pending {
-            if cross_copy_generations_confirmed(Some(supervisor), &record)? {
-                confirm_termination(&mut record);
-                journal.put(record)?;
-            }
-        }
-        Ok(())
+        reconcile_pending_copies(&mut journal, supervisor)
     }
 
     pub fn ensure_project_available(&self, project: &str) -> Result<(), EngineError> {
@@ -2942,18 +3005,21 @@ mod corpus_journal_tests {
         verify_corpus(&jobs, id, &expected, &digest);
     }
 
-    #[test]
-    fn cross_project_selectors_never_accept_overlap_or_traversal() {
-        let id = Uuid::new_v4().to_string();
-        let base = CrossProjectCopyJob {
-            job_id: id,
+    fn selector_copy_fixture() -> CrossProjectCopyJob {
+        CrossProjectCopyJob {
+            job_id: Uuid::new_v4().to_string(),
             source_project_id: "ghp_source".into(),
             destination_project_id: "ghp_target".into(),
             source_program_path: "/firmware/program".into(),
             target_folder: "/renamed".into(),
             target_name: "program_copy".into(),
             mode: TransferMode::Copy,
-        };
+        }
+    }
+
+    #[test]
+    fn cross_project_selectors_never_accept_overlap_or_traversal() {
+        let base = selector_copy_fixture();
         assert!(validate_copy_spec(&base).is_ok());
         let mut same = base.clone();
         same.destination_project_id = "ghp_source".into();
@@ -2966,9 +3032,8 @@ mod corpus_journal_tests {
         assert!(validate_copy_spec(&target).is_err());
     }
 
-    #[test]
-    fn cross_project_copy_receipt_never_claims_move_or_content_proof() {
-        let spec = CrossProjectCopyJob {
+    fn receipt_copy_fixture() -> CrossProjectCopyJob {
+        CrossProjectCopyJob {
             job_id: Uuid::new_v4().to_string(),
             source_project_id: "s".into(),
             destination_project_id: "d".into(),
@@ -2976,7 +3041,12 @@ mod corpus_journal_tests {
             target_folder: "/".into(),
             target_name: "b".into(),
             mode: TransferMode::Move,
-        };
+        }
+    }
+
+    #[test]
+    fn cross_project_copy_receipt_never_claims_move_or_content_proof() {
+        let spec = receipt_copy_fixture();
         let export = json!({"sha256":"a".repeat(64),"path":"cross-project-transfers/foo.gzf","size_bytes":10});
         let imported =
             json!({"sha256":"a".repeat(64),"result":{"success":true,"folder":"/","program":"b"}});
@@ -2990,12 +3060,8 @@ mod corpus_journal_tests {
         assert_eq!(proof["content_identity_verified"], false);
     }
 
-    #[test]
-    fn interrupted_cross_project_copy_fences_source_and_destination_without_replay() {
-        let root = tempfile::tempdir().unwrap();
-        let id = Uuid::new_v4();
-        let mut journal = Journal::open(root.path()).unwrap();
-        let record = Record {
+    fn interrupted_copy_record(id: Uuid) -> Record {
+        Record {
             job_id: id,
             project_id: "ghp_origin".into(),
             destination_project_id: Some("ghp_dest".into()),
@@ -3004,7 +3070,15 @@ mod corpus_journal_tests {
             native_termination_confirmed: false,
             fingerprint: "immutable-fixture".into(),
             ..Default::default()
-        };
+        }
+    }
+
+    #[test]
+    fn interrupted_cross_project_copy_fences_source_and_destination_without_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut journal = Journal::open(root.path()).unwrap();
+        let record = interrupted_copy_record(id);
         journal.put(record).unwrap();
         drop(journal);
         let jobs = Jobs::open(root.path(), None, false).unwrap();
