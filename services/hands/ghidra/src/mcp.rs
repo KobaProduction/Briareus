@@ -458,6 +458,7 @@ fn is_managed_job_tool(kind: LocalTool) -> bool {
         LocalTool::StartScriptJob
             | LocalTool::StartBehaviorJob
             | LocalTool::StartProjectAnalysisJob
+            | LocalTool::StartCrossProjectCopyJob
             | LocalTool::JobStatus
             | LocalTool::JobRead
             | LocalTool::JobCancel
@@ -649,6 +650,14 @@ impl Ghidra {
             }
             LocalTool::StartProjectAnalysisJob => {
                 self.start_managed_analysis(jobs, args, catalog).await
+            }
+            LocalTool::StartCrossProjectCopyJob => {
+                let transfers = self
+                    .transfers
+                    .clone()
+                    .ok_or(EngineError::Invalid("workspace transfer not configured"))?;
+                jobs.start_cross_project_copy(&self.projects, decode_managed(args)?, transfers)
+                    .await
             }
             _ => existing_managed_result(jobs, kind, &args),
         }

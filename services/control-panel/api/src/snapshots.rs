@@ -363,7 +363,13 @@ fn sort_projects(projects: &mut [Value]) {
 }
 
 pub async fn overview(hands: &Hands) -> Result<Value, ProviderError> {
-    let mut raw = hands.call("analysis-g", "list_projects", json!({})).await?;
+    let mut raw = hands
+        .call(
+            "analysis-g",
+            "project_read",
+            json!({"operation":"list_projects"}),
+        )
+        .await?;
     let parsed: Overview =
         serde_json::from_value(raw.clone()).map_err(|_| ProviderError::Failed)?;
     let projects = raw["projects"]
@@ -383,40 +389,101 @@ pub fn analysis_summary(v: Value) -> Value {
         "workers":p.as_ref().map_or(0,|p|p.workers.len()),
         "running_workers":p.as_ref().map_or(0,|p|p.workers.iter().filter(|v|v.running).count())})
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoverageVocabulary {
+    Command,
+    Standard,
+}
+
+impl CoverageVocabulary {
+    async fn selected(hands: &Hands) -> Result<Self, ProviderError> {
+        let result = hands
+            .call("analysis-g", "diagnostics", json!({"topic":"mode"}))
+            .await?;
+        match result["mode"].as_str() {
+            Some("command") => Ok(Self::Command),
+            Some("standard") => Ok(Self::Standard),
+            _ => Err(ProviderError::Failed),
+        }
+    }
+
+    fn query(self) -> &'static str {
+        match self {
+            Self::Command => "query_actions",
+            Self::Standard => "query_functions",
+        }
+    }
+
+    fn count_key(self) -> &'static str {
+        match self {
+            Self::Command => "action_count",
+            Self::Standard => "function_count",
+        }
+    }
+
+    fn list_key(self) -> &'static str {
+        match self {
+            Self::Command => "actions",
+            Self::Standard => "functions",
+        }
+    }
+
+    fn quality_tool(self) -> &'static str {
+        match self {
+            Self::Command => "action_quality_read",
+            Self::Standard => "function_quality_read",
+        }
+    }
+
+    fn quality_operation(self) -> &'static str {
+        match self {
+            Self::Command => "measure_action_documentation",
+            Self::Standard => "analyze_function_completeness",
+        }
+    }
+}
 struct CoverageSample {
     total: u64,
     address_count: usize,
     selected: Vec<String>,
     approximate: bool,
+    mode: CoverageVocabulary,
 }
 
 impl CoverageSample {
     async fn action_count(
         hands: &Hands,
         params: &CoverageParameters,
+        mode: CoverageVocabulary,
     ) -> Result<u64, ProviderError> {
         let count = hands
             .call(
                 "analysis-g",
-                "get_action_count",
-                json!({"project_id":params.project_id,"program":params.program}),
+                mode.query(),
+                json!({
+                    "kind":"count","project_id":params.project_id,"program":params.program
+                }),
             )
             .await?;
-        count["action_count"].as_u64().ok_or(ProviderError::Failed)
+        count[mode.count_key()]
+            .as_u64()
+            .ok_or(ProviderError::Failed)
     }
 
     async fn action_listing(
         hands: &Hands,
         params: &CoverageParameters,
-        total: u64,
+        offset: usize,
+        mode: CoverageVocabulary,
     ) -> Result<Value, ProviderError> {
         hands
             .call(
                 "analysis-g",
-                "list_actions_enhanced",
+                mode.query(),
                 json!({
-                    "project_id":params.project_id,"program":params.program,
-                    "offset":0,"limit":total.max(10000)
+                    "kind":"list","project_id":params.project_id,"program":params.program,
+                    "offset":offset,"limit":1000
                 }),
             )
             .await
@@ -426,16 +493,31 @@ impl CoverageSample {
         hands: &Hands,
         params: &CoverageParameters,
         total: u64,
+        mode: CoverageVocabulary,
     ) -> Result<Vec<String>, ProviderError> {
-        let listing = Self::action_listing(hands, params, total).await?;
-        let addresses: Vec<_> = listing["actions"]
-            .as_array()
-            .ok_or(ProviderError::Failed)?
-            .iter()
-            .filter_map(|action| action["address"].as_str().map(str::to_owned))
-            .collect();
-        // Never falsely claim full coverage when the provider truncated a listing.
-        if addresses.len() < total as usize {
+        let count = usize::try_from(total).map_err(|_| ProviderError::Failed)?;
+        if count > 100_000 {
+            return Err(ProviderError::Failed);
+        }
+        let mut addresses = Vec::with_capacity(count);
+        while addresses.len() < count {
+            let listing = Self::action_listing(hands, params, addresses.len(), mode).await?;
+            let page = listing[mode.list_key()]
+                .as_array()
+                .ok_or(ProviderError::Failed)?;
+            if page.is_empty() || page.len() > 1000 || page.len() > count - addresses.len() {
+                return Err(ProviderError::Failed);
+            }
+            for item in page {
+                let address = item["address"]
+                    .as_str()
+                    .filter(|v| !v.is_empty() && v.len() <= 128)
+                    .ok_or(ProviderError::Failed)?;
+                addresses.push(address.to_owned());
+            }
+        }
+        let unique: std::collections::BTreeSet<_> = addresses.iter().collect();
+        if unique.len() != addresses.len() {
             return Err(ProviderError::Failed);
         }
         Ok(addresses)
@@ -452,8 +534,9 @@ impl CoverageSample {
     }
 
     async fn load(hands: &Hands, params: &CoverageParameters) -> Result<Self, ProviderError> {
-        let total = Self::action_count(hands, params).await?;
-        let addresses = Self::addresses(hands, params, total).await?;
+        let mode = CoverageVocabulary::selected(hands).await?;
+        let total = Self::action_count(hands, params, mode).await?;
+        let addresses = Self::addresses(hands, params, total, mode).await?;
         let approximate = !params.full && addresses.len() > 50;
         let selected = Self::selected(&addresses, approximate);
         Ok(Self {
@@ -461,6 +544,7 @@ impl CoverageSample {
             address_count: addresses.len(),
             selected,
             approximate,
+            mode,
         })
     }
 
@@ -468,21 +552,26 @@ impl CoverageSample {
         hands: &Hands,
         params: &CoverageParameters,
         batch: &[String],
+        mode: CoverageVocabulary,
     ) -> Result<Vec<Value>, ProviderError> {
         let response = hands
             .call(
                 "analysis-g",
-                "measure_action_documentation",
+                mode.quality_tool(),
                 json!({
+                    "operation":mode.quality_operation(),
                     "project_id":params.project_id,"program":params.program,
                     "addresses":batch.join(","),"compact":true
                 }),
             )
             .await?;
-        Ok(response["results"]
+        let results = response["results"]
             .as_array()
-            .ok_or(ProviderError::Failed)?
-            .clone())
+            .ok_or(ProviderError::Failed)?;
+        if results.len() != batch.len() {
+            return Err(ProviderError::Failed);
+        }
+        Ok(results.clone())
     }
 
     async fn measure(
@@ -492,7 +581,7 @@ impl CoverageSample {
     ) -> Result<Vec<Value>, ProviderError> {
         let mut results = Vec::new();
         for batch in self.selected.chunks(20) {
-            results.extend(Self::measure_batch(hands, params, batch).await?);
+            results.extend(Self::measure_batch(hands, params, batch, self.mode).await?);
         }
         Ok(results)
     }
@@ -585,5 +674,8 @@ impl<'a> CoverageMetrics<'a> {
 pub async fn coverage(hands: &Hands, params: &CoverageParameters) -> Result<Value, ProviderError> {
     let sample = CoverageSample::load(hands, params).await?;
     let results = sample.measure(hands, params).await?;
+    if CoverageVocabulary::selected(hands).await? != sample.mode {
+        return Err(ProviderError::Failed);
+    }
     Ok(CoverageMetrics::new(&results).report(params, &sample))
 }

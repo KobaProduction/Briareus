@@ -252,6 +252,10 @@ impl ProjectLease<'_> {
         self.index
     }
 
+    pub(crate) fn project_id(&self) -> Result<String, EngineError> {
+        self.project.id()
+    }
+
     /// Managed job retains native success=false payloads and console output.
     pub(crate) async fn job_request(
         &mut self,

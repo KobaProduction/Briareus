@@ -1,6 +1,7 @@
 //! One composition-level reader for the existing V1 process configuration.
 use std::{env, net::SocketAddr, time::Duration};
 
+use crate::vocabulary::VocabularyMode;
 use anyhow::Context;
 use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
@@ -12,6 +13,8 @@ pub struct Config {
     pub identity: ServiceIdentity,
     pub private_http: PrivateMcpSettings,
     pub listen: SocketAddr,
+    pub vocabulary: VocabularyMode,
+    pub service_token: String,
 }
 
 fn value(name: &str, default: &str) -> String {
@@ -89,6 +92,9 @@ impl Config {
             private_http: private_http_settings(&identity),
             identity,
             listen: listener_address()?,
+            vocabulary: VocabularyMode::from_setting(&value("ANALYZER_G_VOCABULARY", "command"))
+                .map_err(|error| anyhow::anyhow!(error))?,
+            service_token: value("BRIAREUS_SERVICE_TOKEN", ""),
         })
     }
 }

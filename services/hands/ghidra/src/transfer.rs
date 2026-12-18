@@ -166,6 +166,13 @@ pub(crate) struct StageUpload<'a> {
     pub digest: &'a str,
 }
 
+struct StagedSource {
+    file: tokio::fs::File,
+    name: String,
+    size: u64,
+    digest: String,
+}
+
 fn accepted_stage_chunk(begun: &Value, size: u64) -> Result<usize, EngineError> {
     let chunk = number(begun, "chunk_bytes")?.min(CHUNK as u64) as usize;
     if chunk == 0 || number(begun, "next_offset")? != 0 || number(begun, "expected_size")? != size {
@@ -820,18 +827,71 @@ impl Transfers {
         } else {
             self.max_bytes
         };
-        let (mut file, name, size, digest) = self.input_limited(workspace_path, limit).await?;
+        let (file, name, size, digest) = self.input_limited(workspace_path, limit).await?;
         operation.validate_source(size, &digest)?;
         let mut lease = pool.lease(id).await?;
-        let (begun, stage) = begin_stage(&mut lease, &name, size, &digest).await?;
-        let upload = StageUpload {
-            file: &mut file,
-            size,
-            digest: &digest,
+        self.import_staged(
+            &mut lease,
+            workspace_path,
+            operation,
+            StagedSource {
+                file,
+                name,
+                size,
+                digest,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn import_program_leased(
+        &self,
+        lease: &mut ProjectLease<'_>,
+        args: ImportProgram,
+    ) -> Result<Value, EngineError> {
+        if lease.project_id()? != args.project_id {
+            return Err(EngineError::Invalid("Wrong import project lease"));
+        }
+        let mut operation = ImportOperation {
+            endpoint: "/import_program",
+            path_key: "gzf_path",
+            args: body(json!({"target_folder":args.target_folder,
+                "target_name":args.target_name,"overwrite":args.overwrite})),
         };
-        let result = perform_staged_import(&mut lease, &begun, &stage, upload, operation).await;
-        let cleanup = cleanup_stage(&mut lease, &stage).await;
-        import_outcome(result, workspace_path, &digest, &stage, cleanup)
+        let (file, name, size, digest) = self
+            .input_limited(&args.workspace_path, self.max_bytes)
+            .await?;
+        operation.validate_source(size, &digest)?;
+        self.import_staged(
+            lease,
+            &args.workspace_path,
+            operation,
+            StagedSource {
+                file,
+                name,
+                size,
+                digest,
+            },
+        )
+        .await
+    }
+
+    async fn import_staged(
+        &self,
+        lease: &mut ProjectLease<'_>,
+        workspace_path: &str,
+        operation: ImportOperation,
+        mut source: StagedSource,
+    ) -> Result<Value, EngineError> {
+        let (begun, stage) = begin_stage(lease, &source.name, source.size, &source.digest).await?;
+        let upload = StageUpload {
+            file: &mut source.file,
+            size: source.size,
+            digest: &source.digest,
+        };
+        let result = perform_staged_import(lease, &begun, &stage, upload, operation).await;
+        let cleanup = cleanup_stage(lease, &stage).await;
+        import_outcome(result, workspace_path, &source.digest, &stage, cleanup)
     }
 
     pub async fn export_program(
@@ -902,14 +962,41 @@ impl Transfers {
         id: &str,
         target: ExportTarget<'_>,
     ) -> Result<Value, EngineError> {
-        let mut destination = self.export_destination(target.workspace_path, target.overwrite)?;
+        let destination = self.export_destination(target.workspace_path, target.overwrite)?;
         let mut lease = pool.lease(id).await?;
-        let output = request_native_export(&mut lease, target.program).await?;
+        self.export_to_destination(&mut lease, target, destination)
+            .await
+    }
+
+    pub(crate) async fn export_program_leased(
+        &self,
+        lease: &mut ProjectLease<'_>,
+        args: ExportProgram,
+    ) -> Result<Value, EngineError> {
+        if lease.project_id()? != args.project_id {
+            return Err(EngineError::Invalid("Wrong export project lease"));
+        }
+        let target = ExportTarget {
+            workspace_path: &args.workspace_path,
+            overwrite: args.overwrite,
+            program: Some(&args.program_name),
+        };
+        let destination = self.export_destination(target.workspace_path, target.overwrite)?;
+        self.export_to_destination(lease, target, destination).await
+    }
+
+    async fn export_to_destination(
+        &self,
+        lease: &mut ProjectLease<'_>,
+        target: ExportTarget<'_>,
+        mut destination: ExportDestination,
+    ) -> Result<Value, EngineError> {
+        let output = request_native_export(lease, target.program).await?;
         let artifact = field(&output, "path")?.to_owned();
         let (size, digest) = destination
-            .receive(&mut lease, &output, &artifact, self.max_bytes)
+            .receive(lease, &output, &artifact, self.max_bytes)
             .await?;
-        let deleted = delete_native_export(&mut lease, &artifact).await;
+        let deleted = delete_native_export(lease, &artifact).await;
         Ok(ExportReceipt {
             path: target.workspace_path,
             name: &destination.name,

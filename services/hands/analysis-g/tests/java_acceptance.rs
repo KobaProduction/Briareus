@@ -109,5 +109,6 @@ async fn real_java_project_roundtrip() {
     fixture.verify_managed_jobs(&entry).await;
     fixture.verify_annotations(&entry).await;
     fixture.verify_workspace(&entry).await;
+    fixture.verify_evidence(&entry).await;
     fixture.finish().await;
 }

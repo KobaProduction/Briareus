@@ -37,10 +37,12 @@ impl JavaFixture {
 
     fn verify_workspace_tools(&self) {
         for name in [
-            "import_workspace_file",
-            "import_workspace_program",
-            "export_program_to_workspace",
-            "archive_project_to_workspace",
+            "project_transfer_import",
+            "project_transfer_export",
+            "project_file_write",
+            "project_file_delete",
+            "project_read",
+            "project_transfer_copy",
         ] {
             assert!(
                 self.tools.iter().any(|tool| tool.name == name),
@@ -58,8 +60,8 @@ impl JavaFixture {
         let imported = self
             .client
             .call(
-                "import_workspace_file",
-                json!({
+                "project_transfer_import",
+                json!({"operation":"import_workspace_file",
                     "project_id":self.project_id,"workspace_path":"input.elf","auto_analyze":true
                 }),
             )
@@ -74,8 +76,8 @@ impl JavaFixture {
         let active = self
             .client
             .call(
-                "list_active_programs",
-                json!({"project_id":self.project_id}),
+                "program_read",
+                json!({"operation":"list_active_programs","project_id":self.project_id}),
             )
             .await;
         active["programs"]
@@ -94,8 +96,8 @@ impl JavaFixture {
         let merge = self
             .client
             .call(
-                "merge_program_documentation",
-                json!({
+                "description_write",
+                json!({"operation":"merge_program_documentation",
                     "project_id":self.project_id,"source":self.program_name,"target":target_name,
                     "dry_run":true
                 }),
@@ -109,8 +111,8 @@ impl JavaFixture {
         let imported = self
             .client
             .call(
-                "import_workspace_program",
-                json!({
+                "project_transfer_import",
+                json!({"operation":"import_workspace_program",
                     "project_id":self.project_id, "workspace_path":"exports/fixture.gzf",
                     "target_name":"fixture_copy"
                 }),
@@ -134,7 +136,11 @@ impl JavaFixture {
         assert_eq!(result["sha256"], sha256_hex(&packed));
         assert_eq!(result["source_deleted"], true);
         self.client
-            .expect_error("export_program_to_workspace", args)
+            .expect_error("project_transfer_export", {
+                let mut selected = args;
+                selected["operation"] = json!("export_program_to_workspace");
+                selected
+            })
             .await;
         assert_eq!(read_fixture_file(&root.join("exports/fixture.gzf")), packed);
     }
@@ -144,8 +150,8 @@ impl JavaFixture {
         let moved = self
             .client
             .call(
-                "move_file",
-                json!({
+                "project_file_write",
+                json!({"operation":"move_file",
                     "project_id":self.project_id, "filePath":"/fixture_copy",
                     "destFolder":"/move-fixture"
                 }),
@@ -159,8 +165,8 @@ impl JavaFixture {
         for path in ["/move-fixture", "/move-target"] {
             self.client
                 .call(
-                    "create_folder",
-                    json!({
+                    "project_file_write",
+                    json!({"operation":"create_folder",
                         "project_id":self.project_id, "program":self.program_name, "path":path
                     }),
                 )
@@ -172,8 +178,8 @@ impl JavaFixture {
         let moved = self
             .client
             .call(
-                "move_folder",
-                json!({
+                "project_file_write",
+                json!({"operation":"move_folder",
                     "project_id":self.project_id, "sourcePath":"/move-fixture",
                     "destPath":"/move-target"
                 }),
@@ -191,8 +197,8 @@ impl JavaFixture {
         let removed = self
             .client
             .call(
-                "delete_file",
-                json!({
+                "project_file_delete",
+                json!({"operation":"delete_file",
                     "project_id":self.project_id,"filePath":"/move-target/move-fixture/fixture_copy"
                 }),
             )
@@ -210,8 +216,8 @@ impl JavaFixture {
     async fn list_fixture_copy_folder(&self) -> Value {
         self.client
             .call(
-                "list_project_files",
-                json!({
+                "project_read",
+                json!({"operation":"list_project_files",
                     "project_id":self.project_id,"folder":"/move-target/move-fixture"
                 }),
             )
@@ -222,8 +228,8 @@ impl JavaFixture {
         self.export_archive(root).await;
         self.client
             .expect_error(
-                "import_workspace_file",
-                json!({
+                "project_transfer_import",
+                json!({"operation":"import_workspace_file",
                     "project_id":self.project_id, "workspace_path":"../fixture.c"
                 }),
             )
@@ -236,8 +242,8 @@ impl JavaFixture {
         let archive = self
             .client
             .call(
-                "archive_project_to_workspace",
-                json!({
+                "project_transfer_export",
+                json!({"operation":"archive_project_to_workspace",
                     "project_id":self.project_id, "workspace_path":"exports/fixture.gar"
                 }),
             )
@@ -251,8 +257,8 @@ impl JavaFixture {
     async fn verify_archive_collision(&self) {
         self.client
             .expect_error(
-                "restore_workspace_project",
-                json!({
+                "project_transfer_import",
+                json!({"operation":"restore_workspace_project",
                     "project_id":self.project_id, "workspace_path":"exports/fixture.gar",
                     "project_name":self.project_name
                 }),
@@ -268,6 +274,80 @@ impl JavaFixture {
         let restored_id = self.restore_workspace_archive().await;
         assert_ne!(restored_id, self.project_id);
         self.verify_restored_sessions(&restored_id, address).await;
+        self.verify_cross_project_copy(&restored_id).await;
+    }
+
+    async fn verify_cross_project_copy(&self, destination: &str) {
+        if std::env::var("ANALYZER_G_TEST_CROSS_PROJECT").as_deref() != Ok("1") {
+            return;
+        }
+        let id = Uuid::new_v4().to_string();
+        let name = format!("copied_fixture_{}", Uuid::new_v4().simple());
+        self.client
+            .call(
+                "project_session",
+                json!({
+                    "operation":"open_project","project_id":destination
+                }),
+            )
+            .await;
+        let request = json!({
+            "operation":"start_cross_project_copy_job","job_id":id,
+            "source_project_id":self.project_id,
+            "destination_project_id":destination,
+            "source_program_path":format!("/{}",self.program_name),
+            "target_folder":"/","target_name":name,"mode":"copy"
+        });
+        let accepted = self
+            .client
+            .call("project_transfer_copy", request.clone())
+            .await;
+        assert_eq!(accepted["job_id"], id);
+        let status = self
+            .wait_for_job(&id, Duration::from_secs(240), Duration::from_millis(250))
+            .await;
+        assert_eq!(status["state"], "succeeded", "{status}");
+        let record = self
+            .client
+            .call(
+                "job_query",
+                json!({
+                    "operation":"job_read","job_id":id,"cursor":0
+                }),
+            )
+            .await;
+        let proof: Value = serde_json::from_str(record["output"].as_str().unwrap()).unwrap();
+        assert_eq!(proof["copy_stage_complete"], true);
+        assert_eq!(proof["destination_readback_verified"], true);
+        assert_eq!(proof["content_identity_verified"], false);
+        assert_eq!(proof["source_deletion_performed"], false);
+        assert_eq!(proof["move_complete"], false);
+        let listed = self
+            .client
+            .call(
+                "project_read",
+                json!({
+                    "operation":"list_project_files","project_id":destination,"folder":"/"
+                }),
+            )
+            .await;
+        assert!(
+            listed["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["name"] == name)
+        );
+        let replay = self.client.call("project_transfer_copy", request).await;
+        assert_eq!(replay["state"], "succeeded");
+        self.client
+            .call(
+                "project_session",
+                json!({
+                    "operation":"close_project","project_id":destination
+                }),
+            )
+            .await;
     }
 
     async fn restore_workspace_archive(&self) -> String {
@@ -275,8 +355,8 @@ impl JavaFixture {
         let restored = self
             .client
             .call(
-                "restore_workspace_project",
-                json!({
+                "project_transfer_import",
+                json!({"operation":"restore_workspace_project",
                     "project_id":self.project_id,
                     "workspace_path":"exports/fixture.gar",
                     "project_name":restored_name
@@ -294,17 +374,26 @@ impl JavaFixture {
     async fn verify_restored_sessions(&self, restored_id: &str, address: &str) {
         self.assert_archive_release(restored_id).await;
         self.client
-            .call("open_project", json!({"project_id":restored_id}))
+            .call(
+                "project_session",
+                json!({"operation":"open_project","project_id":restored_id}),
+            )
             .await;
         self.client
             .open_program(restored_id, &self.program_name)
             .await;
         self.verify_restored_annotation(restored_id, address).await;
         self.client
-            .call("close_project", json!({"project_id":restored_id}))
+            .call(
+                "project_session",
+                json!({"operation":"close_project","project_id":restored_id}),
+            )
             .await;
         self.client
-            .call("open_project", json!({"project_id":self.project_id}))
+            .call(
+                "project_session",
+                json!({"operation":"open_project","project_id":self.project_id}),
+            )
             .await;
     }
 
@@ -323,9 +412,10 @@ impl JavaFixture {
         let comment = self
             .client
             .call(
-                "get_comment",
+                "query_annotations",
                 json!({
-                    "project_id":id, "program":self.program_name, "action":address
+                    "kind":"single","project_id":id,
+                    "program":self.program_name,"address":address
                 }),
             )
             .await;

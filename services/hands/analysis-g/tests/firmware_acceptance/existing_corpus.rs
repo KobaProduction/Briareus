@@ -123,16 +123,22 @@ impl CorpusFixture {
 
     fn job_request(&self, job_id: &str, project_id: &str, previous: Option<&str>) -> Value {
         let mut args = json!({
-            "job_id":job_id, "project_id":project_id, "firmware_workspace_path":self.source,
-            "firmware_sha256":self.digest, "firmware_existing_folder":self.folder,
-            "max_programs":self.program_count, "timeout_seconds":240
+            "job_id":job_id, "project_id":project_id, "timeout_seconds":240,
+            "scope":{
+                "firmware_workspace_path":self.source, "firmware_sha256":self.digest,
+                "firmware_existing_folder":self.folder, "max_programs":self.program_count
+            }
         });
         if self.mode.requires_full_analysis() {
             for stage in FULL_STAGES {
-                args[*stage] = json!(true);
+                if *stage == "export_c" {
+                    args["output"][*stage] = json!(true);
+                } else {
+                    args["stages"][*stage] = json!(true);
+                }
             }
             if let Some(prior) = previous {
-                args["resume_from"] = json!(prior);
+                args["resume"]["resume_from"] = json!(prior);
             }
         }
         args
@@ -161,7 +167,8 @@ impl FirmwareMcpClient {
             .find(|tool| tool.name == "start_project_analysis_job")
             .unwrap();
         assert_eq!(
-            job_tool.input_schema["properties"]["firmware_existing_folder"]["type"],
+            job_tool.input_schema["properties"]["scope"]["properties"]["firmware_existing_folder"]
+                ["type"],
             "string"
         );
         assert!(!tools.iter().any(|tool| matches!(
@@ -175,7 +182,10 @@ impl FirmwareMcpClient {
 
     async fn open_existing_project(&self, fixture: &CorpusFixture) -> String {
         let projects = self
-            .call("list_projects", json!({"query":fixture.project}))
+            .call(
+                "project_read",
+                json!({"operation":"list_projects","query":fixture.project}),
+            )
             .await;
         let found: Vec<_> = projects["projects"]
             .as_array()
@@ -185,14 +195,21 @@ impl FirmwareMcpClient {
             .collect();
         assert_eq!(found.len(), 1);
         let id = found[0]["project_id"].as_str().unwrap().to_owned();
-        self.call("open_project", json!({"project_id":id})).await;
+        self.call(
+            "project_session",
+            json!({"operation":"open_project","project_id":id}),
+        )
+        .await;
         self.assert_project_count(&id, fixture.program_count).await;
         id
     }
 
     async fn assert_project_count(&self, id: &str, count: usize) {
         let info = self
-            .call("get_project_info", json!({"project_id":id}))
+            .call(
+                "project_read",
+                json!({"operation":"get_project_info","project_id":id}),
+            )
             .await;
         assert_eq!(info["program_count"], count);
     }
@@ -206,7 +223,9 @@ impl FirmwareMcpClient {
     async fn poll_job(&self, id: &str) -> Value {
         let mut last = (0, 0, String::new());
         loop {
-            let status = self.call("job_status", json!({"job_id":id})).await;
+            let status = self
+                .call("job_query", json!({"operation":"job_status","job_id":id}))
+                .await;
             log_corpus_progress(&status, &mut last);
             if status["terminal"] == true {
                 return status;
@@ -237,9 +256,9 @@ impl FirmwareMcpClient {
 
     async fn read_job_page(&self, id: &str, cursor: u64) -> Value {
         self.call(
-            "job_read",
+            "job_query",
             json!({
-                "job_id":id, "cursor":cursor, "max_bytes":65536
+                "operation":"job_read","job_id":id, "cursor":cursor, "max_bytes":65536
             }),
         )
         .await
@@ -247,24 +266,32 @@ impl FirmwareMcpClient {
 
     async fn job_proof(&self, project_id: &str, job_id: &str) -> Value {
         self.call(
-            "verify_project_analysis_job",
+            "job_query",
             json!({
-                "project_id":project_id, "job_id":job_id
+                "operation":"verify_project_analysis_job","project_id":project_id, "job_id":job_id
             }),
         )
         .await
     }
 
     async fn release(&self, id: &str) {
-        self.call("release_project_session", json!({"project_id":id}))
-            .await;
+        self.call(
+            "project_session",
+            json!({"operation":"release_project_session","project_id":id}),
+        )
+        .await;
     }
 }
 
 fn verify_full_catalog(job: &Tool, tools: &[Tool]) {
     for name in FULL_STAGES {
+        let section = if *name == "export_c" {
+            "output"
+        } else {
+            "stages"
+        };
         assert_eq!(
-            job.input_schema["properties"][*name]["type"], "boolean",
+            job.input_schema["properties"][section]["properties"][*name]["type"], "boolean",
             "Missing full-job capability: {name}"
         );
     }
@@ -492,7 +519,10 @@ impl CorpusAttempt<'_> {
         self.client
             .call("start_project_analysis_job", request)
             .await;
-        let receipt = self.client.call("job_status", json!({"job_id":job})).await;
+        let receipt = self
+            .client
+            .call("job_query", json!({"operation":"job_status","job_id":job}))
+            .await;
         assert_eq!(receipt["output_sha256"], result["output_sha256"]);
     }
 
@@ -500,7 +530,10 @@ impl CorpusAttempt<'_> {
         if self.fixture.mode.requires_full_analysis() && repeat == 0 {
             self.client.release(self.project_id).await;
             self.client
-                .call("open_project", json!({"project_id":self.project_id}))
+                .call(
+                    "project_session",
+                    json!({"operation":"open_project","project_id":self.project_id}),
+                )
                 .await;
         }
     }

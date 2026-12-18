@@ -26,6 +26,7 @@ pub enum LocalTool {
     StartScriptJob,
     StartBehaviorJob,
     StartProjectAnalysisJob,
+    StartCrossProjectCopyJob,
     JobStatus,
     VerifyProjectAnalysisJob,
     FirmwareDependencyClosure,
@@ -1083,6 +1084,35 @@ const JOB_BASE_SPECS: &[ToolSpec] = &[
     ),
 ];
 
+const CROSS_PROJECT_COPY_SPEC: ToolSpec = (
+    LocalTool::StartCrossProjectCopyJob,
+    "start_cross_project_copy_job",
+    "Durable source-to-destination GZF copy phase. The two exact project IDs and path are required, no overwrite. A requested move NEVER deletes the source: separate authorized verified deletion is required.",
+    &[
+        ("job_id", "string", true),
+        ("source_project_id", "string", true),
+        ("destination_project_id", "string", true),
+        ("source_program_path", "string", true),
+        ("target_folder", "string", true),
+        ("target_name", "string", true),
+        ("mode", "string", false),
+    ],
+);
+
+fn cross_project_copy_entry() -> Entry {
+    let mut entry = catalog_spec_entry(CROSS_PROJECT_COPY_SPEC);
+    let mut schema = (*entry.tool.input_schema).clone();
+    schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .and_then(|props| props.get_mut("mode"))
+        .and_then(Value::as_object_mut)
+        .expect("copy mode descriptor")
+        .insert("enum".into(), json!(["copy", "move"]));
+    entry.tool.input_schema = Arc::new(schema);
+    entry
+}
+
 const SCRIPT_JOB_ROUTE: JobRoute = (
     "/run_script_inline",
     "POST",
@@ -1430,6 +1460,9 @@ impl Catalog {
             additions.push(analysis_job_entry(schema, entries, contract));
         }
         extend_job_tools(schema, entries, flags, &mut additions);
+        if flags.transfers {
+            additions.push(cross_project_copy_entry());
+        }
         append_job_entries(entries, additions)?;
         Ok(self)
     }
@@ -1611,5 +1644,32 @@ mod catalog_query_contract_tests {
         let result = catalog.check("list_projects,list_projects,missing");
         assert_eq!(result["summary"], "1/2 callable");
         assert_eq!(result["results"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn native_cross_project_copy_descriptor_is_narrow_and_explicit() {
+        let copy = cross_project_copy_entry();
+        assert_eq!(copy.tool.name, "start_cross_project_copy_job");
+        assert_eq!(
+            copy.tool.input_schema["properties"]["mode"]["enum"],
+            json!(["copy", "move"])
+        );
+        assert!(
+            copy.tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("source_project_id"))
+        );
+        assert!(
+            copy.tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("destination_project_id"))
+        );
+        assert!(
+            copy.tool.input_schema["properties"]
+                .get("renames")
+                .is_none()
+        );
     }
 }

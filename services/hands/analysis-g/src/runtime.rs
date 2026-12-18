@@ -1,6 +1,8 @@
 //! Composition and lifecycle for an independently deployed Analyzer-G Hand.
 //! Gateway remains the public authorization/audit owner; Ghidra stays native.
-use crate::{backend::Backend, config::Config, mcp::Analyzer};
+use crate::{
+    backend::Backend, config::Config, mcp::Analyzer, settings::Store, vocabulary::VocabularyMode,
+};
 use axum::{Router, routing::get};
 use briareus_hand_core::{DiscoveryRegistry, ServiceIdentity, Telemetry, TelemetryConfig};
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
@@ -12,12 +14,19 @@ struct RouterOptions {
     identity: ServiceIdentity,
     environment: String,
     private_http: PrivateMcpSettings,
+    settings: Store,
+    service_token: String,
 }
 
-fn private_router(options: RouterOptions, backend: Backend, telemetry: Telemetry) -> Router {
+fn private_router(
+    options: RouterOptions,
+    backend: Backend,
+    telemetry: Telemetry,
+) -> anyhow::Result<Router> {
+    let management = management_router(&options, &backend)?;
     let enabled = telemetry.enabled();
     let handler = Analyzer { backend, telemetry };
-    private_mcp_router(
+    let router = private_mcp_router(
         handler,
         options.identity,
         options.environment,
@@ -32,7 +41,25 @@ fn private_router(options: RouterOptions, backend: Backend, telemetry: Telemetry
                 "failed_batches": 0, "dropped_events": 0
             }))
         }),
-    )
+    );
+    Ok(match management {
+        Some(admin) => router.merge(admin),
+        None => router,
+    })
+}
+
+fn management_router(options: &RouterOptions, backend: &Backend) -> anyhow::Result<Option<Router>> {
+    if options.service_token.is_empty() {
+        anyhow::ensure!(
+            options.environment.is_empty(),
+            "Analyzer-G private management token required"
+        );
+        return Ok(None);
+    }
+    options
+        .settings
+        .private_router(backend.clone(), &options.service_token)
+        .map(Some)
 }
 
 const CATALOG_READY_GRACE: Duration = Duration::from_secs(90);
@@ -63,15 +90,23 @@ struct RuntimeResources {
 }
 
 impl RuntimeResources {
-    async fn initialize(url: String, telemetry_config: TelemetryConfig) -> anyhow::Result<Self> {
-        let backend = Backend::new(url)?;
+    async fn initialize(
+        url: String,
+        telemetry_config: TelemetryConfig,
+        mode: VocabularyMode,
+    ) -> anyhow::Result<Self> {
+        let backend = if mode == VocabularyMode::Command {
+            Backend::new(url)?
+        } else {
+            Backend::with_mode(url, mode)?
+        };
         await_catalog(&backend, CATALOG_READY_GRACE).await?;
         let telemetry =
             tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
         Ok(Self { backend, telemetry })
     }
 
-    fn router(&self, options: RouterOptions) -> Router {
+    fn router(&self, options: RouterOptions) -> anyhow::Result<Router> {
         private_router(options, self.backend.clone(), self.telemetry.clone())
     }
 
@@ -90,12 +125,17 @@ pub(super) struct AnalyzerRuntime {
 
 impl AnalyzerRuntime {
     pub(super) async fn start(config: Config) -> anyhow::Result<Self> {
-        let providers = RuntimeResources::initialize(config.backend_url, config.telemetry).await?;
+        let settings = Store::from_env(&config.discovery.environment, config.vocabulary).await?;
+        let active_mode = settings.initial_mode().await?;
+        let providers =
+            RuntimeResources::initialize(config.backend_url, config.telemetry, active_mode).await?;
         let router = providers.router(RouterOptions {
             identity: config.identity.clone(),
             environment: config.discovery.environment.clone(),
             private_http: config.private_http,
-        });
+            settings,
+            service_token: config.service_token,
+        })?;
         let discovery = DiscoveryRegistry::new(
             config.discovery,
             &config.identity,

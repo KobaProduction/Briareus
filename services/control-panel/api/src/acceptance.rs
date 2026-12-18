@@ -70,6 +70,7 @@ fn fixture_job(id: &str) -> Value {
 struct ProviderFixture {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     idle: Arc<Mutex<f64>>,
+    analysis_mode: Arc<Mutex<String>>,
 }
 impl ProviderFixture {
     async fn project_policy(&self, name: &str, args: &Value) -> Option<Value> {
@@ -117,13 +118,36 @@ impl ProviderFixture {
 
     fn analysis_coverage(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
-            "get_action_count" => json!({"action_count":100}),
-            "list_actions_enhanced" => json!({"actions":(0..100)
-                .map(|index| json!({"address":format!("{index:04x}")})).collect::<Vec<_>>()}),
-            "measure_action_documentation" => json!({"results":args["addresses"]
-                .as_str().unwrap().split(',').map(|_| json!({
+            "query_actions" | "query_functions" => {
+                let standard = name == "query_functions";
+                match args["kind"].as_str()? {
+                    "count" => {
+                        if standard {
+                            json!({"function_count":100})
+                        } else {
+                            json!({"action_count":100})
+                        }
+                    }
+                    "list" => {
+                        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+                        let limit = args["limit"].as_u64().unwrap_or(100) as usize;
+                        let values: Vec<_> = (offset..100.min(offset.saturating_add(limit)))
+                            .map(|index| json!({"address":format!("{index:04x}")}))
+                            .collect();
+                        if standard {
+                            json!({"functions":values})
+                        } else {
+                            json!({"actions":values})
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            "measure_action_documentation" | "analyze_function_completeness" => {
+                json!({"results":args["addresses"].as_str()?.split(',').map(|_|json!({
                     "effective_score":80,"completeness_score":50,"has_custom_name":true
-                })).collect::<Vec<_>>()}),
+                })).collect::<Vec<_>>()})
+            }
             _ => return None,
         })
     }
@@ -181,6 +205,10 @@ impl ProviderFixture {
     }
 
     async fn tool_result(&self, name: &str, args: &Value) -> Option<Value> {
+        if name == "diagnostics" && args["topic"] == "mode" {
+            let mode = self.analysis_mode.lock().await.clone();
+            return Some(json!({"mode":if mode=="standard"{"standard"}else{"command"}}));
+        }
         if let Some(value) = self.project_policy(name, args).await {
             return Some(value);
         }
@@ -205,8 +233,22 @@ impl ServerHandler for ProviderFixture {
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
         self.calls.lock().await.push((name.clone(), args.clone()));
+        let native = match name.as_str() {
+            "project_read"
+            | "project_session"
+            | "project_create"
+            | "project_delete"
+            | "program_read"
+            | "worker_control"
+            | "worker_read"
+            | "action_quality_read"
+            | "function_quality_read" => args["operation"].as_str().ok_or_else(|| {
+                ErrorData::invalid_params("Closed fixture operation required", None)
+            })?,
+            _ => name.as_str(),
+        };
         let result = self
-            .tool_result(&name, &args)
+            .tool_result(native, &args)
             .await
             .ok_or_else(|| ErrorData::invalid_params("unexpected fixture call", None))?;
         Ok(CallToolResponse::Complete(CallToolResult::structured(
@@ -1847,6 +1889,41 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
     verify_browser_owner_outage(&fixture).await;
     verify_workspace_file_access(&fixture).await;
     verify_gateway_realtime_reconciliation(&fixture).await;
+    fixture.db.close().await;
+}
+
+#[tokio::test]
+async fn reverse_coverage_uses_selected_analyzer_vocabulary_without_legacy_calls() {
+    let fixture = Fixture::start().await;
+    let params = crate::snapshots::CoverageParameters {
+        project_id: "ghp_fixture".into(),
+        program: "fixture.elf".into(),
+        full: false,
+    };
+    let command = crate::snapshots::coverage(&fixture.admin.hands, &params)
+        .await
+        .unwrap();
+    assert_eq!(command["evaluated_functions"], 50);
+    *fixture.provider.analysis_mode.lock().await = "standard".into();
+    let standard = crate::snapshots::coverage(&fixture.admin.hands, &params)
+        .await
+        .unwrap();
+    assert_eq!(
+        standard["evaluated_functions"],
+        command["evaluated_functions"]
+    );
+    let calls = fixture.provider.calls.lock().await.clone();
+    assert!(calls.iter().any(|(name, _)| name == "query_actions"));
+    assert!(calls.iter().any(|(name, _)| name == "query_functions"));
+    assert!(
+        calls
+            .iter()
+            .any(|(name, _)| name == "function_quality_read")
+    );
+    assert!(calls.iter().all(|(name, _)| !matches!(
+        name.as_str(),
+        "get_action_count" | "list_actions_enhanced" | "measure_action_documentation"
+    )));
     fixture.db.close().await;
 }
 

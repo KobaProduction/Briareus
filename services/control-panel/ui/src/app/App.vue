@@ -92,6 +92,9 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   playwright: defineAsyncComponent(
     () => import("@/pages/services/web/playwright/PlaywrightPage.vue"),
   ),
+  "analysis-g": defineAsyncComponent(
+    () => import("@/pages/services/analysis/analyzer-g/AnalyzerGPage.vue"),
+  ),
   radare2: defineAsyncComponent(
     () => import("@/pages/services/analysis/radare2/Radare2Page.vue"),
   ),

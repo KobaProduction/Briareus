@@ -1,10 +1,35 @@
 //! Stable public vocabulary of Analyzer-G, independent of the native engine.
 //! This projects the current native vocabulary; it does not define executable operations.
+
+/// A process-owned vocabulary projection. Changing terminology never changes native IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VocabularyMode {
+    Command,
+    Standard,
+}
+
+impl VocabularyMode {
+    pub fn from_setting(value: &str) -> Result<Self, &'static str> {
+        match value {
+            "command" => Ok(Self::Command),
+            "standard" => Ok(Self::Standard),
+            _ => Err("Analyzer-G vocabulary must be command or standard"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Standard => "standard",
+        }
+    }
+}
 const ANALYSIS_TOOL_NAME_ALIASES: &[(&str, &str)] = &[
     ("disassemble_bytes", "inspect_low_level_region"),
     ("force_decompile", "refresh_high_level_behavior_view"),
     ("get_assembly_context", "get_low_level_context"),
-    ("get_action_pcode", "get_action_ir"),
+    ("get_function_pcode", "get_action_ir"),
     ("detect_malware_behaviors", "detect_behavior_patterns"),
     ("exit_ghidra", "stop_analysis_runtime"),
     ("read_memory", "read_program_data"),
@@ -186,6 +211,14 @@ fn tokens(value: &str, table: &[(&str, &str)]) -> String {
         .join("_")
 }
 
+/// Stable operation ID is the native name; only the public surface is selected.
+pub fn tool_name_for(mode: VocabularyMode, native: &str) -> String {
+    match mode {
+        VocabularyMode::Command => tool_name(native),
+        VocabularyMode::Standard => native.to_owned(),
+    }
+}
+
 pub fn tool_name(native: &str) -> String {
     if let Some(name) = alias(ANALYSIS_TOOL_NAME_ALIASES, native) {
         return name.into();
@@ -195,6 +228,16 @@ pub fn tool_name(native: &str) -> String {
         name = name.replace(from, to);
     }
     tokens(&name, ANALYSIS_TOOL_TOKENS)
+}
+
+pub fn argument_name_for(mode: VocabularyMode, tool: &str, native: &str) -> String {
+    match mode {
+        VocabularyMode::Command => argument_name(tool, native),
+        VocabularyMode::Standard if collapsed_selector(tool) && native == "name" => {
+            "function".into()
+        }
+        VocabularyMode::Standard => native.to_owned(),
+    }
 }
 
 pub fn argument_name(tool: &str, native: &str) -> String {
@@ -219,10 +262,24 @@ pub fn collapsed_selector(tool: &str) -> bool {
     )
 }
 
+pub fn result_key_for(mode: VocabularyMode, key: &str) -> String {
+    match mode {
+        VocabularyMode::Command => result_key(key),
+        VocabularyMode::Standard => key.to_owned(),
+    }
+}
+
 pub fn result_key(key: &str) -> String {
     alias(RESULT_KEY_ALIASES, key)
         .map(str::to_owned)
         .unwrap_or_else(|| tokens(key, ANALYSIS_TOOL_TOKENS))
+}
+
+pub fn group_name_for(mode: VocabularyMode, group: &str) -> String {
+    match mode {
+        VocabularyMode::Command => group_name(group),
+        VocabularyMode::Standard => group.to_owned(),
+    }
 }
 
 pub fn group_name(group: &str) -> String {
@@ -300,6 +357,78 @@ const PUBLIC_TERMS: &[(&str, &str)] = &[
     ),
 ];
 
+const STANDARD_TERMS: &[(&str, &str)] = &[
+    (
+        "function",
+        "A named function that can be inspected and documented.",
+    ),
+    ("functions", "A collection of functions."),
+    (
+        "caller",
+        "A function referencing or calling the selected function.",
+    ),
+    (
+        "callee",
+        "A function reached by a call from the selected function.",
+    ),
+    (
+        "reference",
+        "A reference between program addresses, data, or functions.",
+    ),
+    (
+        "call_graph",
+        "A graph of incoming and outgoing function call relationships.",
+    ),
+    (
+        "decompilation",
+        "A high-level decompiler representation of a function.",
+    ),
+    ("disassembly", "A decoded low-level view of instructions."),
+    ("instruction", "One decoded low-level instruction."),
+    (
+        "pcode",
+        "An intermediate representation for data-flow inspection.",
+    ),
+    ("program", "An analysis target inside a project."),
+    (
+        "project",
+        "A persistent workspace containing programs and metadata.",
+    ),
+    ("memory_region", "A bounded program memory region."),
+    ("data_reference", "A reference between data locations."),
+    (
+        "control_flow",
+        "A directed path through control-flow relationships.",
+    ),
+    (
+        "comment",
+        "A note on a function, instruction, or data location.",
+    ),
+    ("address_space", "A named address space within a program."),
+    ("thunk", "A forwarding function or wrapper."),
+    (
+        "decompiler_comment",
+        "A comment associated with decompiled code.",
+    ),
+    (
+        "disassembly_comment",
+        "A comment associated with an instruction.",
+    ),
+];
+
+pub fn vocabulary_for(mode: VocabularyMode) -> serde_json::Value {
+    let source = match mode {
+        VocabularyMode::Command => PUBLIC_TERMS,
+        VocabularyMode::Standard => STANDARD_TERMS,
+    };
+    serde_json::Value::Object(
+        source
+            .iter()
+            .map(|(name, meaning)| ((*name).into(), (*meaning).into()))
+            .collect(),
+    )
+}
+
 /// Established public terminology; native engine data are not rewritten.
 pub fn vocabulary() -> serde_json::Value {
     serde_json::Value::Object(
@@ -344,5 +473,25 @@ mod tests {
                     "run_analysis_script" | "run_analysis_script_inline"
                 )
         }));
+    }
+
+    #[test]
+    fn native_pcode_and_decompile_have_compact_semantic_command_names() {
+        assert_eq!(
+            tool_name_for(VocabularyMode::Command, "decompile_function"),
+            "get_high_level_behavior_view"
+        );
+        assert_eq!(
+            tool_name_for(VocabularyMode::Standard, "decompile_function"),
+            "decompile_function"
+        );
+        assert_eq!(
+            tool_name_for(VocabularyMode::Command, "get_function_pcode"),
+            "get_action_ir"
+        );
+        assert_eq!(
+            tool_name_for(VocabularyMode::Standard, "get_function_pcode"),
+            "get_function_pcode"
+        );
     }
 }

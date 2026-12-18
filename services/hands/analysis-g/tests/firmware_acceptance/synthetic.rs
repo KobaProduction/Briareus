@@ -36,10 +36,13 @@ fn assert_synthetic_catalog(tools: &[rmcp::model::Tool]) {
         .find(|tool| tool.name == "start_project_analysis_job")
         .unwrap();
     for field in ["firmware_workspace_path", "firmware_sha256"] {
-        assert_eq!(job_tool.input_schema["properties"][field]["type"], "string");
+        assert_eq!(
+            job_tool.input_schema["properties"]["scope"]["properties"][field]["type"],
+            "string"
+        );
     }
     assert_eq!(
-        job_tool.input_schema["properties"]["apply_uefi_types"]["type"],
+        job_tool.input_schema["properties"]["stages"]["properties"]["apply_uefi_types"]["type"],
         "boolean"
     );
     assert!(!tools.iter().any(|tool| {
@@ -72,14 +75,17 @@ impl SyntheticFirmware {
 
     fn job_request(&self, job_id: &str) -> Value {
         json!({
-            "job_id":job_id,
-            "project_id":self.project_id,
-            "firmware_workspace_path":"firmware.fv",
-            "firmware_sha256":self.digest,
-            "max_programs":2, "timeout_seconds":120,
-            "apply_uefi_types":true, "propagate_uefi_tables":true,
-            "discover_uefi_guids":true, "link_guid_candidates":true,
-            "link_service_evidence":true, "export_c":true
+            "job_id":job_id, "project_id":self.project_id, "timeout_seconds":120,
+            "scope":{
+                "firmware_workspace_path":"firmware.fv",
+                "firmware_sha256":self.digest, "max_programs":2
+            },
+            "stages":{
+                "apply_uefi_types":true, "propagate_uefi_tables":true,
+                "discover_uefi_guids":true, "link_guid_candidates":true,
+                "link_service_evidence":true
+            },
+            "output":{"export_c":true}
         })
     }
 
@@ -88,7 +94,10 @@ impl SyntheticFirmware {
             loop {
                 let status = self
                     .client
-                    .call("job_status", json!({"job_id":job_id}))
+                    .call(
+                        "job_query",
+                        json!({"operation":"job_status","job_id":job_id}),
+                    )
                     .await;
                 if status["terminal"] == true {
                     break status;
@@ -104,8 +113,8 @@ impl SyntheticFirmware {
         let output = self
             .client
             .call(
-                "job_read",
-                json!({"job_id":job_id, "cursor":0, "max_bytes":65536}),
+                "job_query",
+                json!({"operation":"job_read","job_id":job_id, "cursor":0, "max_bytes":65536}),
             )
             .await;
         let rows = output["output"]
@@ -243,15 +252,18 @@ impl SyntheticFirmware {
         self.client
             .call("start_project_analysis_job", request)
             .await;
-        let status = self.client.call("job_status", json!({"job_id":id})).await;
+        let status = self
+            .client
+            .call("job_query", json!({"operation":"job_status","job_id":id}))
+            .await;
         assert_eq!(status["state"], "succeeded");
     }
 
     async fn close(self) {
         self.client
             .call(
-                "release_project_session",
-                json!({"project_id":self.project_id}),
+                "project_session",
+                json!({"operation":"release_project_session","project_id":self.project_id}),
             )
             .await;
         self.client.close().await;

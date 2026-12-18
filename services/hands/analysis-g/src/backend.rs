@@ -13,7 +13,7 @@ use rmcp::{
 };
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
-use crate::catalog::Catalog;
+use crate::{catalog::Catalog, vocabulary::VocabularyMode};
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 // Native direct calls have a bounded 1815s budget; never shorten it in the facade.
@@ -26,6 +26,7 @@ pub struct Backend {
     http: reqwest::Client,
     session: Arc<Mutex<Option<Arc<Connection>>>>,
     calls: Arc<Semaphore>,
+    mode: Arc<RwLock<VocabularyMode>>,
 }
 
 /// Validate exactly one native Ghidra MCP endpoint; never permit URL-supplied
@@ -61,12 +62,17 @@ fn native_http_client() -> anyhow::Result<reqwest::Client> {
 
 impl Backend {
     pub fn new(url: String) -> anyhow::Result<Self> {
+        Self::with_mode(url, VocabularyMode::Command)
+    }
+
+    pub fn with_mode(url: String, mode: VocabularyMode) -> anyhow::Result<Self> {
         validate_native_endpoint(&url)?;
         Ok(Self {
             url: url.into(),
             http: native_http_client()?,
             session: Arc::new(Mutex::new(None)),
             calls: Arc::new(Semaphore::new(32)),
+            mode: Arc::new(RwLock::new(mode)),
         })
     }
 
@@ -80,7 +86,8 @@ impl Backend {
             .await
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
-        let catalog = read_catalog(&session).await?;
+        let mode = *self.mode.read().await;
+        let catalog = read_catalog(&session, mode).await?;
         Ok(Arc::new(Connection {
             session,
             catalog: RwLock::new(catalog),
@@ -110,17 +117,53 @@ impl Backend {
 
     pub async fn refresh_catalog(&self) -> Result<Catalog, ErrorData> {
         let connection = self.connection().await?;
-        match read_catalog(&connection.session).await {
-            Ok(catalog) => {
-                *connection.catalog.write().await = catalog.clone();
-                Ok(catalog)
-            }
+        let guard = self.mode.read().await;
+        let result = read_catalog(&connection.session, *guard).await;
+        if let Ok(catalog) = &result {
+            *connection.catalog.write().await = catalog.clone();
+        }
+        drop(guard);
+        match result {
+            Ok(catalog) => Ok(catalog),
             Err(_) => {
                 self.invalidate(&connection).await;
-                // Listing is read-only. Reconnect once to discover the new owner's catalog.
                 self.catalog().await
             }
         }
+    }
+
+    pub async fn prepare_mode(&self, mode: VocabularyMode) -> Result<PreparedMode, ErrorData> {
+        let connection = self.connection().await?;
+        let catalog = read_catalog(&connection.session, mode).await?;
+        Ok(PreparedMode {
+            connection,
+            catalog,
+            mode,
+        })
+    }
+
+    pub async fn activate_mode(&self, projected: PreparedMode) {
+        let mut current = self.mode.write().await;
+        *projected.connection.catalog.write().await = projected.catalog;
+        *current = projected.mode;
+    }
+
+    pub async fn current_mode(&self) -> VocabularyMode {
+        *self.mode.read().await
+    }
+
+    pub async fn current_connection_catalog(
+        &self,
+    ) -> Result<(Arc<Connection>, Catalog), ErrorData> {
+        let connection = self.connection().await?;
+        let catalog = connection.catalog().await;
+        if catalog.mode() != self.current_mode().await {
+            return Err(ErrorData::invalid_params(
+                "Analyzer-G vocabulary changed; refresh tools/list",
+                None,
+            ));
+        }
+        Ok((connection, catalog))
     }
 
     pub async fn call(
@@ -173,18 +216,27 @@ pub struct Connection {
     catalog: RwLock<Catalog>,
 }
 
+pub struct PreparedMode {
+    connection: Arc<Connection>,
+    catalog: Catalog,
+    mode: VocabularyMode,
+}
+
 impl Connection {
     pub async fn catalog(&self) -> Catalog {
         self.catalog.read().await.clone()
     }
 }
 
-async fn read_catalog(session: &Session) -> Result<Catalog, ErrorData> {
+async fn read_catalog(session: &Session, mode: VocabularyMode) -> Result<Catalog, ErrorData> {
     let tools = tokio::time::timeout(CATALOG_TIMEOUT, session.peer().list_all_tools())
         .await
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?;
-    Catalog::new(tools)
+    match mode {
+        VocabularyMode::Command => Catalog::new(tools),
+        VocabularyMode::Standard => Catalog::with_mode(tools, mode),
+    }
 }
 
 fn unavailable() -> ErrorData {

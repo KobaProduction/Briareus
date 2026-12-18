@@ -1,0 +1,277 @@
+//! Typed public layout for the existing Ghidra-owned, durable project sweep.
+//! All stages are forwarded to one native job; this facade keeps no job journal.
+
+use rmcp::{ErrorData, model::Tool};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+pub type Arguments = Map<String, Value>;
+pub const ROUTE_ID: &str = "typed_project_analysis_job";
+pub const NATIVE_ID: &str = "start_project_analysis_job";
+
+pub fn tool() -> Tool {
+    Tool::new(
+        NATIVE_ID,
+        "Start one Ghidra-owned durable project sweep with typed scope, stages, output and resume.",
+        schema().as_object().unwrap().clone(),
+    )
+}
+
+fn schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["job_id","project_id"],
+        "properties":{
+            "job_id":{"type":"string","description":"Caller-retained UUID; identical retries read the existing job"},
+            "project_id":{"type":"string","description":"Exact existing saved Ghidra project"},
+            "scope":{"type":"object","additionalProperties":false,"properties":{
+                "folder":{"type":"string"},"max_programs":{"type":"integer","minimum":1,"maximum":512},
+                "program_paths":{"type":"array","items":{"type":"string"},"maxItems":512},
+                "dependency_job_id":{"type":"string"},
+                "dependency_roots":{"type":"array","items":{"type":"string"},"maxItems":512},
+                "include_conditional_dependencies":{"type":"boolean"},
+                "firmware_workspace_path":{"type":"string"},"firmware_sha256":{"type":"string"},
+                "firmware_existing_folder":{"type":"string"}}},
+            "stages":{"type":"object","additionalProperties":false,"properties":{
+                "reanalyze":{"type":"boolean"},"recover_direct_calls":{"type":"boolean"},
+                "recover_functions":{"type":"boolean"},"apply_uefi_types":{"type":"boolean"},
+                "propagate_uefi_tables":{"type":"boolean"},"discover_uefi_guids":{"type":"boolean"},
+                "link_guid_candidates":{"type":"boolean"},"link_service_evidence":{"type":"boolean"},
+                "repair_compact_pe_mappings":{"type":"boolean"}}},
+            "output":{"type":"object","additionalProperties":false,"properties":{
+                "export_c":{"type":"boolean"}}},
+            "resume":{"type":"object","additionalProperties":false,"properties":{
+                "resume_from":{"type":"string"}}},
+            "timeout_seconds":{"type":"integer","minimum":1,"maximum":1800}
+        }
+    })
+}
+
+fn reject() -> ErrorData {
+    ErrorData::invalid_params("Invalid typed project analysis job; inspect help", None)
+}
+
+fn text(value: Value) -> Result<Value, ErrorData> {
+    if value
+        .as_str()
+        .is_some_and(|text| !text.trim().is_empty() && text.len() <= 4096)
+    {
+        Ok(value)
+    } else {
+        Err(reject())
+    }
+}
+
+fn digest(value: Value) -> Result<Value, ErrorData> {
+    if value
+        .as_str()
+        .is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        Ok(value)
+    } else {
+        Err(reject())
+    }
+}
+
+fn strings(value: Value) -> Result<Value, ErrorData> {
+    let rows = value.as_array().ok_or_else(reject)?;
+    if rows.is_empty() || rows.len() > 512 {
+        return Err(reject());
+    }
+    let names: Vec<_> = rows.iter().map(|value| value.as_str()).collect();
+    if names
+        .iter()
+        .any(|name| name.is_none_or(|name| name.trim().is_empty() || name.len() > 4096))
+    {
+        return Err(reject());
+    }
+    let unique: BTreeSet<_> = names.into_iter().flatten().collect();
+    if unique.len() != rows.len() {
+        return Err(reject());
+    }
+    Ok(value)
+}
+
+fn validate(key: &str, value: Value) -> Result<Value, ErrorData> {
+    match key {
+        "firmware_sha256" => digest(value),
+        "program_paths" | "dependency_roots" => strings(value),
+        "folder"
+        | "dependency_job_id"
+        | "firmware_workspace_path"
+        | "firmware_existing_folder"
+        | "resume_from" => text(value),
+        "max_programs" if value.as_u64().is_some_and(|n| (1..=512).contains(&n)) => Ok(value),
+        "timeout_seconds" if value.as_u64().is_some_and(|n| (1..=1800).contains(&n)) => Ok(value),
+        "reanalyze"
+        | "recover_direct_calls"
+        | "recover_functions"
+        | "apply_uefi_types"
+        | "propagate_uefi_tables"
+        | "discover_uefi_guids"
+        | "link_guid_candidates"
+        | "link_service_evidence"
+        | "repair_compact_pe_mappings"
+        | "include_conditional_dependencies"
+        | "export_c"
+            if value.is_boolean() =>
+        {
+            Ok(value)
+        }
+        _ => Err(reject()),
+    }
+}
+
+fn group(native: &mut Arguments, name: &str, value: Value) -> Result<(), ErrorData> {
+    let object = value.as_object().ok_or_else(reject)?;
+    for (key, value) in object {
+        if !allowed_group_key(name, key) {
+            return Err(reject());
+        }
+        let value = validate(key, value.clone())?;
+        if native.insert(key.clone(), value).is_some() {
+            return Err(reject());
+        }
+    }
+    Ok(())
+}
+
+fn allowed_group_key(group: &str, key: &str) -> bool {
+    match group {
+        "scope" => matches!(
+            key,
+            "folder"
+                | "max_programs"
+                | "program_paths"
+                | "dependency_job_id"
+                | "dependency_roots"
+                | "include_conditional_dependencies"
+                | "firmware_workspace_path"
+                | "firmware_sha256"
+                | "firmware_existing_folder"
+        ),
+        "stages" => matches!(
+            key,
+            "reanalyze"
+                | "recover_direct_calls"
+                | "recover_functions"
+                | "apply_uefi_types"
+                | "propagate_uefi_tables"
+                | "discover_uefi_guids"
+                | "link_guid_candidates"
+                | "link_service_evidence"
+                | "repair_compact_pe_mappings"
+        ),
+        "output" => key == "export_c",
+        "resume" => key == "resume_from",
+        _ => false,
+    }
+}
+
+fn bool_enabled(native: &Arguments, key: &str) -> bool {
+    native.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn has(native: &Arguments, key: &str) -> bool {
+    native.contains_key(key)
+}
+
+fn scoped_consistency(native: &Arguments) -> Result<(), ErrorData> {
+    let source = has(native, "firmware_workspace_path");
+    if source != has(native, "firmware_sha256") {
+        return Err(reject());
+    }
+    if has(native, "firmware_existing_folder") && !source {
+        return Err(reject());
+    }
+    if has(native, "dependency_job_id") != has(native, "dependency_roots") {
+        return Err(reject());
+    }
+    if has(native, "dependency_roots") && (source || has(native, "program_paths")) {
+        return Err(reject());
+    }
+    if source && has(native, "program_paths") {
+        return Err(reject());
+    }
+    if source && !has(native, "firmware_existing_folder") && has(native, "folder") {
+        return Err(reject());
+    }
+    if bool_enabled(native, "include_conditional_dependencies") && !has(native, "dependency_job_id")
+    {
+        return Err(reject());
+    }
+    Ok(())
+}
+
+fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
+    if bool_enabled(native, "discover_uefi_guids") && !bool_enabled(native, "apply_uefi_types") {
+        return Err(reject());
+    }
+    if bool_enabled(native, "propagate_uefi_tables") && !bool_enabled(native, "apply_uefi_types") {
+        return Err(reject());
+    }
+    if bool_enabled(native, "link_service_evidence")
+        && !bool_enabled(native, "link_guid_candidates")
+    {
+        return Err(reject());
+    }
+    if bool_enabled(native, "repair_compact_pe_mappings")
+        && !has(native, "firmware_existing_folder")
+    {
+        return Err(reject());
+    }
+    if has(native, "resume_from") && !bool_enabled(native, "export_c") {
+        return Err(reject());
+    }
+    Ok(())
+}
+
+/// One caller UUID, one Ghidra-owned job, no intermediate native operations.
+pub fn route(mut arguments: Arguments) -> Result<(String, Arguments), ErrorData> {
+    let mut native = Arguments::new();
+    for key in ["job_id", "project_id"] {
+        let value = text(arguments.remove(key).ok_or_else(reject)?)?;
+        if key == "job_id" && uuid::Uuid::parse_str(value.as_str().unwrap()).is_err() {
+            return Err(reject());
+        }
+        native.insert(key.into(), value);
+    }
+    if let Some(value) = arguments.remove("timeout_seconds") {
+        native.insert(
+            "timeout_seconds".into(),
+            validate("timeout_seconds", value)?,
+        );
+    }
+    for group_name in ["scope", "stages", "output", "resume"] {
+        if let Some(value) = arguments.remove(group_name) {
+            group(&mut native, group_name, value)?;
+        }
+    }
+    if !arguments.is_empty() {
+        return Err(reject());
+    }
+    scoped_consistency(&native)?;
+    stage_consistency(&native)?;
+    Ok((NATIVE_ID.into(), native))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_typed_firmware_job_retains_native_options_and_ids() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let arguments = json!({"job_id":id,"project_id":"ghp_fixture",
+            "scope":{"firmware_workspace_path":"source.fv","firmware_sha256":"a".repeat(64),
+                "firmware_existing_folder":"/corpus"},
+            "stages":{"apply_uefi_types":true,"discover_uefi_guids":true,
+                "link_guid_candidates":true,"link_service_evidence":true,"repair_compact_pe_mappings":true},
+            "output":{"export_c":true},"resume":{"resume_from":"earlier-uuid"}});
+        let result = route(arguments.as_object().unwrap().clone()).unwrap();
+        assert_eq!(result.0, NATIVE_ID);
+        assert_eq!(result.1["firmware_existing_folder"], "/corpus");
+        assert_eq!(result.1["link_service_evidence"], true);
+        assert!(!result.1.contains_key("scope"));
+    }
+}

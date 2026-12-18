@@ -96,13 +96,13 @@ async fn active_project_contents(
     let (files, programs) = tokio::try_join!(
         s.hands.call(
             "analysis-g",
-            "list_project_files",
-            json!({"project_id":id,"folder":folder})
+            "project_read",
+            json!({"operation":"list_project_files","project_id":id,"folder":folder})
         ),
         s.hands.call(
             "analysis-g",
-            "list_active_programs",
-            json!({"project_id":id})
+            "program_read",
+            json!({"operation":"list_active_programs","project_id":id})
         )
     )?;
     Ok((object(files)?, project_programs(programs)?))
@@ -113,8 +113,8 @@ async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
         s.hands
             .call(
                 "analysis-g",
-                "project_session_info",
-                json!({"project_id":id}),
+                "project_read",
+                json!({"operation":"project_session_info","project_id":id}),
             )
             .await?,
     )
@@ -154,8 +154,8 @@ async fn create_project(
     change(
         &s,
         "analysis-g",
-        "create_project",
-        json!({"name":p.name,"parent_dir":p.parent_dir}),
+        "project_create",
+        json!({"operation":"create_project","name":p.name,"parent_dir":p.parent_dir}),
         PublishedMutation::new("management.events", "analysis.project.created"),
     )
     .await
@@ -168,8 +168,8 @@ async fn open_project(
     change(
         &s,
         "analysis-g",
-        "open_project",
-        json!({"project_id":id}),
+        "project_session",
+        json!({"operation":"open_project","project_id":id}),
         PublishedMutation::new("management.events", "analysis.project.opened"),
     )
     .await
@@ -182,8 +182,8 @@ async fn release_project(
     change(
         &s,
         "analysis-g",
-        "release_project_session",
-        json!({"project_id":id,"close_project":true}),
+        "project_session",
+        json!({"operation":"release_project_session","project_id":id,"close_project":true}),
         PublishedMutation::new("management.events", "analysis.project.released"),
     )
     .await
@@ -196,8 +196,8 @@ async fn delete_project(
     change(
         &s,
         "analysis-g",
-        "delete_project",
-        json!({"project_id":id}),
+        "project_delete",
+        json!({"operation":"delete_project","project_id":id}),
         PublishedMutation::new("management.events", "analysis.project.deleted"),
     )
     .await
@@ -239,8 +239,8 @@ async fn set_worker(
     change(
         &s,
         "analysis-g",
-        "set_worker_enabled",
-        json!({"worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
+        "worker_control",
+        json!({"operation":"set_worker_enabled","worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
         PublishedMutation::new("management.events", "analysis.worker.routing_changed"),
     )
     .await
@@ -253,8 +253,8 @@ async fn heap(
         s.hands
             .call(
                 "analysis-g",
-                "worker_heap_settings",
-                json!({"worker_index":index}),
+                "worker_read",
+                json!({"operation":"worker_heap_settings","worker_index":index}),
             )
             .await?,
     )?))
@@ -275,8 +275,8 @@ async fn set_heap(
     change(
         &s,
         "analysis-g",
-        "set_worker_max_heap_mb",
-        json!({"worker_index":index,"max_heap_mb":p.max_heap_mb}),
+        "worker_control",
+        json!({"operation":"set_worker_max_heap_mb","worker_index":index,"max_heap_mb":p.max_heap_mb}),
         PublishedMutation::new("management.events", "analysis.worker.heap_updated"),
     )
     .await
@@ -288,8 +288,8 @@ async fn hard_stop(
     change(
         &s,
         "analysis-g",
-        "hard_stop_worker",
-        json!({"worker_index":index}),
+        "worker_control",
+        json!({"operation":"hard_stop_worker","worker_index":index}),
         PublishedMutation::new("management.events", "analysis.worker.hard_stopped"),
     )
     .await
@@ -301,8 +301,8 @@ async fn start_worker(
     change(
         &s,
         "analysis-g",
-        "start_worker",
-        json!({"worker_index":index}),
+        "worker_control",
+        json!({"operation":"start_worker","worker_index":index}),
         PublishedMutation::new("management.events", "analysis.worker.started"),
     )
     .await
@@ -314,7 +314,9 @@ async fn worker_operation(
     tool: &str,
     args: Value,
 ) -> Result<Json<Value>, ApiError> {
-    let result = object(s.hands.call("analysis-g", tool, args).await?)?;
+    let mut args = args;
+    args["operation"] = json!(tool);
+    let result = object(s.hands.call("analysis-g", "worker_control", args).await?)?;
     let worker = worker_state(s, index).await?;
     let response = json!({"operation":op,"result":result,"worker":worker});
     s.publish(

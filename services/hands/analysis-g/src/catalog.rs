@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, sync::Arc};
 use rmcp::{ErrorData, model::Tool};
 use serde_json::{Map, Value, json};
 
-use crate::vocabulary;
+use crate::{
+    analysis_job, annotations, confidence, families, hashes, operations, query, references,
+    scripts,
+    vocabulary::{self, VocabularyMode},
+};
 
 type Arguments = Map<String, Value>;
 
@@ -13,10 +17,89 @@ pub struct CatalogEntry {
     pub tool: Tool,
     pub native_name: String,
     pub group: Option<String>,
+    pub mode: VocabularyMode,
     arguments: BTreeMap<String, String>,
+    variants: Option<Arc<BTreeMap<String, CatalogEntry>>>,
 }
 
 impl CatalogEntry {
+    pub fn route(&self, mut args: Arguments) -> Result<(String, Arguments), ErrorData> {
+        if let Some(variants) = &self.variants {
+            let operation = args
+                .remove("operation")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or_else(|| {
+                    ErrorData::invalid_params("Select typed operation; use diagnostics(help)", None)
+                })?;
+            let entry = variants.get(&operation).ok_or_else(|| {
+                ErrorData::invalid_params("Unknown operation in this family", None)
+            })?;
+            let schema = Value::Object(entry.tool.input_schema.as_ref().clone());
+            families::validate_arguments(&schema, &args)?;
+            families::refine_variant(&entry.native_name, &args)?;
+            return Ok((entry.native_name.clone(), entry.translate(args)?));
+        }
+        if self.native_name == confidence::READ_ROUTE {
+            let request = confidence::parse_read(args)?;
+            return Ok((
+                "get_function_documentation".into(),
+                confidence::read_selector(&request)?,
+            ));
+        }
+        if self.native_name == confidence::WRITE_ROUTE {
+            return Err(ErrorData::invalid_params(
+                "Evidence mutation requires native preflight and readback",
+                None,
+            ));
+        }
+        if self.native_name == query::ROUTE_ID {
+            return query::route(self.mode, args);
+        }
+        if self.native_name == analysis_job::ROUTE_ID {
+            return analysis_job::route(args);
+        }
+        if self.native_name == references::ACTION_ROUTE {
+            return references::route(self.mode, true, args);
+        }
+        if self.native_name == references::REFERENCE_ROUTE {
+            return references::route(self.mode, false, args);
+        }
+        if self.native_name == annotations::READ_ROUTE {
+            return annotations::route(self.mode, false, args);
+        }
+        if self.native_name == annotations::WRITE_ROUTE {
+            return annotations::route(self.mode, true, args);
+        }
+        if self.native_name == hashes::ROUTE_ID {
+            return hashes::route(self.mode, args);
+        }
+        if self.native_name == scripts::ROUTE_ID {
+            let modes =
+                &self.tool.input_schema["properties"]["source"]["properties"]["kind"]["enum"];
+            let inline = modes
+                .as_array()
+                .is_some_and(|values| values.contains(&json!("inline")));
+            let stored = modes
+                .as_array()
+                .is_some_and(|values| values.contains(&json!("stored")));
+            return scripts::route(args, inline, stored);
+        }
+        if self.native_name.is_empty() {
+            let topic = DiagnosticTopic::parse(&args)?;
+            Catalog::ensure_keys(&args, topic.allowed_keys())?;
+            if let Some(native) = topic.native_name() {
+                let target = args
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+                    .ok_or_else(Catalog::catalog_query_error)?;
+                let routed = Arguments::from_iter([("project_id".into(), json!(target))]);
+                return Ok((native.into(), routed));
+            }
+        }
+        Ok((self.native_name.clone(), self.translate(args)?))
+    }
+
     pub fn translate(&self, args: Arguments) -> Result<Arguments, ErrorData> {
         self.validate_required(&args)?;
         let mut native = Arguments::new();
@@ -27,14 +110,22 @@ impl CatalogEntry {
                 .ok_or_else(|| ErrorData::invalid_params("Unknown public argument", None))?;
             native.insert(key.clone(), value);
         }
-        if self.group.is_some()
+        let missing = self.group.is_some()
             && vocabulary::collapsed_selector(&self.native_name)
             && native
                 .get("name")
                 .and_then(Value::as_str)
-                .is_none_or(|name| name.trim().is_empty())
-        {
-            return Err(ErrorData::invalid_params("action is required", None));
+                .is_none_or(|name| name.trim().is_empty());
+        if missing {
+            let field = if self.mode == VocabularyMode::Command {
+                "action"
+            } else {
+                "function"
+            };
+            return Err(ErrorData::invalid_params(
+                format!("{field} is required"),
+                None,
+            ));
         }
         Ok(native)
     }
@@ -59,7 +150,7 @@ impl CatalogEntry {
 }
 
 #[derive(Clone)]
-pub struct Catalog(Arc<BTreeMap<String, CatalogEntry>>);
+pub struct Catalog(Arc<BTreeMap<String, CatalogEntry>>, VocabularyMode);
 
 fn invalid() -> ErrorData {
     ErrorData::internal_error(
@@ -81,6 +172,7 @@ fn missing_required_value(name: &str, value: Option<&Value>) -> bool {
 struct ToolProjection {
     native_name: String,
     group: Option<String>,
+    mode: VocabularyMode,
     arguments: BTreeMap<String, String>,
 }
 
@@ -102,16 +194,123 @@ fn retired_local_discovery(name: &str) -> bool {
             | "load_tool_group"
             | "check_tools"
             | "search_tools"
+            | "health"
+            | "check_connection"
+            | "get_version"
+            | "get_storage_info"
+            | "mcp_schema"
     )
+}
+
+fn publish_native_tool(name: &str) -> bool {
+    !private_script_operation(name)
+        && !retired_local_discovery(name)
+        && (operations::known(name).is_some() || name == "start_cross_project_copy_job")
+        && families::group(name).is_some()
+}
+
+fn synthetic_operation_id(native: &str) -> Option<&'static str> {
+    match native {
+        "" => Some("diagnostics"),
+        query::ROUTE_ID => Some(query::ROUTE_ID),
+        analysis_job::ROUTE_ID => Some(analysis_job::ROUTE_ID),
+        references::ACTION_ROUTE => Some(references::ACTION_ROUTE),
+        references::REFERENCE_ROUTE => Some(references::REFERENCE_ROUTE),
+        annotations::READ_ROUTE => Some(annotations::READ_ROUTE),
+        annotations::WRITE_ROUTE => Some(annotations::WRITE_ROUTE),
+        hashes::ROUTE_ID => Some(hashes::ROUTE_ID),
+        scripts::ROUTE_ID => Some(scripts::ROUTE_ID),
+        confidence::READ_ROUTE => Some(confidence::READ_ROUTE),
+        confidence::WRITE_ROUTE => Some(confidence::WRITE_ROUTE),
+        _ => None,
+    }
+}
+
+fn semantic_effect(native: &str) -> &'static str {
+    if matches!(native, "emulate_function" | "emulate_hash_batch") {
+        return "isolated_emulation";
+    }
+    if native == "force_decompile" {
+        return "cache_refresh";
+    }
+    if matches!(
+        native,
+        "decompile_function"
+            | "disassemble_function"
+            | "disassemble_bytes"
+            | "get_function_pcode"
+            | "get_function_by_address"
+            | "get_function_signature"
+            | "get_function_callers"
+            | "get_function_callees"
+            | "get_function_call_graph"
+            | "get_full_call_graph"
+            | "get_xrefs_to"
+            | "get_xrefs_from"
+            | "get_bulk_xrefs"
+            | "get_function_xrefs"
+            | "analyze_control_flow"
+            | "analyze_dataflow"
+            | "find_similar_functions"
+            | "find_similar_functions_fuzzy"
+            | "get_function_hash"
+            | "get_bulk_function_hashes"
+    ) {
+        return "read_only";
+    }
+    if let Some(group) = native.strip_prefix("family:") {
+        return if matches!(
+            group,
+            "project_read"
+                | "worker_read"
+                | "program_read"
+                | "program_memory_read"
+                | "function_read"
+                | "function_tag_read"
+                | "type_read"
+                | "reference_read"
+                | "search_program"
+                | "annotation_bookmark_read"
+                | "documentation_read"
+                | "firmware_read"
+                | "job_query"
+                | "script_source"
+        ) {
+            "read_only"
+        } else {
+            "native_policy_required"
+        };
+    }
+    if matches!(
+        native,
+        analysis_job::ROUTE_ID
+            | annotations::WRITE_ROUTE
+            | scripts::ROUTE_ID
+            | confidence::WRITE_ROUTE
+    ) {
+        "native_policy_required"
+    } else if synthetic_operation_id(native).is_some() {
+        "read_only"
+    } else {
+        operations::known(native)
+            .map(|op| op.effect.label())
+            .unwrap_or("native_policy_required")
+    }
 }
 
 #[derive(Clone, Copy)]
 enum DiagnosticTopic {
     Capabilities,
     Vocabulary,
+    Mode,
     Search,
     Check,
     Help,
+    Health,
+    Connection,
+    Version,
+    Storage,
+    ProjectState,
 }
 
 impl DiagnosticTopic {
@@ -119,18 +318,41 @@ impl DiagnosticTopic {
         match arguments.get("topic").and_then(Value::as_str) {
             Some("capabilities") => Ok(Self::Capabilities),
             Some("vocabulary") => Ok(Self::Vocabulary),
+            Some("mode") => Ok(Self::Mode),
             Some("search") => Ok(Self::Search),
             Some("check") => Ok(Self::Check),
             Some("help") => Ok(Self::Help),
+            Some("health") => Ok(Self::Health),
+            Some("connection") => Ok(Self::Connection),
+            Some("version") => Ok(Self::Version),
+            Some("storage") => Ok(Self::Storage),
+            Some("project_state") => Ok(Self::ProjectState),
             _ => Err(Catalog::catalog_query_error()),
         }
     }
 
     fn allowed_keys(self) -> &'static [&'static str] {
         match self {
-            Self::Capabilities | Self::Vocabulary => &["topic"],
+            Self::Capabilities | Self::Vocabulary | Self::Mode => &["topic"],
             Self::Search => &["topic", "subject", "limit"],
-            Self::Check | Self::Help => &["topic", "subject"],
+            Self::Check => &["topic", "subject"],
+            Self::Help => &["topic", "subject", "operation"],
+            Self::Health
+            | Self::Connection
+            | Self::Version
+            | Self::Storage
+            | Self::ProjectState => &["topic", "project_id"],
+        }
+    }
+
+    fn native_name(self) -> Option<&'static str> {
+        match self {
+            Self::Health => Some("health"),
+            Self::Connection => Some("check_connection"),
+            Self::Version => Some("get_version"),
+            Self::Storage => Some("get_storage_info"),
+            Self::ProjectState => Some("get_project_info"),
+            _ => None,
         }
     }
 }
@@ -164,7 +386,7 @@ fn clarify_required_program(schema: &mut Arguments) {
 }
 
 impl ToolProjection {
-    fn new(tool: &Tool) -> Result<Self, ErrorData> {
+    fn new(tool: &Tool, mode: VocabularyMode) -> Result<Self, ErrorData> {
         let native_name = tool.name.to_string();
         if !valid_native_tool_name(&native_name) {
             return Err(invalid());
@@ -175,10 +397,11 @@ impl ToolProjection {
             .and_then(|meta| meta.0.get("briareus"))
             .and_then(|value| value.get("native_group"))
             .and_then(Value::as_str)
-            .map(vocabulary::group_name);
+            .map(|name| vocabulary::group_name_for(mode, name));
         Ok(Self {
             native_name,
             group,
+            mode,
             arguments: BTreeMap::new(),
         })
     }
@@ -189,7 +412,7 @@ impl ToolProjection {
 
     fn public_name(&self) -> String {
         if self.group.is_some() {
-            vocabulary::tool_name(&self.native_name)
+            vocabulary::tool_name_for(self.mode, &self.native_name)
         } else {
             self.native_name.clone()
         }
@@ -200,7 +423,7 @@ impl ToolProjection {
             return None;
         }
         Some(if self.group.is_some() {
-            vocabulary::argument_name(&self.native_name, native)
+            vocabulary::argument_name_for(self.mode, &self.native_name, native)
         } else {
             native.to_owned()
         })
@@ -255,11 +478,19 @@ impl ToolProjection {
     }
 
     fn ensure_collapsed_selector(&self, required: &mut Vec<String>) -> Result<(), ErrorData> {
-        if self.collapsed_selector() && !required.iter().any(|name| name == "action") {
-            if !self.arguments.contains_key("action") {
-                return Err(invalid());
-            }
-            required.push("action".into());
+        if !self.collapsed_selector() {
+            return Ok(());
+        }
+        let selector = if self.mode == VocabularyMode::Command {
+            "action"
+        } else {
+            "function"
+        };
+        if !self.arguments.contains_key(selector) {
+            return Err(invalid());
+        }
+        if !required.iter().any(|name| name == selector) {
+            required.push(selector.into());
         }
         Ok(())
     }
@@ -290,24 +521,32 @@ impl ToolProjection {
             tool,
             native_name: self.native_name,
             group: self.group,
+            mode: self.mode,
             arguments: self.arguments,
+            variants: None,
         };
         Ok((name, entry))
     }
 }
 
-fn diagnostics_tool() -> Tool {
+fn diagnostics_tool(mode: VocabularyMode) -> Tool {
+    let description = match mode {
+        VocabularyMode::Command => "Read-only discovery, command terms and exact-project status.",
+        VocabularyMode::Standard => "Read-only discovery, standard terms and exact-project status.",
+    };
     Tool::new(
         "diagnostics",
-        "Read-only catalog diagnostics. Topics: capabilities, vocabulary, help, search, check.",
+        description,
         Map::from_iter([
             ("type".into(), json!("object")),
             (
                 "properties".into(),
                 json!({
-                    "topic": {"type":"string", "enum":["capabilities","vocabulary","help","search","check"]},
-                    "subject": {"type":"string", "description":"Exact tool name for help, query for search, comma-separated names for check"},
-                    "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Search result cap; default 15"}
+                    "topic": {"type":"string", "enum":["capabilities","vocabulary","mode","help","search","check","health","connection","version","storage","project_state"]},
+                    "project_id": {"type":"string", "description":"Exact project ID for project diagnostics."},
+                    "subject": {"type":"string", "description":"Public name for help; search query; comma-separated names for check."},
+                    "operation": {"type":"string", "description":"Exact family variant for help."},
+                    "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Search cap; default 15"}
                 }),
             ),
             ("required".into(), json!(["topic"])),
@@ -318,47 +557,345 @@ fn diagnostics_tool() -> Tool {
 
 impl Catalog {
     pub fn new(tools: Vec<Tool>) -> Result<Self, ErrorData> {
-        if tools.is_empty() || tools.len() > 1024 {
+        Self::with_mode(tools, VocabularyMode::Command)
+    }
+
+    pub fn mode(&self) -> VocabularyMode {
+        self.1
+    }
+
+    pub fn with_mode(tools: Vec<Tool>, mode: VocabularyMode) -> Result<Self, ErrorData> {
+        let names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        families::checked_mapping()?;
+        Self::validate_inventory(&names)?;
+        let mut entries = Self::project_native(tools, mode)?;
+        Self::insert_synthetic(&mut entries, mode, &names)?;
+        if entries.is_empty() {
             return Err(invalid());
         }
-        let mut entries = BTreeMap::new();
-        for tool in tools {
-            // A stale native catalog cannot resurrect direct script execution.
-            if private_script_operation(tool.name.as_ref())
-                || retired_local_discovery(tool.name.as_ref())
+        Self::insert_diagnostics(&mut entries, mode)?;
+        Ok(Self(Arc::new(entries), mode))
+    }
+
+    fn validate_inventory(names: &[String]) -> Result<(), ErrorData> {
+        if names.is_empty()
+            || names.len() > 1024
+            || names.iter().any(|name| !valid_native_tool_name(name))
+        {
+            return Err(invalid());
+        }
+        if hashes::any_source_present(names) && !hashes::source_ready(names) {
+            return Err(invalid());
+        }
+        if annotations::any_source_present(names) && !annotations::source_ready(names) {
+            return Err(invalid());
+        }
+        if query::any_native_source_present(names) && !query::all_native_sources_present(names) {
+            return Err(invalid());
+        }
+        for kind in [true, false] {
+            if references::any_source_present(names, kind) && !references::source_ready(names, kind)
             {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn project_native(
+        tools: Vec<Tool>,
+        mode: VocabularyMode,
+    ) -> Result<BTreeMap<String, CatalogEntry>, ErrorData> {
+        let mut grouped: BTreeMap<String, BTreeMap<String, CatalogEntry>> = BTreeMap::new();
+        for tool in tools {
+            let Some(group) = families::group(tool.name.as_ref()) else {
+                continue;
+            };
+            if !publish_native_tool(tool.name.as_ref()) {
                 continue;
             }
-            let (name, entry) = ToolProjection::new(&tool)?.project(tool)?;
+            let (_, mut entry) = ToolProjection::new(&tool, mode)?.project(tool)?;
+            let name = families::operation(&entry.native_name, mode);
+            entry.tool.name = name.clone().into();
+            if grouped
+                .entry(group.into())
+                .or_default()
+                .insert(name, entry)
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut entries = BTreeMap::new();
+        for (group, variants) in grouped {
+            let (name, entry) = Self::family_entry(&group, variants, mode)?;
             if entries.insert(name, entry).is_some() {
                 return Err(invalid());
             }
         }
-        if entries.is_empty() {
-            return Err(invalid());
-        }
-        Self::insert_diagnostics(&mut entries)?;
-        Ok(Self(Arc::new(entries)))
+        Ok(entries)
     }
 
-    fn insert_diagnostics(entries: &mut BTreeMap<String, CatalogEntry>) -> Result<(), ErrorData> {
+    fn family_entry(
+        group: &str,
+        variants: BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+    ) -> Result<(String, CatalogEntry), ErrorData> {
+        let name = families::name(group, mode);
+        let names: Vec<_> = variants.keys().cloned().collect();
+        let schemas: Vec<Value> = variants
+            .values()
+            .map(|variant| Value::Object(variant.tool.input_schema.as_ref().clone()))
+            .collect();
+        let refs: Vec<_> = schemas.iter().collect();
+        let schema = families::public_schema(&names, &refs)?;
+        let tool = Tool::new(name.clone(), families::description(group), schema);
+        let entry = CatalogEntry {
+            tool,
+            native_name: format!("family:{group}"),
+            group: Some(group.into()),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: Some(Arc::new(variants)),
+        };
+        Ok((name, entry))
+    }
+
+    fn insert_synthetic(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        names: &[String],
+    ) -> Result<(), ErrorData> {
+        Self::insert_query(entries, mode, query::all_native_sources_present(names))?;
+        let analysis = names.iter().any(|name| name == analysis_job::NATIVE_ID);
+        Self::insert_analysis_job(entries, mode, analysis)?;
+        Self::insert_hashes(entries, mode, hashes::source_ready(names))?;
+        let (inline, stored) = scripts::supported(names);
+        Self::insert_scripts(entries, mode, inline, stored)?;
+        for kind in [true, false] {
+            Self::insert_references(entries, mode, kind, references::source_ready(names, kind))?;
+            Self::insert_annotations(entries, mode, kind, annotations::source_ready(names))?;
+        }
+        Self::insert_confidence(entries, mode, names)?;
+        Ok(())
+    }
+
+    fn insert_diagnostics(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+    ) -> Result<(), ErrorData> {
         let name = "diagnostics";
         if entries.contains_key(name) {
             return Err(invalid());
         }
-        let arguments = ["topic", "subject", "limit"]
-            .map(|name| (name.to_owned(), name.to_owned()))
+        let arguments = ["topic", "subject", "operation", "limit", "project_id"]
+            .map(|value| (value.to_owned(), value.to_owned()))
             .into_iter()
             .collect();
         entries.insert(
             name.into(),
             CatalogEntry {
-                tool: diagnostics_tool(),
+                tool: diagnostics_tool(mode),
                 native_name: String::new(),
                 group: None,
+                mode,
                 arguments,
+                variants: None,
             },
         );
+        Ok(())
+    }
+
+    fn insert_query(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        supported: bool,
+    ) -> Result<(), ErrorData> {
+        if !supported {
+            return Ok(());
+        }
+        let name = query::public_name(mode);
+        let entry = CatalogEntry {
+            tool: query::tool(mode),
+            native_name: query::ROUTE_ID.into(),
+            group: Some(vocabulary::group_name_for(mode, "function")),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_analysis_job(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        supported: bool,
+    ) -> Result<(), ErrorData> {
+        if !supported {
+            return Ok(());
+        }
+        let name = analysis_job::NATIVE_ID;
+        let entry = CatalogEntry {
+            tool: analysis_job::tool(),
+            native_name: analysis_job::ROUTE_ID.into(),
+            group: None,
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_scripts(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        inline: bool,
+        stored: bool,
+    ) -> Result<(), ErrorData> {
+        if !inline && !stored {
+            return Ok(());
+        }
+        let name = scripts::public_name();
+        let entry = CatalogEntry {
+            tool: scripts::tool(inline, stored),
+            native_name: scripts::ROUTE_ID.into(),
+            group: Some("jobs".into()),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_hashes(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        supported: bool,
+    ) -> Result<(), ErrorData> {
+        if !supported {
+            return Ok(());
+        }
+        let name = hashes::public_name(mode);
+        let entry = CatalogEntry {
+            tool: hashes::tool(mode),
+            native_name: hashes::ROUTE_ID.into(),
+            group: Some("hashes".into()),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_references(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        call: bool,
+        supported: bool,
+    ) -> Result<(), ErrorData> {
+        if !supported {
+            return Ok(());
+        }
+        let name = references::public_name(mode, call);
+        let id = if call {
+            references::ACTION_ROUTE
+        } else {
+            references::REFERENCE_ROUTE
+        };
+        let group = if call { "function" } else { "reference" };
+        let entry = CatalogEntry {
+            tool: references::tool(mode, call),
+            native_name: id.into(),
+            group: Some(vocabulary::group_name_for(mode, group)),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_annotations(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        write: bool,
+        supported: bool,
+    ) -> Result<(), ErrorData> {
+        if !supported {
+            return Ok(());
+        }
+        let name = annotations::public_name(write);
+        let id = if write {
+            annotations::WRITE_ROUTE
+        } else {
+            annotations::READ_ROUTE
+        };
+        let entry = CatalogEntry {
+            tool: annotations::tool(write),
+            native_name: id.into(),
+            group: Some("annotations".into()),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name.into(), entry).is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn insert_confidence(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        names: &[String],
+    ) -> Result<(), ErrorData> {
+        if !names
+            .iter()
+            .any(|name| name == "get_function_documentation")
+            || !names
+                .iter()
+                .any(|name| name == "apply_function_documentation")
+        {
+            return Ok(());
+        }
+        for write in [false, true] {
+            let tool = if write {
+                confidence::write_tool(mode)
+            } else {
+                confidence::read_tool(mode)
+            };
+            let name = tool.name.to_string();
+            let operation = if write {
+                confidence::WRITE_ROUTE
+            } else {
+                confidence::READ_ROUTE
+            };
+            let entry = CatalogEntry {
+                tool,
+                native_name: operation.into(),
+                group: Some("evidence".into()),
+                mode,
+                arguments: BTreeMap::new(),
+                variants: None,
+            };
+            if entries.insert(name, entry).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok(())
     }
 
@@ -440,13 +977,17 @@ impl Catalog {
             .values()
             .filter(|entry| {
                 let description = entry.tool.description.as_deref().unwrap_or_default();
-                let text = format!("{} {description}", entry.tool.name).to_lowercase();
+                let variants = entry
+                    .variants
+                    .as_ref()
+                    .map(|variants| variants.keys().cloned().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                let text = format!("{} {description} {variants}", entry.tool.name).to_lowercase();
                 words.iter().all(|word| text.contains(word))
             })
             .map(|entry| {
                 json!({
-                    "name":entry.tool.name,
-                    "status":"callable",
+                    "name":entry.tool.name,"status":"callable",
                     "description":entry.tool.description
                 })
             })
@@ -475,17 +1016,50 @@ impl Catalog {
             return Err(Self::catalog_query_error());
         }
         let entry = self.get(name).ok_or_else(Self::catalog_query_error)?;
-        let owner = if entry.native_name.is_empty() {
+        if let Some(variants) = &entry.variants {
+            return self.family_help(entry, variants, arguments);
+        }
+        if arguments.contains_key("operation") {
+            return Err(Self::catalog_query_error());
+        }
+        let native = entry.native_name.as_str();
+        let owner = if native.is_empty() {
             "analysis-g"
         } else {
             "ghidra"
         };
-        Ok(json!({
-            "name":entry.tool.name,
-            "description":entry.tool.description,
-            "input_schema":entry.tool.input_schema.as_ref(),
-            "owner":owner
-        }))
+        let id =
+            synthetic_operation_id(native).or_else(|| operations::known(native).map(|op| op.id));
+        Ok(
+            json!({"name":entry.tool.name,"description":entry.tool.description,
+            "input_schema":entry.tool.input_schema.as_ref(),"owner":owner,
+            "effect":semantic_effect(native),"vocabulary":self.1.as_str(),
+            "operation_id":id}),
+        )
+    }
+
+    fn family_help(
+        &self,
+        family: &CatalogEntry,
+        variants: &BTreeMap<String, CatalogEntry>,
+        arguments: &Arguments,
+    ) -> Result<Value, ErrorData> {
+        let Some(operation) = arguments.get("operation") else {
+            let names: Vec<_> = variants.keys().collect();
+            return Ok(json!({"name":family.tool.name,"owner":"ghidra",
+                "vocabulary":self.1.as_str(),"operations":names,
+                "help":"Pass operation for its input schema and declared effect."}));
+        };
+        let operation = operation.as_str().ok_or_else(Self::catalog_query_error)?;
+        let entry = variants
+            .get(operation)
+            .ok_or_else(Self::catalog_query_error)?;
+        Ok(
+            json!({"family":family.tool.name,"operation":operation,"owner":"ghidra",
+            "operation_id":entry.native_name,"input_schema":entry.tool.input_schema.as_ref(),
+            "description":entry.tool.description,"effect":semantic_effect(&entry.native_name),
+            "vocabulary":self.1.as_str()}),
+        )
     }
 
     fn diagnostics(&self, arguments: &Arguments) -> Result<Value, ErrorData> {
@@ -493,15 +1067,32 @@ impl Catalog {
         Self::ensure_keys(arguments, topic.allowed_keys())?;
         match topic {
             DiagnosticTopic::Capabilities => Ok(self.groups()),
-            DiagnosticTopic::Vocabulary => Ok(vocabulary::vocabulary()),
+            DiagnosticTopic::Vocabulary => match self.1 {
+                VocabularyMode::Command => Ok(vocabulary::vocabulary()),
+                VocabularyMode::Standard => Ok(vocabulary::vocabulary_for(self.1)),
+            },
+            DiagnosticTopic::Mode => Ok(json!({"mode":self.1.as_str()})),
             DiagnosticTopic::Search => self.search_tools(arguments),
             DiagnosticTopic::Check => self.check_tools(arguments),
             DiagnosticTopic::Help => self.tool_help(arguments),
+            DiagnosticTopic::Health
+            | DiagnosticTopic::Connection
+            | DiagnosticTopic::Version
+            | DiagnosticTopic::Storage
+            | DiagnosticTopic::ProjectState => Err(Self::catalog_query_error()),
         }
     }
 
     pub fn local(&self, name: &str, args: &Arguments) -> Option<Result<Value, ErrorData>> {
-        (name == "diagnostics").then(|| self.diagnostics(args))
+        if name != "diagnostics" {
+            return None;
+        }
+        if let Ok(topic) = DiagnosticTopic::parse(args)
+            && topic.native_name().is_some()
+        {
+            return None;
+        }
+        Some(self.diagnostics(args))
     }
 }
 
@@ -524,14 +1115,14 @@ fn opaque_result_field(name: &str) -> bool {
     )
 }
 
-fn project_result_object(object: Arguments) -> Result<Value, ErrorData> {
+fn project_result_object(object: Arguments, mode: VocabularyMode) -> Result<Value, ErrorData> {
     let mut projected = Arguments::new();
     for (native_name, value) in object {
-        let name = vocabulary::result_key(&native_name);
+        let name = vocabulary::result_key_for(mode, &native_name);
         let value = if opaque_result_field(&name) {
             value
         } else {
-            adapt_result(value)?
+            adapt_result_for(value, mode)?
         };
         if projected.insert(name, value).is_some() {
             return Err(invalid());
@@ -540,13 +1131,19 @@ fn project_result_object(object: Arguments) -> Result<Value, ErrorData> {
     Ok(Value::Object(projected))
 }
 
-/// Preserve opaque payloads verbatim while projecting known semantic keys.
 pub fn adapt_result(value: Value) -> Result<Value, ErrorData> {
+    adapt_result_for(value, VocabularyMode::Command)
+}
+
+pub fn adapt_result_for(value: Value, mode: VocabularyMode) -> Result<Value, ErrorData> {
+    if mode == VocabularyMode::Standard {
+        return Ok(value);
+    }
     match value {
-        Value::Object(object) => project_result_object(object),
+        Value::Object(object) => project_result_object(object, mode),
         Value::Array(values) => values
             .into_iter()
-            .map(adapt_result)
+            .map(|value| adapt_result_for(value, mode))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         other => Ok(other),
@@ -602,21 +1199,44 @@ pub(crate) mod tests {
         )
     }
 
+    fn call_link_tools() -> Vec<Tool> {
+        vec![
+            callers_tool(),
+            native_tool(
+                "get_function_callees",
+                "function",
+                json!({
+                    "name":{"type":"string"}, "address":{"type":"string"},
+                    "project_id":{"type":"string"}, "program":{"type":"string"}
+                }),
+                json!(["project_id", "program"]),
+            ),
+        ]
+    }
+
     #[test]
     fn public_decompile_schema_preserves_required_arguments_and_defaults() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
-        let entry = catalog.get("get_high_level_behavior_view").unwrap();
-        assert_eq!(
-            entry.tool.input_schema["properties"]["timeout"]["default"],
-            60
-        );
-        assert!(
-            entry.tool.input_schema["properties"]
-                .get("address")
-                .is_none()
-        );
+        let entry = catalog.get("action_behavior").unwrap();
         assert_eq!(
             entry.tool.input_schema["required"],
+            json!(["operation", "program", "project_id"])
+        );
+        assert!(
+            entry.tool.input_schema["properties"]["operation"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("get_high_level_behavior_view"))
+        );
+        let args = json!({"topic":"help","subject":"action_behavior",
+            "operation":"get_high_level_behavior_view"});
+        let help = catalog
+            .local("diagnostics", args.as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(help["input_schema"]["properties"]["timeout"]["default"], 60);
+        assert_eq!(
+            help["input_schema"]["required"],
             json!(["project_id", "program"])
         );
         assert!(catalog.get("decompile_function").is_none());
@@ -625,22 +1245,21 @@ pub(crate) mod tests {
     #[test]
     fn projected_arguments_recover_exact_native_parameters() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
-        let entry = catalog.get("get_high_level_behavior_view").unwrap();
-        let public = json!({
-            "project_id":"ghp_example", "program":"sample", "actions":"one,two", "timeout":30
-        });
-        let native = json!({
-            "project_id":"ghp_example", "program":"sample", "functions":"one,two", "timeout":30
-        });
-        assert_eq!(
-            entry
-                .translate(public.as_object().unwrap().clone())
-                .unwrap(),
-            native.as_object().unwrap().clone()
-        );
+        let entry = catalog.get("action_behavior").unwrap();
+        let public = json!({"operation":"get_high_level_behavior_view",
+            "project_id":"ghp_example","program":"sample","actions":"one,two","timeout":30});
+        let (name, args) = entry.route(public.as_object().unwrap().clone()).unwrap();
+        assert_eq!(name, "decompile_function");
+        assert_eq!(args["functions"], "one,two");
+        assert_eq!(args["timeout"], 30);
         assert!(
             entry
-                .translate(json!({"functions":"f"}).as_object().unwrap().clone())
+                .route(
+                    json!({"operation":"decompile_function","functions":"f"})
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                )
                 .is_err()
         );
     }
@@ -648,17 +1267,17 @@ pub(crate) mod tests {
     #[test]
     fn mandatory_program_is_enforced_before_native_argument_translation() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
-        let entry = catalog.get("get_high_level_behavior_view").unwrap();
-        let invalid = [
-            json!({"project_id":"p","actions":"one"}),
-            json!({"project_id":"p","program":"","actions":"one"}),
-            json!({"program":"main.elf","actions":"one"}),
-        ];
-        for args in invalid {
-            assert!(entry.translate(args.as_object().unwrap().clone()).is_err());
+        let entry = catalog.get("action_behavior").unwrap();
+        for args in [
+            json!({"operation":"get_high_level_behavior_view","project_id":"p","actions":"one"}),
+            json!({"operation":"get_high_level_behavior_view","project_id":"p","program":"","actions":"one"}),
+            json!({"operation":"get_high_level_behavior_view","program":"main.elf","actions":"one"}),
+        ] {
+            assert!(entry.route(args.as_object().unwrap().clone()).is_err());
         }
-        let valid = json!({"project_id":"p","program":"main.elf","actions":"one"});
-        assert!(entry.translate(valid.as_object().unwrap().clone()).is_ok());
+        let valid = json!({"operation":"get_high_level_behavior_view",
+            "project_id":"p","program":"main.elf","actions":"one"});
+        assert!(entry.route(valid.as_object().unwrap().clone()).is_ok());
     }
 
     #[test]
@@ -677,8 +1296,8 @@ pub(crate) mod tests {
 
     #[test]
     fn collapsed_selector_rejects_missing_or_legacy_address_argument() {
-        let catalog = Catalog::new(vec![callers_tool()]).unwrap();
-        let entry = catalog.get("get_inbound_action_links").unwrap();
+        let catalog = Catalog::new(call_link_tools()).unwrap();
+        let entry = catalog.get("query_action_links").unwrap();
         assert!(
             entry.tool.input_schema["required"]
                 .as_array()
@@ -687,25 +1306,26 @@ pub(crate) mod tests {
         );
         assert!(
             entry
-                .translate(json!({"address":"0010"}).as_object().unwrap().clone())
+                .route(
+                    json!({"address":"0010","direction":"inbound"})
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                )
                 .is_err()
         );
-        assert!(
-            entry
-                .translate(json!({}).as_object().unwrap().clone())
-                .is_err()
-        );
+        assert!(entry.route(json!({}).as_object().unwrap().clone()).is_err());
     }
 
     #[test]
     fn collapsed_selector_recovers_native_name_and_group() {
-        let catalog = Catalog::new(vec![callers_tool()]).unwrap();
-        let entry = catalog.get("get_inbound_action_links").unwrap();
-        let args = json!({"action":"0010","project_id":"alpha","program":"a.elf"})
-            .as_object()
-            .unwrap()
-            .clone();
-        assert_eq!(entry.translate(args).unwrap()["name"], "0010");
+        let catalog = Catalog::new(call_link_tools()).unwrap();
+        let entry = catalog.get("query_action_links").unwrap();
+        let args = json!({"action":"0010","direction":"inbound",
+            "project_id":"alpha","program":"a.elf"});
+        let (native, routed) = entry.route(args.as_object().unwrap().clone()).unwrap();
+        assert_eq!(native, "get_function_callers");
+        assert_eq!(routed["name"], "0010");
         assert_eq!(catalog.groups()["groups"][0]["group"], "actions");
     }
 
@@ -758,7 +1378,7 @@ pub(crate) mod tests {
     #[test]
     fn catalog_tool_check_reports_present_and_absent_public_names() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
-        let arguments = json!({"topic":"check","subject":"get_high_level_behavior_view,unknown"});
+        let arguments = json!({"topic":"check","subject":"action_behavior,unknown"});
         let result = catalog
             .local("diagnostics", arguments.as_object().unwrap())
             .unwrap()
@@ -792,6 +1412,7 @@ pub(crate) mod tests {
             "check_tools",
             "list_tool_groups",
             "load_tool_group",
+            "mcp_schema",
         ];
         let mut tools = vec![decompile_tool()];
         for name in names {
@@ -799,25 +1420,207 @@ pub(crate) mod tests {
         }
         let catalog = Catalog::new(tools).unwrap();
         assert_eq!(catalog.tools().len(), 2);
+        assert!(catalog.get("diagnostics").is_some());
         for name in names {
             assert!(catalog.get(name).is_none());
         }
     }
 
     #[test]
-    fn diagnostics_help_exposes_only_public_schema() {
-        let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
-        let args = json!({"topic":"help","subject":"get_high_level_behavior_view"});
-        let help = catalog
+    fn diagnostics_help_rejects_retired_native_schema() {
+        let native = native_tool("mcp_schema", "utility", json!({}), json!([]));
+        let catalog = Catalog::new(vec![decompile_tool(), native]).unwrap();
+        let query = json!({"topic":"help","subject":"mcp_schema"});
+        let args = query.as_object().unwrap();
+        let outcome = catalog.local("diagnostics", args);
+        assert!(matches!(outcome, Some(Err(_))));
+    }
+
+    fn dictionary_diagnostics(catalog: &Catalog, args: Value) -> Value {
+        catalog
             .local("diagnostics", args.as_object().unwrap())
             .unwrap()
+            .unwrap()
+    }
+
+    fn project_metadata_catalog(mode: VocabularyMode) -> Catalog {
+        let project = native_tool("list_projects", "projects", json!({}), json!([]));
+        Catalog::with_mode(vec![project], mode).unwrap()
+    }
+
+    #[test]
+    fn dictionary_descriptions_follow_mode_without_catalog_or_schema_growth() {
+        let command = project_metadata_catalog(VocabularyMode::Command);
+        let standard = project_metadata_catalog(VocabularyMode::Standard);
+        let c = &command.get("diagnostics").unwrap().tool;
+        let s = &standard.get("diagnostics").unwrap().tool;
+        assert_eq!(command.tools().len(), 2);
+        assert_eq!(command.tools().len(), standard.tools().len());
+        assert_eq!(c.input_schema, s.input_schema);
+        assert_eq!(c.name, s.name);
+        assert_diagnostics_dictionary(&command, c, "action", "function");
+        assert_diagnostics_dictionary(&standard, s, "function", "action");
+    }
+
+    fn assert_diagnostics_dictionary(catalog: &Catalog, tool: &Tool, own: &str, other: &str) {
+        let help = dictionary_diagnostics(catalog, json!({"topic":"help","subject":"diagnostics"}));
+        assert_eq!(help["description"], json!(tool.description));
+        let description = help["description"].as_str().unwrap();
+        assert!(description.contains(catalog.mode().as_str()));
+        assert_eq!(help["vocabulary"], catalog.mode().as_str());
+        assert_eq!(help["owner"], "analysis-g");
+        assert!(catalog.get("diagnostics").unwrap().native_name.is_empty());
+        let terms = dictionary_diagnostics(catalog, json!({"topic":"vocabulary"}));
+        assert!(terms.get(own).is_some() && terms.get(other).is_none());
+    }
+
+    fn inert_metadata_descriptor() -> Tool {
+        native_tool(
+            "describe_function_metadata",
+            "listing",
+            json!({
+                "project_id":{"type":"string","minLength":1},
+                "function":{"type":"string","minLength":1,"maxLength":32},
+                "limit":{"type":"integer","minimum":1,"maximum":20}
+            }),
+            json!(["project_id", "function"]),
+        )
+    }
+
+    #[test]
+    fn dictionary_projection_preserves_fixture_types_bounds_and_native_identity() {
+        let fixture = inert_metadata_descriptor();
+        for (mode, word) in [
+            (VocabularyMode::Command, "action"),
+            (VocabularyMode::Standard, "function"),
+        ] {
+            let expected = format!("describe_{word}_metadata");
+            assert_fixture_projection(&fixture, mode, word, &expected);
+            let valid = native_tool("list_projects", "projects", json!({}), json!([]));
+            let published = Catalog::with_mode(vec![valid, fixture.clone()], mode).unwrap();
+            assert!(published.get(&expected).is_none());
+            assert!(published.get(fixture.name.as_ref()).is_none());
+        }
+    }
+
+    fn assert_fixture_projection(fixture: &Tool, mode: VocabularyMode, word: &str, expected: &str) {
+        let (name, entry) = ToolProjection::new(fixture, mode)
+            .unwrap()
+            .project(fixture.clone())
             .unwrap();
-        assert_eq!(help["owner"], "ghidra");
+        let schema = &entry.tool.input_schema;
+        let native = &fixture.input_schema["properties"];
+        assert_eq!(name, expected);
+        assert_eq!(schema["required"], json!(["project_id", word]));
+        assert_eq!(schema["properties"][word], native["function"]);
+        assert_eq!(schema["properties"]["limit"], native["limit"]);
+        assert_eq!(entry.arguments[word], "function");
+        assert_eq!(entry.native_name, "describe_function_metadata");
+    }
+
+    #[test]
+    fn diagnostics_help_exposes_only_public_schema() {
+        let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
+        let family = json!({"topic":"help","subject":"action_behavior"});
+        let short = catalog
+            .local("diagnostics", family.as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(short["owner"], "ghidra");
+        assert_eq!(short["operations"], json!(["get_high_level_behavior_view"]));
+        let query = json!({"topic":"help","subject":"action_behavior",
+            "operation":"get_high_level_behavior_view"});
+        let help = catalog
+            .local("diagnostics", query.as_object().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             help["input_schema"]["required"],
             json!(["project_id", "program"])
         );
-        assert!(help.get("native_name").is_none());
+        assert_eq!(help["operation_id"], "decompile_function");
+        let diagnostics = catalog.get("diagnostics").unwrap();
+        let (route, args) = diagnostics
+            .route(query.as_object().unwrap().clone())
+            .unwrap();
+        assert!(route.is_empty());
+        assert_eq!(args["operation"], "get_high_level_behavior_view");
+    }
+
+    #[test]
+    fn native_decompiler_and_emulator_have_separate_tool_effects() {
+        let emulator = native_tool(
+            "emulate_function",
+            "emulation",
+            json!({
+                "project_id":{"type":"string"},"program":{"type":"string"},
+                "address":{"type":"string"},"registers":{"anyOf":[{"type":"object"},{"type":"string"}]},
+                "memory":{"type":"array"}
+            }),
+            json!(["project_id", "program", "address", "registers", "memory"]),
+        );
+        let refresh = native_tool(
+            "force_decompile",
+            "function",
+            json!({
+                "project_id":{"type":"string"},"program":{"type":"string"},
+                "address":{"type":"string"}
+            }),
+            json!(["project_id", "program", "address"]),
+        );
+        let catalog = Catalog::new(vec![decompile_tool(), emulator, refresh]).unwrap();
+        assert!(catalog.get("action_behavior").is_some());
+        assert!(catalog.get("action_emulation").is_some());
+        assert!(catalog.get("emulate_function").is_none());
+        let query = json!({"topic":"help","subject":"action_emulation",
+            "operation":"emulate_action"});
+        let help = catalog
+            .local("diagnostics", query.as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(help["effect"], "isolated_emulation");
+        assert_eq!(help["operation_id"], "emulate_function");
+        let refresh = json!({"topic":"help","subject":"action_behavior",
+            "operation":"refresh_high_level_behavior_view"});
+        let help = catalog
+            .local("diagnostics", refresh.as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(help["effect"], "cache_refresh");
+        let c = json!({"topic":"help","subject":"action_behavior",
+            "operation":"get_high_level_behavior_view"});
+        assert_eq!(
+            catalog
+                .local("diagnostics", c.as_object().unwrap())
+                .unwrap()
+                .unwrap()["effect"],
+            "read_only"
+        );
+    }
+
+    #[test]
+    fn native_structure_type_alias_is_not_a_second_public_write() {
+        let canonical = native_tool(
+            "modify_struct_field",
+            "datatype",
+            json!({
+                "project_id":{"type":"string"},"program":{"type":"string"},
+                "struct_name":{"type":"string"},"field_name":{"type":"string"},
+                "new_type":{"type":"string"},"new_name":{"type":"string"}
+            }),
+            json!(["project_id", "program", "struct_name"]),
+        );
+        let alias = native_tool("modify_struct_field_type", "datatype", json!({}), json!([]));
+        let catalog = Catalog::new(vec![canonical, alias]).unwrap();
+        assert!(catalog.get("modify_struct_field_type").is_none());
+        let entry = catalog.get("type_edit").unwrap();
+        let operation = families::operation("modify_struct_field", VocabularyMode::Command);
+        let input = json!({"operation":operation,"project_id":"p","program":"a.elf",
+            "struct_name":"Header","field_name":"type","new_type":"uint32_t"});
+        let (name, args) = entry.route(input.as_object().unwrap().clone()).unwrap();
+        assert_eq!(name, "modify_struct_field");
+        assert_eq!(args["new_type"], "uint32_t");
+        assert!(!args.contains_key("new_name"));
     }
 
     #[test]
@@ -844,7 +1647,7 @@ pub(crate) mod tests {
     #[test]
     fn required_program_description_never_invites_omission() {
         let tool = native_tool(
-            "list_functions",
+            "get_function_signature",
             "listing",
             json!({
                 "project_id":{"type":"string"},
@@ -853,19 +1656,23 @@ pub(crate) mod tests {
             json!(["project_id", "program"]),
         );
         let catalog = Catalog::new(vec![tool]).unwrap();
-        let schema = &catalog.get("list_actions").unwrap().tool.input_schema;
-        let description = schema["properties"]["program"]["description"]
+        let variant = families::operation("get_function_signature", VocabularyMode::Command);
+        let args = json!({"topic":"help","subject":"action_read","operation":variant});
+        let help = catalog
+            .local("diagnostics", args.as_object().unwrap())
+            .unwrap()
+            .unwrap();
+        let description = help["input_schema"]["properties"]["program"]["description"]
             .as_str()
             .unwrap();
         assert!(description.contains("required"));
         assert!(!description.contains("omit"));
-        assert_eq!(schema["required"], json!(["project_id", "program"]));
     }
 
     #[test]
     fn optional_program_description_is_not_rewritten() {
         let tool = native_tool(
-            "list_functions",
+            "get_function_signature",
             "listing",
             json!({
                 "project_id":{"type":"string"},
@@ -874,9 +1681,14 @@ pub(crate) mod tests {
             json!(["project_id"]),
         );
         let catalog = Catalog::new(vec![tool]).unwrap();
-        let schema = &catalog.get("list_actions").unwrap().tool.input_schema;
+        let variant = families::operation("get_function_signature", VocabularyMode::Command);
+        let args = json!({"topic":"help","subject":"action_read","operation":variant});
+        let help = catalog
+            .local("diagnostics", args.as_object().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            schema["properties"]["program"]["description"],
+            help["input_schema"]["properties"]["program"]["description"],
             "omit to use the active program"
         );
     }
@@ -896,10 +1708,72 @@ pub(crate) mod tests {
             .collect();
         let catalog = Catalog::new(tools).unwrap();
         assert_eq!(catalog.tools().len(), 2);
-        assert!(catalog.get("start_script_job").is_some());
-        for name in &names[1..] {
-            assert!(catalog.get(name).is_none(), "{name} must remain private");
+        assert!(catalog.get("start_managed_script_job").is_some());
+        for name in names {
+            assert!(catalog.get(name).is_none());
         }
+    }
+
+    #[test]
+    fn both_vocabulary_modes_share_native_operation_ids_without_double_publication() {
+        let mut native = vec![decompile_tool()];
+        native.extend(call_link_tools());
+        let command = Catalog::with_mode(native.clone(), VocabularyMode::Command).unwrap();
+        let standard = Catalog::with_mode(native, VocabularyMode::Standard).unwrap();
+        assert!(command.get("action_behavior").is_some());
+        assert!(command.get("function_behavior").is_none());
+        assert!(standard.get("function_behavior").is_some());
+        assert!(standard.get("action_behavior").is_none());
+        assert_eq!(command.tools().len(), standard.tools().len());
+        assert!(
+            standard
+                .get("function_behavior")
+                .unwrap()
+                .variants
+                .is_some()
+        );
+        let entry = standard.get("query_function_calls").unwrap();
+        let args = json!({"project_id":"p","program":"a.elf","direction":"outbound",
+            "function":"0x1000"});
+        let (name, routed) = entry.route(args.as_object().unwrap().clone()).unwrap();
+        assert_eq!(name, "get_function_callees");
+        assert_eq!(routed["name"], "0x1000");
+    }
+
+    #[test]
+    fn standard_mode_preserves_user_bytes_and_native_results() {
+        let data = json!({"function_name":"f", "decompiled_code":"const char *function = \"action\";",
+            "data":{"function":"unaltered","action":"also unaltered"}});
+        assert_eq!(
+            adapt_result_for(data.clone(), VocabularyMode::Standard).unwrap(),
+            data
+        );
+        let converted = adapt_result_for(data, VocabularyMode::Command).unwrap();
+        assert_eq!(converted["action_name"], "f");
+        assert_eq!(converted["behavior"], "const char *function = \"action\";");
+        assert_eq!(converted["data"]["action"], "also unaltered");
+    }
+
+    #[test]
+    fn unreviewed_native_methods_are_never_auto_published() {
+        let known = decompile_tool();
+        let extra = native_tool(
+            "new_unreviewed_native_method",
+            "analysis",
+            json!({}),
+            json!([]),
+        );
+        let catalog = Catalog::new(vec![known, extra]).unwrap();
+        assert!(catalog.get("new_unreviewed_native_method").is_none());
+        assert!(catalog.get("action_behavior").is_some());
+        assert_eq!(catalog.tools().len(), 2);
+    }
+
+    #[test]
+    fn partial_function_query_catalog_is_rejected_without_legacy_fallback() {
+        let a = native_tool("list_functions", "function", json!({}), json!([]));
+        let b = native_tool("search_functions", "function", json!({}), json!([]));
+        assert!(Catalog::new(vec![a, b]).is_err());
     }
 
     #[test]

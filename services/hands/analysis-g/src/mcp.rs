@@ -13,8 +13,10 @@ use rmcp::{
 use serde_json::Value;
 
 use crate::{
-    backend::Backend,
+    backend::{Backend, Connection},
     catalog::{CatalogEntry, adapt_result},
+    confidence,
+    vocabulary::VocabularyMode,
 };
 
 #[derive(Clone)]
@@ -23,8 +25,16 @@ pub struct Analyzer {
     pub telemetry: Telemetry,
 }
 
-fn needs_catalog_refresh(name: &str) -> bool {
-    name == "diagnostics"
+fn needs_catalog_refresh(request: &CallToolRequestParams) -> bool {
+    request.name == "diagnostics"
+        && matches!(
+            request
+                .arguments
+                .as_ref()
+                .and_then(|arguments| arguments.get("topic"))
+                .and_then(Value::as_str),
+            Some("capabilities" | "help" | "search" | "check")
+        )
 }
 
 fn project_text_content(content: &mut ContentBlock) -> Result<(), ErrorData> {
@@ -51,7 +61,10 @@ fn project_result_for_entry(
     entry: &CatalogEntry,
     result: CallToolResult,
 ) -> Result<CallToolResult, ErrorData> {
-    if result.is_error == Some(true) || entry.group.is_none() {
+    if result.is_error == Some(true)
+        || entry.group.is_none()
+        || entry.mode == VocabularyMode::Standard
+    {
         Ok(result)
     } else {
         project_semantic_result(result)
@@ -62,23 +75,110 @@ impl Analyzer {
     async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
         // Discovery refresh may recover a newer Ghidra catalog after rollout.
         // Never replay an already dispatched native mutation.
-        if needs_catalog_refresh(request.name.as_ref()) {
+        if needs_catalog_refresh(&request) {
             self.backend.refresh_catalog().await?;
         }
-        let connection = self.backend.connection().await?;
-        let catalog = connection.catalog().await;
+        let (connection, catalog) = self.backend.current_connection_catalog().await?;
         let entry = catalog
             .get(request.name.as_ref())
             .ok_or_else(|| ErrorData::invalid_params("Unknown public tool", None))?;
         let args = request.arguments.unwrap_or_default();
-        let native_args = entry.translate(args.clone())?;
+        if entry.native_name == confidence::READ_ROUTE {
+            return self.read_confidence(&connection, args).await;
+        }
+        if entry.native_name == confidence::WRITE_ROUTE {
+            return self.write_confidence(&connection, args).await;
+        }
+        let (native_name, native_args) = entry.route(args.clone())?;
         if let Some(result) = catalog.local(entry.tool.name.as_ref(), &args) {
             return Ok(CallToolResult::structured(result?));
         }
-        let native_call =
-            CallToolRequestParams::new(entry.native_name.clone()).with_arguments(native_args);
+        let native_call = CallToolRequestParams::new(native_name).with_arguments(native_args);
         let result = self.backend.call(&connection, native_call).await?;
         project_result_for_entry(entry, result)
+    }
+
+    async fn read_documentation(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let request = CallToolRequestParams::new("get_function_documentation").with_arguments(args);
+        self.backend.call(connection, request).await
+    }
+
+    async fn read_confidence(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let target = confidence::parse_read(args)?;
+        let result = self
+            .read_documentation(connection, confidence::read_selector(&target)?)
+            .await?;
+        if result.is_error == Some(true) {
+            return Ok(result);
+        }
+        let data = result.structured_content.ok_or_else(|| {
+            ErrorData::internal_error(
+                "Native function documentation had no structured result",
+                None,
+            )
+        })?;
+        Ok(CallToolResult::structured(confidence::interpret(&data)?))
+    }
+
+    async fn write_confidence(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let input = confidence::parse_write(args)?;
+        let target = confidence::read_selector(&confidence::ReadInput {
+            project_id: input.project_id.clone(),
+            program: input.program.clone(),
+            address: input.address.clone(),
+        })?;
+        let prior = self.read_documentation(connection, target.clone()).await?;
+        if prior.is_error == Some(true) {
+            return Ok(prior);
+        }
+        let before = prior.structured_content.as_ref().ok_or_else(|| {
+            ErrorData::internal_error("Native evidence preflight incomplete", None)
+        })?;
+        let prepared = confidence::planned_write(&input, before)?;
+        let mutation =
+            CallToolRequestParams::new("apply_function_documentation").with_arguments(prepared);
+        let result = self.backend.call(connection, mutation).await?;
+        if result.is_error == Some(true) {
+            return Ok(result);
+        }
+        self.confidence_readback(connection, target, &input).await
+    }
+
+    async fn confidence_readback(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        target: serde_json::Map<String, Value>,
+        input: &confidence::WriteInput,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.read_documentation(connection, target).await?;
+        if result.is_error == Some(true) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Native annotation dispatched; readback failed. Outcome unknown; do not retry automatically.",
+            )]));
+        }
+        let Some(read) = result.structured_content else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Native annotation dispatched; readback lacked evidence. Outcome unknown; inspect before retry.",
+            )]));
+        };
+        match confidence::verify_write(input, &read) {
+            Ok(value) => Ok(CallToolResult::structured(value)),
+            Err(_) => Ok(CallToolResult::error(vec![ContentBlock::text(
+                "Native annotation readback mismatch: partial or concurrent change; inspect before retry.",
+            )])),
+        }
     }
 
     fn record_invocation(
@@ -215,6 +315,8 @@ impl ServerHandler for Analyzer {
 
 #[cfg(test)]
 mod tests {
+    mod vocabulary_wire;
+
     use super::*;
     use crate::catalog::tests::native_tool;
     use briareus_hand_core::{ServiceIdentity, TelemetryConfig};
@@ -277,6 +379,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lightweight_vocabulary_diagnostics_do_not_reprobe_native_ghidra() {
+        for topic in ["mode", "vocabulary", "health", "connection"] {
+            let args = json!({"topic":topic}).as_object().unwrap().clone();
+            let request = CallToolRequestParams::new("diagnostics").with_arguments(args);
+            assert!(!needs_catalog_refresh(&request), "{topic}");
+        }
+        for topic in ["capabilities", "help", "search", "check"] {
+            let args = json!({"topic":topic}).as_object().unwrap().clone();
+            let request = CallToolRequestParams::new("diagnostics").with_arguments(args);
+            assert!(needs_catalog_refresh(&request), "{topic}");
+        }
+        assert!(!needs_catalog_refresh(&CallToolRequestParams::new(
+            "action_behavior"
+        )));
+    }
+
+    fn serialize_list_result(tools: Vec<rmcp::model::Tool>) -> Vec<u8> {
+        serde_json::to_vec(&ListToolsResult::with_all_items(tools)).unwrap()
+    }
+
+    async fn empty_catalog_metrics(fixture: &WireFixture) -> (usize, usize, usize) {
+        let client_tools = fixture.client.peer().list_all_tools().await.unwrap();
+        let diagnostics = client_tools
+            .iter()
+            .find(|tool| tool.name == "diagnostics")
+            .unwrap();
+        let request = json!({"topic":"help","subject":"diagnostics"});
+        let help = fixture.structured("diagnostics", request).await;
+        assert_eq!(help["name"], "diagnostics");
+        let schema = json!(diagnostics.input_schema.as_ref());
+        assert_eq!(help["input_schema"], schema);
+        let count = client_tools.len();
+        let client_json = serialize_list_result(client_tools);
+        let server_tools = fixture.backend.refresh_catalog().await.unwrap().tools();
+        assert_eq!(client_json, serialize_list_result(server_tools));
+        let help_bytes = serde_json::to_vec(&help).unwrap().len();
+        (count, client_json.len(), help_bytes)
+    }
+
+    #[tokio::test]
+    async fn empty_session_tool_list_and_help_never_dispatch_to_native() {
+        let fixture = WireFixture::start().await;
+        let (count, list_bytes, help_bytes) = empty_catalog_metrics(&fixture).await;
+        assert_eq!(
+            (count, list_bytes, help_bytes),
+            empty_catalog_metrics(&fixture).await
+        );
+        assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
+        println!(
+            "fixture tools={count}; list JSON bytes={list_bytes}; help JSON bytes={help_bytes}"
+        );
+        fixture.shutdown().await;
+    }
+
     #[derive(Clone)]
     struct Native {
         calls: Arc<AtomicUsize>,
@@ -307,7 +464,7 @@ mod tests {
         }
 
         fn base_tools() -> Vec<Tool> {
-            vec![
+            let mut tools = vec![
                 native_tool(
                     "list_functions",
                     "function",
@@ -323,7 +480,46 @@ mod tests {
                     .unwrap()
                     .clone(),
                 ),
-            ]
+            ];
+            for name in [
+                "get_function_count",
+                "list_functions_enhanced",
+                "search_functions",
+                "search_functions_enhanced",
+            ] {
+                tools.push(native_tool(
+                    name,
+                    "function",
+                    json!({
+                        "project_id":{"type":"string"}, "program":{"type":"string"},
+                        "offset":{"type":"integer"}, "limit":{"type":"integer"}
+                    }),
+                    json!(["project_id", "program"]),
+                ));
+            }
+            for name in [
+                "get_function_callers",
+                "get_function_callees",
+                "get_xrefs_to",
+                "get_xrefs_from",
+            ] {
+                let category = if name.starts_with("get_function") {
+                    "function"
+                } else {
+                    "reference"
+                };
+                tools.push(native_tool(
+                    name,
+                    category,
+                    json!({
+                        "project_id":{"type":"string"}, "program":{"type":"string"},
+                        "name":{"type":"string"}, "address":{"type":"string"},
+                        "offset":{"type":"integer"}, "limit":{"type":"integer"}
+                    }),
+                    json!(["project_id", "program"]),
+                ));
+            }
+            tools
         }
 
         fn catalog_tools(&self) -> Vec<Tool> {
@@ -369,8 +565,37 @@ mod tests {
                     json!({"job_id":args["job_id"],"output":"{\"functions\": []}","state":"succeeded"}),
                 ));
             }
-            if request.name != "list_functions"
-                || !args.contains_key("program")
+            if matches!(
+                request.name.as_ref(),
+                "get_function_callers" | "get_function_callees"
+            ) {
+                if args.get("name").and_then(Value::as_str).is_none() {
+                    return CallToolResponse::Complete(CallToolResult::error(vec![
+                        ContentBlock::text("missing selector"),
+                    ]));
+                }
+                return CallToolResponse::Complete(CallToolResult::structured(json!({
+                    "functions":[{"function_name":"native_f", "address":"0x1000"}]
+                })));
+            }
+            if matches!(request.name.as_ref(), "get_xrefs_to" | "get_xrefs_from") {
+                if args.get("address").and_then(Value::as_str).is_none() {
+                    return CallToolResponse::Complete(CallToolResult::error(vec![
+                        ContentBlock::text("missing address"),
+                    ]));
+                }
+                return CallToolResponse::Complete(CallToolResult::structured(
+                    json!({"references":[]}),
+                ));
+            }
+            if !matches!(
+                request.name.as_ref(),
+                "list_functions_enhanced"
+                    | "search_functions"
+                    | "search_functions_enhanced"
+                    | "list_functions"
+                    | "get_function_count"
+            ) || !args.contains_key("program")
                 || !args.contains_key("project_id")
             {
                 return CallToolResponse::Complete(CallToolResult::error(vec![
@@ -544,20 +769,19 @@ mod tests {
 
         async fn assert_initial_catalog(&self) {
             let tools = self.client.peer().list_all_tools().await.unwrap();
-            assert!(tools.iter().any(|tool| tool.name == "list_actions"));
+            assert!(tools.iter().any(|tool| tool.name == "query_actions"));
             assert!(tools.iter().any(|tool| tool.name == "diagnostics"));
             assert!(!tools.iter().any(|tool| tool.name == "list_functions"));
+            assert!(tools.iter().any(|tool| tool.name == "job_query"));
+            assert!(!tools.iter().any(|tool| tool.name == "job_status"));
             assert!(!tools.iter().any(|tool| tool.name == "load_tool_group"));
             let missing = self
                 .structured(
                     "diagnostics",
-                    json!({"topic":"check","subject":"get_firmware_guid_relations"}),
+                    json!({"topic":"check","subject":"firmware_read"}),
                 )
                 .await;
-            assert_eq!(
-                missing["results"]["get_firmware_guid_relations"]["status"],
-                "not_found"
-            );
+            assert_eq!(missing["results"]["firmware_read"]["status"], "not_found");
         }
 
         async fn assert_retired_and_incomplete_calls_never_reach_native(&self) {
@@ -566,7 +790,19 @@ mod tests {
                 ("load_tool_group", json!({"group":"analysis"})),
                 ("list_tool_groups", json!({})),
                 ("check_tools", json!({"tools":"list_actions"})),
-                ("list_actions", json!({"project_id":"alpha"})),
+                ("query_actions", json!({"kind":"list","project_id":"alpha"})),
+                (
+                    "list_actions",
+                    json!({"project_id":"alpha","program":"a.elf"}),
+                ),
+                (
+                    "get_inbound_action_links",
+                    json!({"project_id":"alpha","program":"a.elf","action":"main"}),
+                ),
+                (
+                    "get_xrefs_to",
+                    json!({"project_id":"alpha","program":"a.elf","address":"mem:1000"}),
+                ),
             ];
             for (name, args) in rejected {
                 let response = self
@@ -589,7 +825,7 @@ mod tests {
                     json!({"topic":"search","subject":"firmware_guid_relations"}),
                 )
                 .await;
-            assert_eq!(found["matches"][0]["name"], "get_firmware_guid_relations");
+            assert_eq!(found["matches"][0]["name"], "firmware_read");
         }
 
         async fn assert_group_views(&self) {
@@ -611,20 +847,20 @@ mod tests {
                 .structured(
                     "diagnostics",
                     json!({
-                        "topic":"help", "subject":"get_firmware_guid_relations"
+                        "topic":"help", "subject":"firmware_read",
+                        "operation":"get_firmware_guid_relations"
                     }),
                 )
                 .await;
             assert_eq!(help["owner"], "ghidra");
-            assert_eq!(help["name"], "get_firmware_guid_relations");
+            assert_eq!(help["family"], "firmware_read");
+            assert_eq!(help["operation_id"], "get_firmware_guid_relations");
         }
 
         fn contains_guid_tool(group: &Value) -> bool {
-            group["tools"].as_array().is_some_and(|tools| {
-                tools
-                    .iter()
-                    .any(|tool| tool == "get_firmware_guid_relations")
-            })
+            group["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool == "firmware_read"))
         }
 
         async fn assert_catalog_removed_without_native_dispatch(&self) {
@@ -632,25 +868,22 @@ mod tests {
             let removed = self
                 .structured(
                     "diagnostics",
-                    json!({"topic":"check","subject":"get_firmware_guid_relations"}),
+                    json!({"topic":"check","subject":"firmware_read"}),
                 )
                 .await;
-            assert_eq!(
-                removed["results"]["get_firmware_guid_relations"]["status"],
-                "not_found"
-            );
+            assert_eq!(removed["results"]["firmware_read"]["status"], "not_found");
             assert_eq!(self.native.calls.load(Ordering::SeqCst), 0);
         }
 
         async fn assert_concurrent_native_forwarding(&self) {
             let (a, b) = tokio::join!(
                 self.invoke(
-                    "list_actions",
-                    json!({"project_id":"alpha","program":"a.elf"})
+                    "query_actions",
+                    json!({"kind":"list","project_id":"alpha","program":"a.elf"})
                 ),
                 self.invoke(
-                    "list_actions",
-                    json!({"project_id":"beta","program":"b.elf"})
+                    "query_actions",
+                    json!({"kind":"list","project_id":"beta","program":"b.elf"})
                 ),
             );
             Self::assert_forwarded_actions(a, b);
@@ -669,9 +902,42 @@ mod tests {
             );
         }
 
+        async fn assert_read_only_reference_families(&self) {
+            let call = self.structured("query_action_links", json!({
+                "project_id":"alpha", "program":"a.elf", "direction":"inbound", "action":"main"
+            })).await;
+            assert_eq!(call["actions"][0]["action_name"], "native_f");
+            let refs = self
+                .structured(
+                    "query_references",
+                    json!({
+                        "project_id":"alpha", "program":"a.elf",
+                        "direction":"outbound", "address":"mem:1000"
+                    }),
+                )
+                .await;
+            assert!(refs.is_object());
+            let called = self.native.calls.load(Ordering::SeqCst);
+            let invalid = self
+                .client
+                .peer()
+                .call_tool(Self::request(
+                    "query_action_links",
+                    json!({
+                        "project_id":"alpha","program":"a.elf","direction":"wrong","action":"main"
+                    }),
+                ))
+                .await;
+            assert!(invalid.is_err() || invalid.is_ok_and(|value| value.is_error == Some(true)));
+            assert_eq!(self.native.calls.load(Ordering::SeqCst), called);
+        }
+
         async fn assert_opaque_jobs_and_native_name_denial(&self) {
             let status = self
-                .structured("job_status", json!({"job_id":"test-job"}))
+                .structured(
+                    "job_query",
+                    json!({"operation":"job_status","job_id":"test-job"}),
+                )
                 .await;
             assert_eq!(status["output"], "{\"functions\": []}");
             let denied = self
@@ -698,6 +964,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_and_standard_facades_use_same_native_owner_without_cross_talk() {
+        let native = Native::new();
+        let router = private_mcp_router(
+            native.clone(),
+            service_identity("ghidra"),
+            "test".into(),
+            PrivateMcpSettings::from_csv(None, None),
+        );
+        let (url, native_task) = serve_loopback(router).await;
+        let command = Backend::new(url.clone()).unwrap();
+        let standard = Backend::with_mode(url, VocabularyMode::Standard).unwrap();
+        let (mut client_a, task_a) = start_public(command.clone()).await;
+        let (mut client_b, task_b) = start_public(standard.clone()).await;
+        let names_a = client_a.peer().list_all_tools().await.unwrap();
+        let names_b = client_b.peer().list_all_tools().await.unwrap();
+        assert!(names_a.iter().any(|tool| tool.name == "query_actions"));
+        assert!(!names_a.iter().any(|tool| tool.name == "query_functions"));
+        assert!(names_b.iter().any(|tool| tool.name == "query_functions"));
+        assert!(!names_b.iter().any(|tool| tool.name == "query_actions"));
+        let args = json!({"kind":"list","project_id":"alpha","program":"a.elf"});
+        let request_a = CallToolRequestParams::new("query_actions")
+            .with_arguments(args.as_object().unwrap().clone());
+        let request_b = CallToolRequestParams::new("query_functions")
+            .with_arguments(args.as_object().unwrap().clone());
+        let (a, b) = tokio::join!(
+            client_a.peer().call_tool(request_a),
+            client_b.peer().call_tool(request_b)
+        );
+        assert_eq!(
+            a.unwrap().structured_content.unwrap()["actions"][0]["action_name"],
+            "native_f"
+        );
+        assert_eq!(
+            b.unwrap().structured_content.unwrap()["functions"][0]["function_name"],
+            "native_f"
+        );
+        assert_eq!(native.calls.load(Ordering::SeqCst), 2);
+        let _ = client_a.close_with_timeout(Duration::from_secs(2)).await;
+        let _ = client_b.close_with_timeout(Duration::from_secs(2)).await;
+        command.close().await;
+        standard.close().await;
+        task_a.abort();
+        task_b.abort();
+        native_task.abort();
+    }
+
+    #[tokio::test]
     async fn two_independent_mcp_services_forward_once_and_keep_concurrency() {
         let fixture = WireFixture::start().await;
         fixture.assert_initial_catalog().await;
@@ -711,6 +1024,7 @@ mod tests {
             .await;
         fixture.assert_concurrent_native_forwarding().await;
         fixture.assert_opaque_jobs_and_native_name_denial().await;
+        fixture.assert_read_only_reference_families().await;
         fixture.shutdown().await;
     }
 }

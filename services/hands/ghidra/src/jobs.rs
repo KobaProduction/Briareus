@@ -87,6 +87,12 @@ struct Record {
     durable_export: Option<Value>,
     native_termination_confirmed: bool,
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_spec: Option<CrossProjectCopyJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_progress: Option<Value>,
 }
 impl Record {
     fn output_budget(&self) -> usize {
@@ -462,6 +468,182 @@ pub struct BehaviorJob {
     #[serde(default = "default_action_timeout")]
     pub timeout_seconds: u64,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferMode {
+    #[default]
+    Copy,
+    Move,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossProjectCopyJob {
+    pub job_id: String,
+    pub source_project_id: String,
+    pub destination_project_id: String,
+    pub source_program_path: String,
+    pub target_folder: String,
+    pub target_name: String,
+    #[serde(default)]
+    pub mode: TransferMode,
+}
+
+fn safe_transfer_path(path: &str, folder: bool) -> bool {
+    if !path.starts_with('/') || path.len() > 4096 {
+        return false;
+    }
+    if path == "/" {
+        return folder;
+    }
+    path[1..].split('/').all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment.len() <= 255
+            && !segment.contains('\\')
+            && !segment.chars().any(char::is_control)
+    })
+}
+
+fn safe_transfer_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !matches!(name, "." | "..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.chars().any(char::is_control)
+}
+
+fn validate_copy_spec(spec: &CrossProjectCopyJob) -> Result<Uuid, EngineError> {
+    let id = job_id(&spec.job_id)?;
+    if spec.source_project_id.is_empty()
+        || spec.destination_project_id.is_empty()
+        || spec.source_project_id == spec.destination_project_id
+        || !safe_transfer_path(&spec.source_program_path, false)
+        || !safe_transfer_path(&spec.target_folder, true)
+        || !safe_transfer_name(&spec.target_name)
+    {
+        return Err(EngineError::Invalid("Invalid cross-project copy selectors"));
+    }
+    Ok(id)
+}
+
+fn copy_work(
+    spec: CrossProjectCopyJob,
+    transfers: crate::transfer::Transfers,
+) -> Result<Work, EngineError> {
+    let id = validate_copy_spec(&spec)?;
+    let source = spec.source_project_id.clone();
+    let program = spec.source_program_path.clone();
+    Ok(Work {
+        id,
+        project: source,
+        program,
+        request: NativeRequest {
+            method: Method::GET,
+            path: "/cross_project_copy".into(),
+            query: BTreeMap::new(),
+            body: None,
+            timeout: Duration::from_secs(1800),
+        },
+        script: false,
+        source: None,
+        project_analysis: None,
+        dependency_selection: None,
+        transfers: Some(transfers),
+        resume: None,
+        cross_copy: Some(spec),
+    })
+}
+
+fn domain_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or(
+        "/",
+        |(parent, _)| if parent.is_empty() { "/" } else { parent },
+    )
+}
+
+fn domain_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn destination_path(folder: &str, name: &str) -> String {
+    if folder == "/" {
+        format!("/{name}")
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+async fn exact_project_listing(
+    pool: &ProjectPool,
+    id: &str,
+    folder: &str,
+) -> Result<Value, EngineError> {
+    let query = BTreeMap::from([("folder".into(), folder.to_owned())]);
+    pool.call(
+        id,
+        crate::engine::NativeCall::get("/list_project_files", &query, Duration::from_secs(60)),
+    )
+    .await
+}
+
+fn matching_project_files<'a>(list: &'a Value, path: &str) -> Result<Vec<&'a Value>, EngineError> {
+    let files = list["files"]
+        .as_array()
+        .ok_or(EngineError::InvalidResponse)?;
+    let name = domain_name(path);
+    Ok(files
+        .iter()
+        .filter(|file| file["name"] == name && file["path"] == path)
+        .collect())
+}
+
+fn confirmed_copy_digest<'a>(export: &'a Value, workspace: &str) -> Result<&'a str, EngineError> {
+    let digest = export["sha256"]
+        .as_str()
+        .ok_or(EngineError::InvalidResponse)?;
+    if export["path"] != workspace
+        || digest.len() != 64
+        || !digest.bytes().all(|v| v.is_ascii_hexdigit())
+        || export["size_bytes"].as_u64().is_none_or(|v| v == 0)
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok(digest)
+}
+
+fn verified_copy_import(
+    copy: &CrossProjectCopyJob,
+    output: &Value,
+    digest: &str,
+) -> Result<(), EngineError> {
+    if output["sha256"] != digest
+        || output["result"]["success"] != true
+        || output["result"]["program"] != copy.target_name
+        || output["result"]["folder"] != copy.target_folder
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    Ok(())
+}
+
+fn copy_proof(spec: &CrossProjectCopyJob, export: &Value, imported: &Value, path: &str) -> Value {
+    json!({
+        "success":true,"copy_stage_complete":true,
+        "source_project_id":spec.source_project_id,
+        "destination_project_id":spec.destination_project_id,
+        "source_program_path":spec.source_program_path,"destination_path":path,
+        "transfer_sha256":export["sha256"],"import_sha256":imported["sha256"],
+        "destination_readback_verified":true,"source_still_present":true,
+        "content_identity_verified":false,"source_deletion_performed":false,
+        "move_complete":false,
+        "source_deletion_requires_separate_authorization":spec.mode==TransferMode::Move,
+        "note":"GZF transport, destination listing and matching content type verified; full native program content equivalence not proven"
+    })
+}
 fn default_action_timeout() -> u64 {
     60
 }
@@ -522,6 +704,7 @@ struct Work {
     dependency_selection: Option<DependencySelection>,
     transfers: Option<crate::transfer::Transfers>,
     resume: Option<ResumePlan>,
+    cross_copy: Option<CrossProjectCopyJob>,
 }
 impl Work {
     fn fingerprint(&self) -> Result<String, EngineError> {
@@ -531,6 +714,9 @@ impl Work {
         });
         if let Some(spec) = &self.project_analysis {
             identity["project_analysis"] = serde_json::to_value(spec).map_err(|_| storage())?;
+        }
+        if let Some(spec) = &self.cross_copy {
+            identity["cross_copy"] = serde_json::to_value(spec).map_err(|_| storage())?;
         }
         if let Some(source) = &self.source {
             identity["script_source"] = serde_json::to_value(source).map_err(|_| storage())?;
@@ -1005,6 +1191,7 @@ fn analysis_work(
         dependency_selection: None,
         transfers,
         resume: None,
+        cross_copy: None,
     }
 }
 
@@ -1106,6 +1293,7 @@ fn stored_script_work(
         dependency_selection: None,
         transfers: None,
         resume: None,
+        cross_copy: None,
         request,
     })
 }
@@ -1157,6 +1345,7 @@ fn script_work(
         dependency_selection: None,
         transfers: None,
         resume: None,
+        cross_copy: None,
     })
 }
 
@@ -1187,6 +1376,7 @@ fn behavior_work(args: BehaviorJob) -> Result<Work, EngineError> {
         dependency_selection: None,
         transfers: None,
         resume: None,
+        cross_copy: None,
     })
 }
 
@@ -1226,13 +1416,25 @@ fn admit_job_capacity(journal: &Journal, work: &Work) -> Result<(), EngineError>
 }
 
 fn admit_project_ownership(journal: &Journal, work: &Work) -> Result<(), EngineError> {
-    if journal
+    let source = &work.project;
+    let destination = work
+        .cross_copy
+        .as_ref()
+        .map(|copy| copy.destination_project_id.as_str());
+    let busy = journal
         .records
         .values()
-        .any(|record| record.project_id == work.project && active_job(record))
-    {
+        .filter(|record| active_job(record))
+        .any(|record| {
+            let current = record.project_id.as_str();
+            let other = record.destination_project_id.as_deref();
+            current == source
+                || other == Some(source.as_str())
+                || destination.is_some_and(|target| target == current || other == Some(target))
+        });
+    if busy {
         return Err(EngineError::CallerRejected(
-            "Project has an active or unconfirmed managed job".into(),
+            "Source or destination project has an active or unconfirmed managed job".into(),
         ));
     }
     admit_script_ownership(journal, work)
@@ -1250,6 +1452,16 @@ fn validate_work(work: &Work) -> Result<(), EngineError> {
     {
         return Err(EngineError::Invalid("project_id and program required"));
     }
+    if let Some(copy) = &work.cross_copy {
+        validate_copy_spec(copy)?;
+        if copy.source_project_id != work.project
+            || copy.source_program_path != work.program
+            || work.transfers.is_none()
+            || work.project_analysis.is_some()
+        {
+            return Err(EngineError::Invalid("Invalid managed cross-project copy"));
+        }
+    }
     Ok(())
 }
 
@@ -1258,6 +1470,11 @@ fn accepted_record(work: &Work, fingerprint: String) -> Record {
     record.script_source = work.source.clone();
     record.project_spec = work.project_analysis.clone();
     record.dependency_selection = work.dependency_selection.clone();
+    record.transfer_spec = work.cross_copy.clone();
+    record.destination_project_id = work
+        .cross_copy
+        .as_ref()
+        .map(|spec| spec.destination_project_id.clone());
     record.project_progress = work.project_analysis.as_ref().map(|_| Progress {
         stage: "accepted".into(),
         ..Default::default()
@@ -1266,7 +1483,9 @@ fn accepted_record(work: &Work, fingerprint: String) -> Record {
 }
 
 fn base_record(work: &Work, fingerprint: String) -> Record {
-    let operation = if work.project_analysis.is_some() {
+    let operation = if work.cross_copy.is_some() {
+        "cross_project_copy"
+    } else if work.project_analysis.is_some() {
         "project_analysis"
     } else if work.script {
         "script"
@@ -1559,6 +1778,39 @@ fn restart_generation_confirmed(
         ));
     }
     Ok(())
+}
+
+fn cross_copy_generations_confirmed(
+    supervisor: Option<&crate::supervisor::Supervisor>,
+    record: &Record,
+) -> Result<bool, EngineError> {
+    let Some(supervisor) = supervisor else {
+        return Ok(false);
+    };
+    let Some(stages) = record.transfer_progress.as_ref().and_then(Value::as_object) else {
+        return Ok(false);
+    };
+    let mut found = false;
+    for stage in ["worker_source", "worker_destination"] {
+        let Some(snapshot) = stages.get(stage) else {
+            continue;
+        };
+        let index = snapshot["worker_index"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or(EngineError::InvalidResponse)?;
+        let old = snapshot["worker_pid"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(EngineError::InvalidResponse)?;
+        let current = supervisor.pid(index)?;
+        let stopped = supervisor.stopped(index)?;
+        if !(stopped && current.is_none()) && current.is_none_or(|pid| pid == old) {
+            return Ok(false);
+        }
+        found = true;
+    }
+    Ok(found)
 }
 
 fn confirm_termination(record: &mut Record) {
@@ -1919,6 +2171,13 @@ impl Jobs {
             .cloned()
             .collect::<Vec<_>>();
         for mut record in pending {
+            if record.operation == "cross_project_copy" {
+                if cross_copy_generations_confirmed(self.supervisor.as_ref(), &record)? {
+                    confirm_termination(&mut record);
+                    journal.put(record)?;
+                }
+                continue;
+            }
             restart_generation_confirmed(self.supervisor.as_ref(), &record)?;
             confirm_termination(&mut record);
             journal.put(record)?;
@@ -1930,10 +2189,10 @@ impl Jobs {
         if journal.failed {
             return Err(storage());
         }
-        Ok(journal.records.values().any(|r| {
-            r.project_id == project
-                && (!r.state.terminal()
-                    || r.state == State::OutcomeUnknown && !r.native_termination_confirmed)
+        Ok(journal.records.values().any(|record| {
+            (record.project_id == project
+                || record.destination_project_id.as_deref() == Some(project))
+                && active_job(record)
         }))
     }
     pub fn status(&self, id: &str) -> Result<Value, EngineError> {
@@ -2223,6 +2482,234 @@ impl Jobs {
         Ok(record.public())
     }
 
+    pub async fn start_cross_project_copy(
+        &self,
+        pool: &ProjectPool,
+        spec: CrossProjectCopyJob,
+        transfers: crate::transfer::Transfers,
+    ) -> Result<Value, EngineError> {
+        let work = copy_work(spec, transfers)?;
+        self.start(pool, work).await
+    }
+
+    fn transfer_stage(&self, id: Uuid, stage: &str, evidence: Value) -> Result<(), EngineError> {
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
+        let mut progress = record.transfer_progress.take().unwrap_or_else(|| json!({}));
+        if !progress.is_object() {
+            return Err(storage());
+        }
+        progress[stage] = evidence;
+        record.transfer_progress = Some(progress);
+        if stage != "admitted" {
+            record.state = State::Running;
+        }
+        record.updated_at_ms = now();
+        journal.put(record)
+    }
+
+    fn snapshot_held_worker(
+        &self,
+        work_id: Uuid,
+        lease: &ProjectLease<'_>,
+        project: &str,
+        stage: &str,
+    ) -> Result<(), EngineError> {
+        let supervisor = self.supervisor.as_ref().ok_or(EngineError::Invalid(
+            "Verified native worker supervisor required for durable cross-project copy",
+        ))?;
+        let index = lease.worker_index();
+        let pid = supervisor.pid(index)?.ok_or(EngineError::Invalid(
+            "Cannot identify native worker process before cross-project transfer",
+        ))?;
+        self.transfer_stage(
+            work_id,
+            stage,
+            json!({
+                "project_id":project,"worker_index":index,"worker_pid":pid
+            }),
+        )
+    }
+
+    async fn run_cross_copy(
+        &self,
+        pool: &ProjectPool,
+        work: &Work,
+        spec: &CrossProjectCopyJob,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<Value, EngineError> {
+        self.transfer_stage(
+            work.id,
+            "admitted",
+            json!({
+                "source":spec.source_project_id,"destination":spec.destination_project_id,
+                "source_path":spec.source_program_path,"target_folder":spec.target_folder,
+                "target_name":spec.target_name
+            }),
+        )?;
+        self.cross_copy_preflight(pool, spec).await?;
+        if *cancel.borrow() {
+            return Err(EngineError::Invalid("Copy cancelled before export"));
+        }
+        let (workspace, export) = self.cross_copy_export(pool, work, spec).await?;
+        if *cancel.borrow() {
+            return Err(EngineError::Invalid("Copy cancelled before import"));
+        }
+        let imported = self
+            .cross_copy_import(pool, work, spec, &workspace, &export)
+            .await?;
+        let proof = self
+            .cross_copy_readback(pool, work, spec, &imported, &export)
+            .await?;
+        Ok(proof)
+    }
+
+    async fn cross_copy_preflight(
+        &self,
+        pool: &ProjectPool,
+        spec: &CrossProjectCopyJob,
+    ) -> Result<(), EngineError> {
+        let folder = domain_parent(&spec.source_program_path);
+        let source = exact_project_listing(pool, &spec.source_project_id, folder).await?;
+        let source_files = matching_project_files(&source, &spec.source_program_path)?;
+        if source_files.len() != 1 {
+            return Err(EngineError::Invalid(
+                "Exact source program path unavailable",
+            ));
+        }
+        let source_type = source_files[0]["content_type"]
+            .as_str()
+            .ok_or(EngineError::InvalidResponse)?;
+        if !source_type.to_ascii_lowercase().contains("program") {
+            return Err(EngineError::Invalid(
+                "Source is not a native Ghidra program",
+            ));
+        }
+        self.cross_copy_empty_target(pool, spec).await?;
+        Ok(())
+    }
+
+    async fn cross_copy_empty_target(
+        &self,
+        pool: &ProjectPool,
+        spec: &CrossProjectCopyJob,
+    ) -> Result<(), EngineError> {
+        let listing =
+            exact_project_listing(pool, &spec.destination_project_id, &spec.target_folder).await?;
+        let path = destination_path(&spec.target_folder, &spec.target_name);
+        if !matching_project_files(&listing, &path)?.is_empty() {
+            return Err(EngineError::CallerRejected(
+                "Destination already exists; cross-project copy never overwrites".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn cross_copy_export(
+        &self,
+        pool: &ProjectPool,
+        work: &Work,
+        spec: &CrossProjectCopyJob,
+    ) -> Result<(String, Value), EngineError> {
+        let workspace = format!("cross-project-transfers/{}.gzf", work.id);
+        let transfers = work
+            .transfers
+            .as_ref()
+            .ok_or(EngineError::Invalid("workspace transfer unavailable"))?;
+        let mut lease = pool.lease(&spec.source_project_id).await?;
+        self.snapshot_held_worker(work.id, &lease, &spec.source_project_id, "worker_source")?;
+        let export = transfers
+            .export_program_leased(
+                &mut lease,
+                crate::transfer::ExportProgram {
+                    project_id: spec.source_project_id.clone(),
+                    program_name: spec.source_program_path.clone(),
+                    workspace_path: workspace.clone(),
+                    overwrite: false,
+                },
+            )
+            .await?;
+        confirmed_copy_digest(&export, &workspace)?;
+        self.transfer_stage(work.id, "export", export.clone())?;
+        Ok((workspace, export))
+    }
+
+    async fn cross_copy_import(
+        &self,
+        pool: &ProjectPool,
+        work: &Work,
+        spec: &CrossProjectCopyJob,
+        workspace: &str,
+        export: &Value,
+    ) -> Result<Value, EngineError> {
+        let transfers = work
+            .transfers
+            .as_ref()
+            .ok_or(EngineError::Invalid("workspace transfer unavailable"))?;
+        let digest = confirmed_copy_digest(export, workspace)?;
+        let mut lease = pool.lease(&spec.destination_project_id).await?;
+        self.snapshot_held_worker(
+            work.id,
+            &lease,
+            &spec.destination_project_id,
+            "worker_destination",
+        )?;
+        let response = transfers
+            .import_program_leased(
+                &mut lease,
+                crate::transfer::ImportProgram {
+                    project_id: spec.destination_project_id.clone(),
+                    workspace_path: workspace.into(),
+                    target_folder: spec.target_folder.clone(),
+                    target_name: spec.target_name.clone(),
+                    overwrite: false,
+                },
+            )
+            .await?;
+        verified_copy_import(spec, &response, digest).map_err(|_| EngineError::OutcomeUnknown)?;
+        self.transfer_stage(work.id, "import", response.clone())?;
+        Ok(response)
+    }
+
+    async fn cross_copy_readback(
+        &self,
+        pool: &ProjectPool,
+        work: &Work,
+        spec: &CrossProjectCopyJob,
+        imported: &Value,
+        export: &Value,
+    ) -> Result<Value, EngineError> {
+        let target_path = destination_path(&spec.target_folder, &spec.target_name);
+        let readback = self
+            .read_copy_inventory(pool, spec, &target_path)
+            .await
+            .map_err(|_| EngineError::OutcomeUnknown)?;
+        if !readback {
+            return Err(EngineError::OutcomeUnknown);
+        }
+        let proof = copy_proof(spec, export, imported, &target_path);
+        self.transfer_stage(work.id, "readback", proof.clone())?;
+        Ok(proof)
+    }
+
+    async fn read_copy_inventory(
+        &self,
+        pool: &ProjectPool,
+        spec: &CrossProjectCopyJob,
+        path: &str,
+    ) -> Result<bool, EngineError> {
+        let target =
+            exact_project_listing(pool, &spec.destination_project_id, &spec.target_folder).await?;
+        let destination = matching_project_files(&target, path)?;
+        if destination.len() != 1 {
+            return Ok(false);
+        }
+        let folder = domain_parent(&spec.source_program_path);
+        let source = exact_project_listing(pool, &spec.source_project_id, folder).await?;
+        let original = matching_project_files(&source, &spec.source_program_path)?;
+        Ok(original.len() == 1 && original[0]["content_type"] == destination[0]["content_type"])
+    }
+
     async fn execute(&self, pool: ProjectPool, work: Work, mut cancel: watch::Receiver<bool>) {
         let result = self.run(&pool, &work, &mut cancel).await;
         let Ok(mut journal) = self.journal.lock() else {
@@ -2288,6 +2775,9 @@ impl Jobs {
         if *cancel.borrow() {
             return Err(EngineError::Invalid("job cancelled before dispatch"));
         }
+        if let Some(copy) = &work.cross_copy {
+            return self.run_cross_copy(pool, work, copy, cancel).await;
+        }
         let _script = if work.script {
             Some(
                 self.script_gate
@@ -2337,6 +2827,18 @@ impl Jobs {
         let mut journal = self.journal.lock().map_err(|_| storage())?;
         for mut record in worker_pending_records(&journal, index) {
             if worker_generation_changed(&record, pid, stopped) {
+                confirm_termination(&mut record);
+                journal.put(record)?;
+            }
+        }
+        let pending = journal
+            .records
+            .values()
+            .filter(|r| r.operation == "cross_project_copy" && unresolved_record(r))
+            .cloned()
+            .collect::<Vec<_>>();
+        for mut record in pending {
+            if cross_copy_generations_confirmed(Some(supervisor), &record)? {
                 confirm_termination(&mut record);
                 journal.put(record)?;
             }
@@ -2438,5 +2940,81 @@ mod corpus_journal_tests {
         let (id, expected, digest) = stored_corpus(dir.path());
         let jobs = Jobs::open(dir.path(), None, false).unwrap();
         verify_corpus(&jobs, id, &expected, &digest);
+    }
+
+    #[test]
+    fn cross_project_selectors_never_accept_overlap_or_traversal() {
+        let id = Uuid::new_v4().to_string();
+        let base = CrossProjectCopyJob {
+            job_id: id,
+            source_project_id: "ghp_source".into(),
+            destination_project_id: "ghp_target".into(),
+            source_program_path: "/firmware/program".into(),
+            target_folder: "/renamed".into(),
+            target_name: "program_copy".into(),
+            mode: TransferMode::Copy,
+        };
+        assert!(validate_copy_spec(&base).is_ok());
+        let mut same = base.clone();
+        same.destination_project_id = "ghp_source".into();
+        assert!(validate_copy_spec(&same).is_err());
+        let mut path = base.clone();
+        path.source_program_path = "/../../etc/shadow".into();
+        assert!(validate_copy_spec(&path).is_err());
+        let mut target = base.clone();
+        target.target_name = "../escape".into();
+        assert!(validate_copy_spec(&target).is_err());
+    }
+
+    #[test]
+    fn cross_project_copy_receipt_never_claims_move_or_content_proof() {
+        let spec = CrossProjectCopyJob {
+            job_id: Uuid::new_v4().to_string(),
+            source_project_id: "s".into(),
+            destination_project_id: "d".into(),
+            source_program_path: "/a".into(),
+            target_folder: "/".into(),
+            target_name: "b".into(),
+            mode: TransferMode::Move,
+        };
+        let export = json!({"sha256":"a".repeat(64),"path":"cross-project-transfers/foo.gzf","size_bytes":10});
+        let imported =
+            json!({"sha256":"a".repeat(64),"result":{"success":true,"folder":"/","program":"b"}});
+        assert!(confirmed_copy_digest(&export, "cross-project-transfers/foo.gzf").is_ok());
+        assert!(verified_copy_import(&spec, &imported, export["sha256"].as_str().unwrap()).is_ok());
+        let proof = copy_proof(&spec, &export, &imported, "/b");
+        assert_eq!(proof["success"], true);
+        assert_eq!(proof["copy_stage_complete"], true);
+        assert_eq!(proof["source_deletion_performed"], false);
+        assert_eq!(proof["move_complete"], false);
+        assert_eq!(proof["content_identity_verified"], false);
+    }
+
+    #[test]
+    fn interrupted_cross_project_copy_fences_source_and_destination_without_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut journal = Journal::open(root.path()).unwrap();
+        let record = Record {
+            job_id: id,
+            project_id: "ghp_origin".into(),
+            destination_project_id: Some("ghp_dest".into()),
+            operation: "cross_project_copy".into(),
+            state: State::OutcomeUnknown,
+            native_termination_confirmed: false,
+            fingerprint: "immutable-fixture".into(),
+            ..Default::default()
+        };
+        journal.put(record).unwrap();
+        drop(journal);
+        let jobs = Jobs::open(root.path(), None, false).unwrap();
+        jobs.reconcile_restart().unwrap();
+        assert!(jobs.ensure_project_available("ghp_origin").is_err());
+        assert!(jobs.ensure_project_available("ghp_dest").is_err());
+        assert!(jobs.ensure_project_available("unrelated").is_ok());
+        assert_eq!(
+            jobs.status(&id.to_string()).unwrap()["state"],
+            "outcome_unknown"
+        );
     }
 }

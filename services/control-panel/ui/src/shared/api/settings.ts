@@ -60,7 +60,16 @@ export interface SettingsState {
   analysis_error: string
 }
 
+export type AnalysisVocabulary = "command" | "standard"
+export interface AnalysisVocabularySnapshot { revision: number; vocabulary: AnalysisVocabulary }
+export interface AnalysisVocabularyUpdate {
+  expected_revision: number
+  vocabulary: AnalysisVocabulary
+}
+
 export const settingsApi = {
+  analysisVocabulary: (): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary"),
+  updateAnalysisVocabulary: (payload: AnalysisVocabularyUpdate): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary", { method: "PUT", body: jsonBody(payload) }),
   signozPolicy: (): Promise<SignozPolicy> => request("/api/settings/signoz"),
   updateSignozPolicy: (payload: SignozPolicy): Promise<SignozPolicy> => request("/api/settings/signoz", { method: "PUT", body: jsonBody(payload) }),
   grafanaPolicy: (): Promise<GrafanaPolicySnapshot> => request("/api/settings/grafana"),

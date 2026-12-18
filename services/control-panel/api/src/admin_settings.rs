@@ -1,3 +1,5 @@
+mod analysis_vocabulary;
+
 use crate::{
     admin::{AdminState, ApiError},
     policies::{
@@ -37,10 +39,13 @@ async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
     }
     let (tool, arguments) = match idle {
         Some(seconds) => (
-            "set_project_idle_timeout",
-            json!({"idle_timeout_seconds":seconds}),
+            "worker_control",
+            json!({"operation":"set_project_idle_timeout","idle_timeout_seconds":seconds}),
         ),
-        None => ("project_session_settings", json!({})),
+        None => (
+            "project_read",
+            json!({"operation":"project_session_settings"}),
+        ),
     };
     let value = s.hands.call("analysis-g", tool, arguments).await?;
     if !value.is_object() || value["idle_timeout_seconds"].as_f64().is_none() {
@@ -187,6 +192,10 @@ pub fn routes() -> Router<AdminState> {
             get(grafana).put(grafana_update),
         )
         .route("/admin/api/settings/signoz", get(signoz).put(signoz_update))
+        .route(
+            "/admin/api/settings/analysis-vocabulary",
+            get(analysis_vocabulary_read).put(analysis_vocabulary_update),
+        )
 }
 async fn settings(State(s): State<AdminState>) -> Result<Json<Settings>, ApiError> {
     Ok(Json(snapshot(&s).await?))
@@ -537,6 +546,28 @@ async fn grafana_update(
     crate::admin::Input(p): crate::admin::Input<briareus_grafana_policy::PolicyUpdate>,
 ) -> Result<Json<briareus_grafana_policy::Snapshot>, ApiError> {
     Ok(Json(s.core.grafana_policy.update(p).await?))
+}
+
+async fn analysis_vocabulary_read(
+    State(s): State<AdminState>,
+) -> Result<Json<analysis_vocabulary::Snapshot>, ApiError> {
+    Ok(Json(analysis_vocabulary::read(&s.core.token).await?))
+}
+
+async fn analysis_vocabulary_update(
+    State(s): State<AdminState>,
+    crate::admin::Input(input): crate::admin::Input<analysis_vocabulary::Update>,
+) -> Result<Json<analysis_vocabulary::Snapshot>, ApiError> {
+    let saved = analysis_vocabulary::update(&s.core.token, input).await?;
+    s.publish(
+        "management.events",
+        "analysis.vocabulary.updated",
+        json!({
+            "revision":saved.revision, "vocabulary":saved.vocabulary
+        }),
+    )
+    .await;
+    Ok(Json(saved))
 }
 fn signoz_projection(p: SignozRuntimePolicy) -> Result<SignozPolicy, ApiError> {
     serde_json::from_value(serde_json::to_value(p).map_err(|_| ApiError::unavailable())?)

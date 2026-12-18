@@ -1,9 +1,19 @@
 //! Analyzer-G composition root; Gateway remains the public authorization owner.
+mod analysis_job;
+mod annotations;
 mod backend;
 mod catalog;
+mod confidence;
 mod config;
+mod families;
+mod hashes;
 mod mcp;
+mod operations;
+mod query;
+mod references;
 mod runtime;
+mod scripts;
+mod settings;
 mod vocabulary;
 
 use crate::{config::Config, runtime::AnalyzerRuntime};
