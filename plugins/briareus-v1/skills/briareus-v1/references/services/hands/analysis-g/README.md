@@ -9,9 +9,21 @@ Ghidra storage. Its existing service identity and public MCP route remain
 - `backend.rs`: bounded MCP transport to the actual Ghidra Hand endpoint
   selected by `GHIDRA_MCP_URL` (default
   `http://ghidra-mcp-hand:8000/mcp`). No automatic replay of native calls.
-- `catalog.rs` and `vocabulary.rs`: semantic projection of the native tool
-  catalog, argument names, group names and structured result keys.
+- `operations.rs` and `native-operations.txt`: baseline 251 native Ghidra
+  capabilities are **private inventory**, never a publishing allowlist.
+  `families.rs` and `public-families.txt` own the explicit mapped native
+  routes and smaller typed public semantic family registry, including
+  Ghidra-owned project transfer paths. Other routes
+  are deliberately specialized, retired, or internal-only. New native
+  descriptors are **never** automatically published.
+- `catalog.rs`, `query.rs`, `references.rs`, `analysis_job.rs`,
+  `annotations.rs`, `hashes.rs`, `scripts.rs` and `vocabulary.rs`: closed-enum typed public operations, native routing,
+  command/standard projections and full native job-option translation.
   Code, paths, data, symbols and retained job output are not rewritten.
+- `settings.rs`: owner-persisted revisioned vocabulary selection in the
+  `analysis_g` PostgreSQL schema, with an authenticated private management
+  endpoint. Control Panel is an optional administration client, not a runtime
+  dependency.
 - `mcp.rs`: public forwarding, caller-facing result/error projection,
   native telemetry; Gateway owns public MCP invocation audit, not this Hand.
 - `runtime.rs`: resource composition, upstream catalog readiness, private
@@ -20,24 +32,108 @@ Ghidra storage. Its existing service identity and public MCP route remain
   telemetry settings, private listener address and application entrypoint.
 
 Ghidra Hand exposes native names through its ordinary `/mcp`.
-Analyzer-G maps those names, for example `list_functions` to
-`list_actions`, without exposing an additional native MCP endpoint.
-Project lifecycle, transfer, supervisor and job APIs are forwarded to
-the sole Ghidra owner. Read-only catalog search, vocabulary and capability
-inspection are exposed through `diagnostics(topic, subject?, limit?)`:
-`topic=capabilities|vocabulary|help|search|check`. `help` accepts an exact
-published tool name; `search` accepts a bounded query; `check` accepts a
-comma-separated list of names. The previous `search_tools`, `check_tools`,
+Analyzer-G publishes a typed `query_actions` (command mode) or
+`query_functions` (standard mode) for bounded function listing, filtering,
+pagination and counts, replacing native list/count/search variants. Function
+call links and address references remain separate read families,
+`query_action_links|query_function_calls` and `query_references`,
+with explicit direction, program and project. `action_behavior` (standard: `function_behavior`), `project_read`,
+`project_session`, `program_read`, `type_read`, `type_edit`, `job_query`
+and other explicit read/write families contain closed `operation` enums.
+Their published schemas merge only the recognized fields; the exact
+variant's schema is returned by
+`diagnostics(topic="help",subject="action_behavior",operation="get_high_level_behavior_view")`.
+Every call is validated against that original variant schema before native
+forwarding. A native operation is not public merely because it appears in the
+known inventory. Unknown or deprecated public names are rejected.
+
+The Ghidra-owned `project_transfer_copy` family handles bounded copy stages; `move` does not automatically delete the source.
+The Ghidra Hand's own native MCP remains independent. Ghidra continues to own project lifecycle,
+transfers, workers, durable jobs and native authorization. The project-wide
+sweep preserves its native options under `scope/stages/output/resume`
+without introducing a second journal in Analyzer-G.
+
+A persisted `command` vocabulary is the default; an authorized owner
+setting may select `standard`. Exactly one public namespace is advertised
+at a time. The owner-managed selected revision survives restarts in
+PostgreSQL and does not rely on Control Panel availability.
+`annotate_action` (`annotate_function` in standard mode) takes an
+explicit project, program and exact native function name, semantic name,
+description, confidence and evidence reference. Hypothesis and strong
+hypothesis use readable **suffixes** `__GUESS` and
+`__LIKELY` at the **end** of the native Ghidra function name
+(e.g. `parse_pe_header__LIKELY`), plus a versioned hex-serialized envelope in
+that function's native comment. Reads through `read_action_evidence`
+(`read_function_evidence`) decode those fields without another database;
+unknown or conflicting suffixes remain unclassified. Before writing, the
+adapter checks the exact prior native name; the native owner performs one
+transaction for name/comment, followed by exact readback. A failure or
+ambiguous result is **never replayed**. Existing external comments require
+explicit opt-in before replacement. The `proven`/`__TRACED` suffix remains reserved, but its stage is
+**unsupported** until a native runtime trace with authoritative provenance
+is available; static decompilation is not proof of execution.
+
+### High-value native analysis without tool proliferation
+
+`action_behavior` exposes native C-like pseudocode (single function or at
+most 64 names/addresses), disassembly and cache refresh; it does not
+reconstruct the original C source. The separate `action_emulation`
+(`function_emulation` in standard mode) exposes **isolated** native
+P-code emulation and API-hash candidate matching. Hash candidate batches
+are bounded by their real native maximum of 10,000 entries and input size.
+Native `get_function_pcode` appears as command-mode `get_action_ir` under
+`action_read`. `analysis_graph` exposes bounded static call/control graph and
+P-code producer/consumer flow, while `query_action_links` and
+`query_references` keep function calls distinct from address xrefs. Native
+function hashes, similarity searches and evidenced recovery remain explicitly
+classified as heuristic/read-only versus native mutating operations. The
+semantic registry rejects unlimited full call graphs, excessive depth,
+unbounded C-decompile batches and excessive emulator input/steps before
+native dispatch, without creating a new public tool for each check.
+
+Ghidra's `analyze_dataflow` is a **static** P-code walk; its
+`emulate_function` is isolated P-code simulation. Neither certifies a real
+running-program trace or allows automatically writing the reserved
+`__TRACED` evidence suffix. An unavailable dynamic tracer must be described
+as unavailable rather than advertised as an implemented capability.
+
+The private `GET|PUT /internal/analysis-g/v1/vocabulary` API requires
+`BRIAREUS_SERVICE_TOKEN` and expected revision on writes.
+Production uses the existing node PostgreSQL service, with
+`ANALYZER_G_SETTINGS_BACKEND=postgresql` and owner-managed
+`analysis_g` schema. The explicit local fixture mode is unavailable in
+production; no silent database fallback or privileged Java change occurs.
+
+Read-only catalog and capability inspection is exposed through
+`diagnostics(topic, subject?, operation?, project_id?, limit?)`. Arguments
+are topic-specific:
+
+- `capabilities`, `vocabulary`, and `mode`: no extra arguments.
+- `help`: an exact published tool or family in `subject`. Omit `operation`
+  to list a family's published variants, or supply an exact variant to get
+  its input schema and declared effect. Help does not invoke that operation.
+- `search`: a bounded query in `subject`, with optional `limit`.
+- `check`: comma-separated names in `subject`; this checks publication,
+  not permission to invoke.
+- `health`, `connection`, `version`, `storage`, and `project_state`:
+  an exact `project_id`.
+
+The previous `search_tools`, `check_tools`,
 `list_tool_groups`, `load_tool_group` and `get_analysis_vocabulary` public
 entries are retired; stale client calls are rejected before native dispatch.
-`load_tool_group` was not lazy loading: the catalog is eager. The Ghidra
+`load_tool_group` was not lazy loading: the catalog is eager. The compact
+candidate also stops publishing the old project-scoped `mcp_schema` export.
+Family help describes only admitted public inputs and effects; it is not an
+export of the native endpoint catalog. The Ghidra
 Hand's native catalog remains unchanged. Required project and program selectors
 are enforced before forwarding, with no silent current-program fallback.
 Direct synchronous script execution is not public: only Ghidra-owned managed
 job tools may execute scripts, subject to native authorization. MCP `tools/list`
-and public `diagnostics` refresh from the current Ghidra Hand. A rolling
-deployment may update Analyzer-G before its upstream; discovery must not
-retain an earlier schema or replay native operations. During startup only,
+and the `capabilities`, `help`, `search`, and `check` diagnostics topics
+refresh discovery from the current Ghidra Hand; other diagnostics topics do not
+refresh the catalog. A rolling deployment may update Analyzer-G before its
+upstream; discovery must not retain an earlier schema or replay native
+operations. During startup only,
 transient Ghidra MCP transport unavailability gets a bounded 90-second
 readiness grace with two-second retries before the listener/discovery starts.
 Invalid or ambiguous catalogs fail immediately; no native tool invocation is
@@ -50,6 +146,14 @@ cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path services/hands/analysis-g/Cargo.toml -- -D warnings
 cargo build --locked --manifest-path services/hands/analysis-g/Cargo.toml
 ```
+
+[Analysis Hands CI](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/rust-analyzer.yaml) checks the
+owner crates on matching changes to `v1`: format, locked tests, Clippy, build
+and owner image build. A green run on a different revision does not validate
+this candidate. Even a green run on the candidate does not establish a deployed
+catalog or a refreshed client. Compare `tools/list` counts and serialized
+schema sizes before and after under the same vocabulary and exposure policy.
+Record mock-only checks separately from hosted acceptance.
 
 The two-Hand integration procedure is in [tests/README.md](https://github.com/KobaProduction/Briareus/blob/v1/services/hands/analysis-g/tests/README.md).
 For engine inputs, durable state, worker controls and coordinated
