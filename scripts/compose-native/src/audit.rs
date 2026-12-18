@@ -219,9 +219,21 @@ fn cargo_dependencies<'a>(data: &'a Value, manifest: &Path) -> Result<&'a [Value
 fn cargo_scope_allows(root: &Path, owner: &Path, dir: &Path) -> bool {
     dir.starts_with(owner)
         || dir.starts_with(root.join("shared"))
+        || skills_contract_allowed(root, owner, dir)
         || (dir == root.join("contracts/grafana")
             && (owner == root.join("services/hands/observability/grafana")
                 || owner == root.join("services/control-panel/api")))
+}
+
+fn skills_contract_allowed(root: &Path, owner: &Path, dir: &Path) -> bool {
+    dir == root.join("contracts/skills")
+        && [
+            "services/gateway",
+            "services/control-panel/api",
+            "services/hands/skills-manager",
+        ]
+        .iter()
+        .any(|p| owner == root.join(p))
 }
 
 fn cargo_closure(
@@ -834,6 +846,25 @@ mod config_findings_tests {
     use super::*;
 
     #[test]
+    fn skills_contract_requires_exact_consumer_and_crate_root() {
+        let root = Path::new("/repo");
+        let contract = root.join("contracts/skills");
+        for owner in [
+            "services/control-panel/api",
+            "services/gateway",
+            "services/hands/skills-manager",
+        ] {
+            assert!(cargo_scope_allows(root, &root.join(owner), &contract));
+        }
+        let appium = root.join("services/hands/appium");
+        assert!(!cargo_scope_allows(root, &appium, &contract));
+        let near_owner = root.join("services/hands/skills-manager-extra");
+        assert!(!cargo_scope_allows(root, &near_owner, &contract));
+        let gateway = root.join("services/gateway");
+        assert!(!cargo_scope_allows(root, &gateway, &contract.join("src")));
+    }
+
+    #[test]
     fn grafana_contract_is_visible_only_to_its_declared_consumers() {
         let root = Path::new("/fixture");
         let grafana = root.join("services/hands/observability/grafana");
@@ -862,7 +893,7 @@ mod config_findings_tests {
         ));
         for path in [
             "contracts/grafana-extra",
-            "contracts/skills",
+            "contracts/skills-extra",
             "contracts/grafana/src",
         ] {
             assert!(!cargo_scope_allows(root, &panel, &root.join(path)));

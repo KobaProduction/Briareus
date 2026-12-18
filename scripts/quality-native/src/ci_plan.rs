@@ -131,7 +131,7 @@ fn choose_areas(root: &Path, paths: &[String], areas: &[Area]) -> Result<Vec<Str
 
 fn selects_shared_consumers(path: &str) -> bool {
     let shared = path.starts_with("shared/") || path.starts_with("deploy/templates/");
-    (shared || path.starts_with("contracts/grafana/"))
+    (shared || path.starts_with("contracts/grafana/") || path.starts_with("contracts/skills/"))
         && !NATIVE_EXEMPT.iter().any(|prefix| path.starts_with(prefix))
 }
 
@@ -237,10 +237,8 @@ mod tests {
         assert!(!selects_shared_consumers(
             "contracts/grafana-extra/src/lib.rs"
         ));
-        assert!(!selects_shared_consumers("contracts/skills/src/lib.rs"));
-        assert!(selects_shared_consumers(
-            "shared/contracts/skills/src/lib.rs"
-        ));
+        assert!(!selects_shared_consumers("contracts/other/src/lib.rs"));
+        assert!(selects_shared_consumers("contracts/skills/src/lib.rs"));
     }
 
     #[test]

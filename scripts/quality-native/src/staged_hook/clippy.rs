@@ -106,6 +106,28 @@ fn diagnostic_files(
     Ok(paths)
 }
 
+#[derive(Clone, Copy)]
+struct Primary<'a> {
+    manifest: &'a Path,
+    skills: bool,
+}
+
+impl Primary<'_> {
+    fn accepts(self, event: &Value) -> bool {
+        if event["manifest_path"].as_str().map(Path::new) != Some(self.manifest) {
+            return false;
+        }
+        !self.skills || self.skills_lib_test(event)
+    }
+
+    fn skills_lib_test(self, event: &Value) -> bool {
+        let expected = self.manifest.with_file_name("src").join("lib.rs");
+        event["profile"]["test"] == true
+            && event["target"]["kind"] == serde_json::json!(["lib"])
+            && event["target"]["src_path"].as_str().map(Path::new) == Some(expected.as_path())
+    }
+}
+
 #[derive(Default)]
 struct Report {
     errors: Vec<String>,
@@ -118,14 +140,12 @@ impl Report {
     fn event(
         &mut self,
         roots: coverage::Roots<'_>,
-        primary: &Path,
+        primary: Primary<'_>,
         staged: &BTreeSet<String>,
         event: &Value,
     ) -> Result<()> {
         match event["reason"].as_str() {
-            Some("compiler-artifact")
-                if event["manifest_path"].as_str().map(Path::new) == Some(primary) =>
-            {
+            Some("compiler-artifact") if primary.accepts(event) => {
                 self.covered.artifact(roots, event, staged)?
             }
             Some("compiler-message") => self.diagnostic(roots, staged, event)?,
@@ -165,9 +185,7 @@ pub fn check(snapshot: &Snapshot, plan: &Plan, staged: &BTreeSet<String>) -> Res
         super::owner_build::lock(snapshot, &plan.primary)?;
     }
     let output = invocation(snapshot, plan)?;
-    let primary = snapshot.view.join(&plan.primary);
-    let roots = plan.roots(&snapshot.view)?;
-    let report = messages(roots, &primary, staged, &output.stdout)?;
+    let report = report_for(snapshot, plan, staged, &output.stdout)?;
     let detail = report.errors.join("\n");
     command_status(&output, &plan.manifest, &detail)?;
     ensure!(
@@ -178,6 +196,20 @@ pub fn check(snapshot: &Snapshot, plan: &Plan, staged: &BTreeSet<String>) -> Res
     report.covered.require(staged)?;
     passed(&plan.manifest, staged.len(), report.outside);
     Ok(())
+}
+
+fn report_for(
+    snapshot: &Snapshot,
+    plan: &Plan,
+    staged: &BTreeSet<String>,
+    bytes: &[u8],
+) -> Result<Report> {
+    let path = snapshot.view.join(&plan.primary);
+    let primary = Primary {
+        manifest: &path,
+        skills: plan.skills(),
+    };
+    messages(plan.roots(&snapshot.view)?, primary, staged, bytes)
 }
 
 fn command_status(output: &std::process::Output, manifest: &Path, detail: &str) -> Result<()> {
@@ -200,7 +232,7 @@ fn passed(manifest: &Path, count: usize, outside: usize) {
 
 fn messages(
     roots: coverage::Roots<'_>,
-    primary: &Path,
+    primary: Primary<'_>,
     staged: &BTreeSet<String>,
     bytes: &[u8],
 ) -> Result<Report> {
@@ -213,4 +245,29 @@ fn messages(
         report.event(roots, primary, staged, &event)?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn skills_requires_exact_primary_compiled_test_target() {
+        let primary = Primary {
+            manifest: Path::new("/src/contracts/skills/Cargo.toml"),
+            skills: true,
+        };
+        let mut event = json!({
+            "manifest_path": "/src/contracts/skills/Cargo.toml",
+            "profile": {"test": true},
+            "target": {"kind": ["lib"], "src_path": "/src/contracts/skills/src/lib.rs"}
+        });
+        assert!(primary.accepts(&event));
+        event["profile"]["test"] = json!(false);
+        assert!(!primary.accepts(&event));
+        event["profile"]["test"] = json!(true);
+        event["manifest_path"] = json!("/src/shared/git/Cargo.toml");
+        assert!(!primary.accepts(&event));
+    }
 }

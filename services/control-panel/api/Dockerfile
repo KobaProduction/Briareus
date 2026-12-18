@@ -16,8 +16,8 @@ COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
 COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
 COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
 COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
-COPY shared/contracts/skills/Cargo.toml shared/contracts/skills/Cargo.toml
-COPY shared/contracts/skills/src/ shared/contracts/skills/src/
+COPY contracts/skills/Cargo.toml contracts/skills/Cargo.toml
+COPY contracts/skills/src/ contracts/skills/src/
 COPY shared/skills-registry/Cargo.toml shared/skills-registry/Cargo.toml
 COPY shared/skills-registry/src/ shared/skills-registry/src/
 COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml

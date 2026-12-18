@@ -16,7 +16,7 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-skills-registry = { path = "../../../shared/skills-registry" }
-briareus-skills-contracts = { path = "../../../shared/contracts/skills" }
+briareus-skills-contracts = { path = "../../../contracts/skills" }
 hmac = "0.12"
 sha2 = "0.10"
 zeroize = "1"

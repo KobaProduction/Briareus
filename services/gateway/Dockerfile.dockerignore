@@ -1,11 +1,11 @@
 # Restricted context: only native gateway and its explicit shared crates.
 **
 !shared/
-!shared/contracts/
-!shared/contracts/skills/
-!shared/contracts/skills/Cargo.toml
-!shared/contracts/skills/src/
-!shared/contracts/skills/src/**
+!contracts/
+!contracts/skills/
+!contracts/skills/Cargo.toml
+!contracts/skills/src/
+!contracts/skills/src/**
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/
