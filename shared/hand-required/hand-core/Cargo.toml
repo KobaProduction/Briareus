@@ -15,7 +15,7 @@ url = "2"
 tokio = { version = "1", features = ["sync", "rt", "time", "net", "io-util"] }
 
 # Shared telemetry exporters; Hand-owned instruments retain the MCP contract.
-briareus-telemetry = { path = "../telemetry" }
+briareus-telemetry = { path = "../../telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
 

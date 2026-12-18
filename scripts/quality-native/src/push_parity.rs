@@ -12,7 +12,7 @@ const ANALYZER: &str = "services/hands/analysis-g/Cargo.toml";
 const GATEWAY_WORKFLOW: &str = ".github/workflows/gateway.yaml";
 const GATEWAY_FMT: &[&str] = &[
     "services/gateway/Cargo.toml",
-    "shared/service-discovery/Cargo.toml",
+    "shared/hand-required/service-discovery/Cargo.toml",
     "shared/oidc-verifier/Cargo.toml",
     "shared/services/catalog/Cargo.toml",
 ];

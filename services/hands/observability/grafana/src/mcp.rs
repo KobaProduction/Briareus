@@ -1,5 +1,5 @@
 //! MCP transport surface. Keep Grafana semantics in grafana.rs and the
-//! reusable Hand contracts in shared/hand-core.
+//! reusable Hand contracts in shared/hand-required/hand-core.
 use std::{
     env,
     net::{IpAddr, SocketAddr},

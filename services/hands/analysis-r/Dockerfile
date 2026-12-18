@@ -4,12 +4,12 @@ FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
-COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
-COPY shared/hand-core/src/ shared/hand-core/src/
-COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
-COPY shared/service-discovery/src/ shared/service-discovery/src/
-COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
-COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
+COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml
+COPY shared/hand-required/hand-core/src/ shared/hand-required/hand-core/src/
+COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/service-discovery/Cargo.toml
+COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
+COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml
+COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
 COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
 COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
 COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json

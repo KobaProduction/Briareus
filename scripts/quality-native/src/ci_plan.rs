@@ -100,9 +100,9 @@ fn area_for<'a>(path: &str, areas: &'a [Area]) -> Option<&'a Area> {
 }
 
 const NATIVE_EXEMPT: &[&str] = &[
-    "shared/hand-core/",
-    "shared/mcp-runtime/",
-    "shared/service-discovery/",
+    "shared/hand-required/hand-core/",
+    "shared/hand-required/mcp-runtime/",
+    "shared/hand-required/service-discovery/",
     "shared/oidc-verifier/",
 ];
 
@@ -269,7 +269,12 @@ mod tests {
             assert_eq!(a["full"], false);
             assert_eq!(a["areas"], json!([expected]));
         }
-        let a = plan(&root, &["shared/hand-core/src/accounts.rs".into()], false).unwrap();
+    }
+
+    #[test]
+    fn foundation_native_crate_selects_one_area_without_fanout() {
+        let path = "shared/hand-required/hand-core/src/accounts.rs";
+        let a = plan(&root(), &[path.into()], false).unwrap();
         assert_eq!(a["full"], false);
         assert!(a["areas"].as_array().unwrap().len() == 1);
     }

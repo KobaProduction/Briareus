@@ -6,6 +6,6 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
-briareus-service-discovery-rs = { path = "../../service-discovery" }
+briareus-service-discovery-rs = { path = "../../hand-required/service-discovery" }
 serde_json = "1"
 thiserror = "2"

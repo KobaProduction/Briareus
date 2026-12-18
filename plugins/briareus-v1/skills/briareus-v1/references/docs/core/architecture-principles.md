@@ -11,7 +11,7 @@ A shared library is justified by a **real reusable mechanism or typed contract w
 - `shared/provider-accounts` — reusable external-provider account and encrypted credential contracts; provider records remain in separate Hand schemas in the node's shared PostgreSQL.
 - `shared/tool-permissions` — typed `Deny / Ask / Allow` invocation decisions; each consuming Hand still defines and persists its policy and consent.
 - `shared/skills-registry` — bounded import and current-content registry mechanics used by Skills Manager.
-- `shared/hand-core`, `shared/oidc-verifier` and focused contracts — reusable HTTP, telemetry, identity-verification and wire primitives for explicit consumers.
+- `shared/hand-required/hand-core`, `shared/oidc-verifier` and focused contracts — reusable HTTP, telemetry, identity-verification and wire primitives for explicit consumers.
 
 Do not turn shared code into a global ORM, universal account/policy store, common business service or generic `common` dumping ground. A Hand must not import another Hand's private implementation or query another owner's schema. Shared PostgreSQL infrastructure is not shared application authority.
 

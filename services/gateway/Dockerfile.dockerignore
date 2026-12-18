@@ -1,6 +1,7 @@
 # Restricted context: only native gateway and its explicit shared crates.
 **
 !shared/
+!shared/hand-required/
 !contracts/
 !contracts/skills/
 !contracts/skills/Cargo.toml
@@ -14,10 +15,10 @@
 !shared/oidc-verifier/Cargo.toml
 !shared/oidc-verifier/src/
 !shared/oidc-verifier/src/**
-!shared/service-discovery/
-!shared/service-discovery/Cargo.toml
-!shared/service-discovery/src/
-!shared/service-discovery/src/**
+!shared/hand-required/service-discovery/
+!shared/hand-required/service-discovery/Cargo.toml
+!shared/hand-required/service-discovery/src/
+!shared/hand-required/service-discovery/src/**
 !shared/services/
 !shared/services/catalog/
 !shared/services/catalog/Cargo.toml

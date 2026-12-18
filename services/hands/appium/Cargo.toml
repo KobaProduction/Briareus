@@ -9,8 +9,8 @@ publish = false
 axum = "0.8"
 base64 = "0.22"
 libc = "0.2"
-briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
-briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
+briareus-mcp-runtime = { path = "../../../shared/hand-required/mcp-runtime" }
+briareus-service-discovery-rs = { path = "../../../shared/hand-required/service-discovery" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json"] }
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }

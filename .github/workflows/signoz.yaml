@@ -4,20 +4,20 @@ on:
   pull_request:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/observability/signoz/**'
       - '.github/workflows/signoz.yaml'
   push:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/observability/signoz/**'
       - '.github/workflows/signoz.yaml'
@@ -50,7 +50,7 @@ jobs:
       - name: Run SigNoz and shared Rust tests and Clippy
         run: |
           cargo test --locked --manifest-path services/hands/observability/signoz/Cargo.toml
-          cargo test --manifest-path shared/hand-core/Cargo.toml
+          cargo test --manifest-path shared/hand-required/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/observability/signoz/Cargo.toml -- -D warnings
       - name: Build SigNoz
         run: cargo build --locked --manifest-path services/hands/observability/signoz/Cargo.toml

@@ -11,7 +11,7 @@ use std::{
 const API: &str = "services/control-panel/api";
 const HAND: &str = "services/hands/serena";
 const ENGINE: &str = "external/providers/serena";
-const SHARED: &str = "shared/hand-core";
+const SHARED: &str = "shared/hand-required/hand-core";
 const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -97,8 +97,8 @@ fn shared_consumers_are_not_watchers() {
     let r = run(
         snapshot(),
         changes(
-            &["shared/hand-core/src/lib.rs"],
-            &["shared/hand-core/src/lib.rs"],
+            &["shared/hand-required/hand-core/src/lib.rs"],
+            &["shared/hand-required/hand-core/src/lib.rs"],
         ),
     );
     for name in [API, HAND, ENGINE] {
@@ -251,7 +251,7 @@ fn real_catalog_contains_native_hand_but_not_independently_owned_provider() {
     assert!(
         source[HAND]
             .dependencies
-            .contains("shared/service-discovery")
+            .contains("shared/hand-required/service-discovery")
     );
 }
 static NEXT: AtomicU64 = AtomicU64::new(0);

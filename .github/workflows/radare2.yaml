@@ -5,9 +5,9 @@ on:
     branches: [v1]
     paths:
       - 'services/hands/radare2/**'
-      - 'shared/hand-core/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - '.github/workflows/radare2.yaml'
@@ -15,9 +15,9 @@ on:
     branches: [v1]
     paths:
       - 'services/hands/radare2/**'
-      - 'shared/hand-core/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - '.github/workflows/radare2.yaml'
