@@ -204,17 +204,22 @@ fn run_audit(args: Audit<'_>) -> Result<()> {
     let changes = briareus_compose::audit::read_changes(root, args.base, args.head)?;
     let source = briareus_compose::audit::owners(root)?;
     let snapshot = serde_json::from_slice(&std::fs::read(args.snapshot)?)?;
-    let audit = if args.options.suggest {
-        briareus_compose::audit::audit_with_watch_suggestions
+    let report = if args.options.suggest {
+        briareus_compose::audit::audit_with_all_watch_suggestions(
+            root, snapshot, &source, &changes,
+        )?
     } else {
-        briareus_compose::audit::audit
+        briareus_compose::audit::audit(snapshot, &source, &changes)?
     };
-    let report = audit(snapshot, &source, &changes)?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    print_audit_report(&report, args.options.strict)
+}
+
+fn print_audit_report(report: &serde_json::Value, strict: bool) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(report)?);
     if report["error_count"].as_u64().unwrap_or(1) != 0 {
         std::process::exit(1);
     }
-    if args.options.strict && report["unverified_count"].as_u64().unwrap_or(1) != 0 {
+    if strict && report["unverified_count"].as_u64().unwrap_or(1) != 0 {
         std::process::exit(2);
     }
     Ok(())

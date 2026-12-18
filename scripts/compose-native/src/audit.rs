@@ -9,6 +9,8 @@ use std::{
     process::Command,
 };
 
+mod foundation;
+
 type Paths = BTreeSet<String>;
 const REPOSITORY: &str = "kobaproduction/briareus";
 const MAX_COMMITS: usize = 1000;
@@ -791,7 +793,7 @@ pub fn audit(
     source: &BTreeMap<String, Owner>,
     changes: &Changes,
 ) -> Result<Value> {
-    audit_report(snapshot, source, changes, false)
+    audit_report(snapshot, source, changes, false, None)
 }
 
 pub fn audit_with_watch_suggestions(
@@ -799,7 +801,16 @@ pub fn audit_with_watch_suggestions(
     source: &BTreeMap<String, Owner>,
     changes: &Changes,
 ) -> Result<Value> {
-    audit_report(snapshot, source, changes, true)
+    audit_report(snapshot, source, changes, true, None)
+}
+
+pub fn audit_with_all_watch_suggestions(
+    root: &Path,
+    snapshot: Value,
+    source: &BTreeMap<String, Owner>,
+    changes: &Changes,
+) -> Result<Value> {
+    audit_report(snapshot, source, changes, true, Some(root))
 }
 
 fn audit_report(
@@ -807,6 +818,7 @@ fn audit_report(
     source: &BTreeMap<String, Owner>,
     changes: &Changes,
     suggest: bool,
+    foundation_root: Option<&Path>,
 ) -> Result<Value> {
     let snapshot: Snapshot =
         serde_json::from_value(snapshot).context("Invalid deployment snapshot")?;
@@ -815,7 +827,57 @@ fn audit_report(
     if suggest {
         report["watch_suggestions"] = json!(watch_suggestions(&snapshot, source)?);
     }
+    if let Some(root) = foundation_root {
+        report["foundation_watch_suggestions"] = foundation_suggestions(root, &snapshot, source)?;
+    }
     Ok(report)
+}
+
+fn foundation_suggestions(
+    root: &Path,
+    snapshot: &Snapshot,
+    source: &BTreeMap<String, Owner>,
+) -> Result<Value> {
+    let ids =
+        selected_scope(snapshot)?.context("Watch suggestions require selected_application_ids")?;
+    let Ok(proof) = foundation::VerifiedFoundation::check(root, source) else {
+        return Ok(
+            json!({"status": "manual_review", "reason": "foundation_inventory_or_packaging_drift"}),
+        );
+    };
+    let ambiguous = ambiguous_watch_locations(&snapshot.applications);
+    let rows: Vec<_> = snapshot
+        .applications
+        .iter()
+        .filter(|app| ids.contains(app.uuid.as_str()))
+        .filter_map(|app| foundation_row(app, source, &ambiguous, &proof))
+        .collect();
+    Ok(json!({"status": "review_only", "rows": rows}))
+}
+
+fn foundation_row(
+    app: &Application,
+    source: &BTreeMap<String, Owner>,
+    ambiguous: &BTreeSet<WatchLocation<'_>>,
+    proof: &foundation::VerifiedFoundation,
+) -> Option<Value> {
+    let owner = source.get(app.base_directory.strip_prefix('/')?)?;
+    let additions = proof.patterns(owner);
+    if additions.is_empty() {
+        return None;
+    }
+    let baseline = owner.watch();
+    if app.watch_paths.as_deref() != Some(&baseline) || !watch_identity_is_verified(app, ambiguous)
+    {
+        return Some(json!({"uuid": app.uuid, "status": "manual_review"}));
+    }
+    let mut row =
+        json!({"uuid": app.uuid, "status": "ready_for_review", "append_patterns": additions});
+    if let Some(pattern) = proof.compact_candidate(owner) {
+        row["conditional_compact_pattern"] = json!(pattern);
+        row["compaction_requires"] = json!("required_foundation_policy_check");
+    }
+    Some(row)
 }
 
 const GRAFANA_CONTRACT: &str = "contracts/grafana";
