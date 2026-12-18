@@ -23,79 +23,86 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    pub fn route(&self, mut args: Arguments) -> Result<(String, Arguments), ErrorData> {
+    pub fn route(&self, args: Arguments) -> Result<(String, Arguments), ErrorData> {
         if let Some(variants) = &self.variants {
-            let operation = args
-                .remove("operation")
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .ok_or_else(|| {
-                    ErrorData::invalid_params("Select typed operation; use diagnostics(help)", None)
-                })?;
-            let entry = variants.get(&operation).ok_or_else(|| {
-                ErrorData::invalid_params("Unknown operation in this family", None)
+            return Self::route_family(variants, args);
+        }
+        self.route_single(args)
+    }
+
+    fn route_family(
+        variants: &BTreeMap<String, CatalogEntry>,
+        mut args: Arguments,
+    ) -> Result<(String, Arguments), ErrorData> {
+        let operation = args
+            .remove("operation")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or_else(|| {
+                ErrorData::invalid_params("Select typed operation; use diagnostics(help)", None)
             })?;
-            let schema = Value::Object(entry.tool.input_schema.as_ref().clone());
-            families::validate_arguments(&schema, &args)?;
-            families::refine_variant(&entry.native_name, &args)?;
-            return Ok((entry.native_name.clone(), entry.translate(args)?));
+        let entry = variants
+            .get(&operation)
+            .ok_or_else(|| ErrorData::invalid_params("Unknown operation in this family", None))?;
+        let schema = Value::Object(entry.tool.input_schema.as_ref().clone());
+        families::validate_arguments(&schema, &args)?;
+        families::refine_variant(&entry.native_name, &args)?;
+        Ok((entry.native_name.clone(), entry.translate(args)?))
+    }
+
+    fn route_single(&self, args: Arguments) -> Result<(String, Arguments), ErrorData> {
+        match self.native_name.as_str() {
+            confidence::READ_ROUTE => Self::route_confidence_read(args),
+            confidence::WRITE_ROUTE => Self::reject_confidence_write(),
+            query::ROUTE_ID => query::route(self.mode, args),
+            analysis_job::ROUTE_ID => analysis_job::route(args),
+            references::ACTION_ROUTE => references::route(self.mode, true, args),
+            references::REFERENCE_ROUTE => references::route(self.mode, false, args),
+            annotations::READ_ROUTE => annotations::route(self.mode, false, args),
+            annotations::WRITE_ROUTE => annotations::route(self.mode, true, args),
+            hashes::ROUTE_ID => hashes::route(self.mode, args),
+            scripts::ROUTE_ID => self.route_scripts(args),
+            "" => self.route_diagnostics(args),
+            _ => Ok((self.native_name.clone(), self.translate(args)?)),
         }
-        if self.native_name == confidence::READ_ROUTE {
-            let request = confidence::parse_read(args)?;
-            return Ok((
-                "get_function_documentation".into(),
-                confidence::read_selector(&request)?,
-            ));
-        }
-        if self.native_name == confidence::WRITE_ROUTE {
-            return Err(ErrorData::invalid_params(
-                "Evidence mutation requires native preflight and readback",
-                None,
-            ));
-        }
-        if self.native_name == query::ROUTE_ID {
-            return query::route(self.mode, args);
-        }
-        if self.native_name == analysis_job::ROUTE_ID {
-            return analysis_job::route(args);
-        }
-        if self.native_name == references::ACTION_ROUTE {
-            return references::route(self.mode, true, args);
-        }
-        if self.native_name == references::REFERENCE_ROUTE {
-            return references::route(self.mode, false, args);
-        }
-        if self.native_name == annotations::READ_ROUTE {
-            return annotations::route(self.mode, false, args);
-        }
-        if self.native_name == annotations::WRITE_ROUTE {
-            return annotations::route(self.mode, true, args);
-        }
-        if self.native_name == hashes::ROUTE_ID {
-            return hashes::route(self.mode, args);
-        }
-        if self.native_name == scripts::ROUTE_ID {
-            let modes =
-                &self.tool.input_schema["properties"]["source"]["properties"]["kind"]["enum"];
-            let inline = modes
-                .as_array()
-                .is_some_and(|values| values.contains(&json!("inline")));
-            let stored = modes
-                .as_array()
-                .is_some_and(|values| values.contains(&json!("stored")));
-            return scripts::route(args, inline, stored);
-        }
-        if self.native_name.is_empty() {
-            let topic = DiagnosticTopic::parse(&args)?;
-            Catalog::ensure_keys(&args, topic.allowed_keys())?;
-            if let Some(native) = topic.native_name() {
-                let target = args
-                    .get("project_id")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.trim().is_empty() && value.len() <= 512)
-                    .ok_or_else(Catalog::catalog_query_error)?;
-                let routed = Arguments::from_iter([("project_id".into(), json!(target))]);
-                return Ok((native.into(), routed));
-            }
+    }
+
+    fn route_confidence_read(args: Arguments) -> Result<(String, Arguments), ErrorData> {
+        let request = confidence::parse_read(args)?;
+        Ok((
+            "get_function_documentation".into(),
+            confidence::read_selector(&request)?,
+        ))
+    }
+
+    fn reject_confidence_write() -> Result<(String, Arguments), ErrorData> {
+        Err(ErrorData::invalid_params(
+            "Evidence mutation requires native preflight and readback",
+            None,
+        ))
+    }
+
+    fn route_scripts(&self, args: Arguments) -> Result<(String, Arguments), ErrorData> {
+        let modes = &self.tool.input_schema["properties"]["source"]["properties"]["kind"]["enum"];
+        let inline = modes
+            .as_array()
+            .is_some_and(|values| values.contains(&json!("inline")));
+        let stored = modes
+            .as_array()
+            .is_some_and(|values| values.contains(&json!("stored")));
+        scripts::route(args, scripts::SourceModes { inline, stored })
+    }
+
+    fn route_diagnostics(&self, args: Arguments) -> Result<(String, Arguments), ErrorData> {
+        let topic = DiagnosticTopic::parse(&args)?;
+        Catalog::ensure_keys(&args, topic.allowed_keys())?;
+        if let Some(native) = topic.native_name() {
+            let target = args
+                .get("project_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+                .ok_or_else(Catalog::catalog_query_error)?;
+            let routed = Arguments::from_iter([("project_id".into(), json!(target))]);
+            return Ok((native.into(), routed));
         }
         Ok((self.native_name.clone(), self.translate(args)?))
     }
@@ -110,6 +117,11 @@ impl CatalogEntry {
                 .ok_or_else(|| ErrorData::invalid_params("Unknown public argument", None))?;
             native.insert(key.clone(), value);
         }
+        self.validate_collapsed_selector(&native)?;
+        Ok(native)
+    }
+
+    fn validate_collapsed_selector(&self, native: &Arguments) -> Result<(), ErrorData> {
         let missing = self.group.is_some()
             && vocabulary::collapsed_selector(&self.native_name)
             && native
@@ -127,7 +139,7 @@ impl CatalogEntry {
                 None,
             ));
         }
-        Ok(native)
+        Ok(())
     }
 
     fn validate_required(&self, arguments: &Arguments) -> Result<(), ErrorData> {
@@ -226,6 +238,46 @@ fn synthetic_operation_id(native: &str) -> Option<&'static str> {
     }
 }
 
+const EXPLICIT_NATIVE_EFFECTS: &[&str] = &[
+    "decompile_function",
+    "disassemble_function",
+    "disassemble_bytes",
+    "get_function_pcode",
+    "get_function_by_address",
+    "get_function_signature",
+    "get_function_callers",
+    "get_function_callees",
+    "get_function_call_graph",
+    "get_full_call_graph",
+    "get_xrefs_to",
+    "get_xrefs_from",
+    "get_bulk_xrefs",
+    "get_function_xrefs",
+    "analyze_control_flow",
+    "analyze_dataflow",
+    "find_similar_functions",
+    "find_similar_functions_fuzzy",
+    "get_function_hash",
+    "get_bulk_function_hashes",
+];
+
+const EXPLICIT_FAMILY_EFFECTS: &[&str] = &[
+    "project_read",
+    "worker_read",
+    "program_read",
+    "program_memory_read",
+    "function_read",
+    "function_tag_read",
+    "type_read",
+    "reference_read",
+    "search_program",
+    "annotation_bookmark_read",
+    "documentation_read",
+    "firmware_read",
+    "job_query",
+    "script_source",
+];
+
 fn semantic_effect(native: &str) -> &'static str {
     if matches!(native, "emulate_function" | "emulate_hash_batch") {
         return "isolated_emulation";
@@ -233,54 +285,24 @@ fn semantic_effect(native: &str) -> &'static str {
     if native == "force_decompile" {
         return "cache_refresh";
     }
-    if matches!(
-        native,
-        "decompile_function"
-            | "disassemble_function"
-            | "disassemble_bytes"
-            | "get_function_pcode"
-            | "get_function_by_address"
-            | "get_function_signature"
-            | "get_function_callers"
-            | "get_function_callees"
-            | "get_function_call_graph"
-            | "get_full_call_graph"
-            | "get_xrefs_to"
-            | "get_xrefs_from"
-            | "get_bulk_xrefs"
-            | "get_function_xrefs"
-            | "analyze_control_flow"
-            | "analyze_dataflow"
-            | "find_similar_functions"
-            | "find_similar_functions_fuzzy"
-            | "get_function_hash"
-            | "get_bulk_function_hashes"
-    ) {
+    if EXPLICIT_NATIVE_EFFECTS.contains(&native) {
         return "read_only";
     }
     if let Some(group) = native.strip_prefix("family:") {
-        return if matches!(
-            group,
-            "project_read"
-                | "worker_read"
-                | "program_read"
-                | "program_memory_read"
-                | "function_read"
-                | "function_tag_read"
-                | "type_read"
-                | "reference_read"
-                | "search_program"
-                | "annotation_bookmark_read"
-                | "documentation_read"
-                | "firmware_read"
-                | "job_query"
-                | "script_source"
-        ) {
-            "read_only"
-        } else {
-            "native_policy_required"
-        };
+        return family_semantic_effect(group);
     }
+    native_semantic_effect(native)
+}
+
+fn family_semantic_effect(group: &str) -> &'static str {
+    if EXPLICIT_FAMILY_EFFECTS.contains(&group) {
+        "read_only"
+    } else {
+        "native_policy_required"
+    }
+}
+
+fn native_semantic_effect(native: &str) -> &'static str {
     if matches!(
         native,
         analysis_job::ROUTE_ID
@@ -539,20 +561,21 @@ fn diagnostics_tool(mode: VocabularyMode) -> Tool {
         description,
         Map::from_iter([
             ("type".into(), json!("object")),
-            (
-                "properties".into(),
-                json!({
-                    "topic": {"type":"string", "enum":["capabilities","vocabulary","mode","help","search","check","health","connection","version","storage","project_state"]},
-                    "project_id": {"type":"string", "description":"Exact project ID for project diagnostics."},
-                    "subject": {"type":"string", "description":"Public name for help; search query; comma-separated names for check."},
-                    "operation": {"type":"string", "description":"Exact family variant for help."},
-                    "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Search cap; default 15"}
-                }),
-            ),
+            ("properties".into(), diagnostics_properties()),
             ("required".into(), json!(["topic"])),
             ("additionalProperties".into(), json!(false)),
         ]),
     )
+}
+
+fn diagnostics_properties() -> Value {
+    json!({
+        "topic": {"type":"string", "enum":["capabilities","vocabulary","mode","help","search","check","health","connection","version","storage","project_state"]},
+        "project_id": {"type":"string", "description":"Exact project ID for project diagnostics."},
+        "subject": {"type":"string", "description":"Public name for help; search query; comma-separated names for check."},
+        "operation": {"type":"string", "description":"Exact family variant for help."},
+        "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Search cap; default 15"}
+    })
 }
 
 impl Catalog {
@@ -593,6 +616,10 @@ impl Catalog {
         if query::any_native_source_present(names) && !query::all_native_sources_present(names) {
             return Err(invalid());
         }
+        Self::validate_reference_inventory(names)
+    }
+
+    fn validate_reference_inventory(names: &[String]) -> Result<(), ErrorData> {
         for kind in [true, false] {
             if references::any_source_present(names, kind) && !references::source_ready(names, kind)
             {
@@ -617,15 +644,16 @@ impl Catalog {
             let (_, mut entry) = ToolProjection::new(&tool, mode)?.project(tool)?;
             let name = families::operation(&entry.native_name, mode);
             entry.tool.name = name.clone().into();
-            if grouped
-                .entry(group.into())
-                .or_default()
-                .insert(name, entry)
-                .is_some()
-            {
-                return Err(invalid());
-            }
+            let variants = grouped.entry(group.into()).or_default();
+            Self::insert_unique(variants, name, entry)?;
         }
+        Self::materialize_families(grouped, mode)
+    }
+
+    fn materialize_families(
+        grouped: BTreeMap<String, BTreeMap<String, CatalogEntry>>,
+        mode: VocabularyMode,
+    ) -> Result<BTreeMap<String, CatalogEntry>, ErrorData> {
         let mut entries = BTreeMap::new();
         for (group, variants) in grouped {
             let (name, entry) = Self::family_entry(&group, variants, mode)?;
@@ -670,13 +698,36 @@ impl Catalog {
         let analysis = names.iter().any(|name| name == analysis_job::NATIVE_ID);
         Self::insert_analysis_job(entries, mode, analysis)?;
         Self::insert_hashes(entries, mode, hashes::source_ready(names))?;
-        let (inline, stored) = scripts::supported(names);
-        Self::insert_scripts(entries, mode, inline, stored)?;
-        for kind in [true, false] {
-            Self::insert_references(entries, mode, kind, references::source_ready(names, kind))?;
-            Self::insert_annotations(entries, mode, kind, annotations::source_ready(names))?;
-        }
+        Self::insert_scripts(entries, mode, scripts::supported(names))?;
+        Self::insert_scoped_metadata(entries, mode, names)?;
         Self::insert_confidence(entries, mode, names)?;
+        Ok(())
+    }
+
+    fn insert_scoped_metadata(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+        names: &[String],
+    ) -> Result<(), ErrorData> {
+        for kind in [true, false] {
+            if references::source_ready(names, kind) {
+                Self::insert_references(entries, mode, kind)?;
+            }
+            if annotations::source_ready(names) {
+                Self::insert_annotations(entries, mode, kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_unique(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        name: String,
+        entry: CatalogEntry,
+    ) -> Result<(), ErrorData> {
+        if entries.insert(name, entry).is_some() {
+            return Err(invalid());
+        }
         Ok(())
     }
 
@@ -688,22 +739,23 @@ impl Catalog {
         if entries.contains_key(name) {
             return Err(invalid());
         }
+        entries.insert(name.into(), Self::diagnostics_entry(mode));
+        Ok(())
+    }
+
+    fn diagnostics_entry(mode: VocabularyMode) -> CatalogEntry {
         let arguments = ["topic", "subject", "operation", "limit", "project_id"]
             .map(|value| (value.to_owned(), value.to_owned()))
             .into_iter()
             .collect();
-        entries.insert(
-            name.into(),
-            CatalogEntry {
-                tool: diagnostics_tool(mode),
-                native_name: String::new(),
-                group: None,
-                mode,
-                arguments,
-                variants: None,
-            },
-        );
-        Ok(())
+        CatalogEntry {
+            tool: diagnostics_tool(mode),
+            native_name: String::new(),
+            group: None,
+            mode,
+            arguments,
+            variants: None,
+        }
     }
 
     fn insert_query(
@@ -755,25 +807,21 @@ impl Catalog {
     fn insert_scripts(
         entries: &mut BTreeMap<String, CatalogEntry>,
         mode: VocabularyMode,
-        inline: bool,
-        stored: bool,
+        modes: scripts::SourceModes,
     ) -> Result<(), ErrorData> {
-        if !inline && !stored {
+        if !modes.inline && !modes.stored {
             return Ok(());
         }
         let name = scripts::public_name();
         let entry = CatalogEntry {
-            tool: scripts::tool(inline, stored),
+            tool: scripts::tool(modes),
             native_name: scripts::ROUTE_ID.into(),
             group: Some("jobs".into()),
             mode,
             arguments: BTreeMap::new(),
             variants: None,
         };
-        if entries.insert(name.into(), entry).is_some() {
-            return Err(invalid());
-        }
-        Ok(())
+        Self::insert_unique(entries, name.into(), entry)
     }
 
     fn insert_hashes(
@@ -803,11 +851,7 @@ impl Catalog {
         entries: &mut BTreeMap<String, CatalogEntry>,
         mode: VocabularyMode,
         call: bool,
-        supported: bool,
     ) -> Result<(), ErrorData> {
-        if !supported {
-            return Ok(());
-        }
         let name = references::public_name(mode, call);
         let id = if call {
             references::ACTION_ROUTE
@@ -823,21 +867,14 @@ impl Catalog {
             arguments: BTreeMap::new(),
             variants: None,
         };
-        if entries.insert(name.into(), entry).is_some() {
-            return Err(invalid());
-        }
-        Ok(())
+        Self::insert_unique(entries, name.into(), entry)
     }
 
     fn insert_annotations(
         entries: &mut BTreeMap<String, CatalogEntry>,
         mode: VocabularyMode,
         write: bool,
-        supported: bool,
     ) -> Result<(), ErrorData> {
-        if !supported {
-            return Ok(());
-        }
         let name = annotations::public_name(write);
         let id = if write {
             annotations::WRITE_ROUTE
@@ -852,10 +889,7 @@ impl Catalog {
             arguments: BTreeMap::new(),
             variants: None,
         };
-        if entries.insert(name.into(), entry).is_some() {
-            return Err(invalid());
-        }
-        Ok(())
+        Self::insert_unique(entries, name.into(), entry)
     }
 
     fn insert_confidence(
@@ -863,40 +897,41 @@ impl Catalog {
         mode: VocabularyMode,
         names: &[String],
     ) -> Result<(), ErrorData> {
-        if !names
-            .iter()
-            .any(|name| name == "get_function_documentation")
-            || !names
-                .iter()
-                .any(|name| name == "apply_function_documentation")
-        {
+        if !Self::confidence_sources_ready(names) {
             return Ok(());
         }
         for write in [false, true] {
-            let tool = if write {
-                confidence::write_tool(mode)
-            } else {
-                confidence::read_tool(mode)
-            };
-            let name = tool.name.to_string();
-            let operation = if write {
-                confidence::WRITE_ROUTE
-            } else {
-                confidence::READ_ROUTE
-            };
-            let entry = CatalogEntry {
-                tool,
-                native_name: operation.into(),
-                group: Some("evidence".into()),
-                mode,
-                arguments: BTreeMap::new(),
-                variants: None,
-            };
-            if entries.insert(name, entry).is_some() {
-                return Err(invalid());
-            }
+            let (name, entry) = Self::confidence_entry(mode, write);
+            Self::insert_unique(entries, name, entry)?;
         }
         Ok(())
+    }
+
+    fn confidence_sources_ready(names: &[String]) -> bool {
+        names
+            .iter()
+            .any(|name| name == "get_function_documentation")
+            && names
+                .iter()
+                .any(|name| name == "apply_function_documentation")
+    }
+
+    fn confidence_entry(mode: VocabularyMode, write: bool) -> (String, CatalogEntry) {
+        let (tool, operation) = if write {
+            (confidence::write_tool(mode), confidence::WRITE_ROUTE)
+        } else {
+            (confidence::read_tool(mode), confidence::READ_ROUTE)
+        };
+        let name = tool.name.to_string();
+        let entry = CatalogEntry {
+            tool,
+            native_name: operation.into(),
+            group: Some("evidence".into()),
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        (name, entry)
     }
 
     pub fn get(&self, name: &str) -> Option<&CatalogEntry> {
@@ -985,13 +1020,15 @@ impl Catalog {
                 let text = format!("{} {description} {variants}", entry.tool.name).to_lowercase();
                 words.iter().all(|word| text.contains(word))
             })
-            .map(|entry| {
-                json!({
-                    "name":entry.tool.name,"status":"callable",
-                    "description":entry.tool.description
-                })
-            })
+            .map(Self::matched_tool_metadata)
             .collect()
+    }
+
+    fn matched_tool_metadata(entry: &CatalogEntry) -> Value {
+        json!({
+            "name":entry.tool.name,"status":"callable",
+            "description":entry.tool.description
+        })
     }
 
     fn search_tools(&self, arguments: &Arguments) -> Result<Value, ErrorData> {
@@ -1022,6 +1059,10 @@ impl Catalog {
         if arguments.contains_key("operation") {
             return Err(Self::catalog_query_error());
         }
+        Ok(self.tool_metadata_help(entry))
+    }
+
+    fn tool_metadata_help(&self, entry: &CatalogEntry) -> Value {
         let native = entry.native_name.as_str();
         let owner = if native.is_empty() {
             "analysis-g"
@@ -1030,12 +1071,10 @@ impl Catalog {
         };
         let id =
             synthetic_operation_id(native).or_else(|| operations::known(native).map(|op| op.id));
-        Ok(
-            json!({"name":entry.tool.name,"description":entry.tool.description,
+        json!({"name":entry.tool.name,"description":entry.tool.description,
             "input_schema":entry.tool.input_schema.as_ref(),"owner":owner,
             "effect":semantic_effect(native),"vocabulary":self.1.as_str(),
-            "operation_id":id}),
-        )
+            "operation_id":id})
     }
 
     fn family_help(
@@ -1218,6 +1257,26 @@ pub(crate) mod tests {
     fn public_decompile_schema_preserves_required_arguments_and_defaults() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
         let entry = catalog.get("action_behavior").unwrap();
+        assert_required_decompile_schema(entry);
+        let args = json!({"topic":"help","subject":"action_behavior",
+            "operation":"get_high_level_behavior_view"});
+        let help = fixture_diagnostics_help(&catalog, &args);
+        assert_eq!(help["input_schema"]["properties"]["timeout"]["default"], 60);
+        assert_eq!(
+            help["input_schema"]["required"],
+            json!(["project_id", "program"])
+        );
+        assert!(catalog.get("decompile_function").is_none());
+    }
+
+    fn fixture_diagnostics_help(catalog: &Catalog, args: &Value) -> Value {
+        catalog
+            .local("diagnostics", args.as_object().unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn assert_required_decompile_schema(entry: &CatalogEntry) {
         assert_eq!(
             entry.tool.input_schema["required"],
             json!(["operation", "program", "project_id"])
@@ -1228,18 +1287,6 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains(&json!("get_high_level_behavior_view"))
         );
-        let args = json!({"topic":"help","subject":"action_behavior",
-            "operation":"get_high_level_behavior_view"});
-        let help = catalog
-            .local("diagnostics", args.as_object().unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!(help["input_schema"]["properties"]["timeout"]["default"], 60);
-        assert_eq!(
-            help["input_schema"]["required"],
-            json!(["project_id", "program"])
-        );
-        assert!(catalog.get("decompile_function").is_none());
     }
 
     #[test]
@@ -1304,6 +1351,11 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains(&json!("action"))
         );
+        assert_legacy_selector_rejected(entry);
+        assert!(entry.route(json!({}).as_object().unwrap().clone()).is_err());
+    }
+
+    fn assert_legacy_selector_rejected(entry: &CatalogEntry) {
         assert!(
             entry
                 .route(
@@ -1314,7 +1366,6 @@ pub(crate) mod tests {
                 )
                 .is_err()
         );
-        assert!(entry.route(json!({}).as_object().unwrap().clone()).is_err());
     }
 
     #[test]
@@ -1522,23 +1573,21 @@ pub(crate) mod tests {
     fn diagnostics_help_exposes_only_public_schema() {
         let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
         let family = json!({"topic":"help","subject":"action_behavior"});
-        let short = catalog
-            .local("diagnostics", family.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let short = fixture_diagnostics_help(&catalog, &family);
         assert_eq!(short["owner"], "ghidra");
         assert_eq!(short["operations"], json!(["get_high_level_behavior_view"]));
         let query = json!({"topic":"help","subject":"action_behavior",
             "operation":"get_high_level_behavior_view"});
-        let help = catalog
-            .local("diagnostics", query.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let help = fixture_diagnostics_help(&catalog, &query);
         assert_eq!(
             help["input_schema"]["required"],
             json!(["project_id", "program"])
         );
         assert_eq!(help["operation_id"], "decompile_function");
+        assert_fixture_diagnostics_route(&catalog, &query);
+    }
+
+    fn assert_fixture_diagnostics_route(catalog: &Catalog, query: &Value) {
         let diagnostics = catalog.get("diagnostics").unwrap();
         let (route, args) = diagnostics
             .route(query.as_object().unwrap().clone())
@@ -1549,7 +1598,17 @@ pub(crate) mod tests {
 
     #[test]
     fn native_decompiler_and_emulator_have_separate_tool_effects() {
-        let emulator = native_tool(
+        let emulator = fixture_emulator_descriptor();
+        let refresh = fixture_refresh_descriptor();
+        let catalog = Catalog::new(vec![decompile_tool(), emulator, refresh]).unwrap();
+        assert!(catalog.get("action_behavior").is_some());
+        assert!(catalog.get("action_emulation").is_some());
+        assert!(catalog.get("emulate_function").is_none());
+        assert_fixture_tool_effects(&catalog);
+    }
+
+    fn fixture_emulator_descriptor() -> Tool {
+        native_tool(
             "emulate_function",
             "emulation",
             json!({
@@ -1558,8 +1617,11 @@ pub(crate) mod tests {
                 "memory":{"type":"array"}
             }),
             json!(["project_id", "program", "address", "registers", "memory"]),
-        );
-        let refresh = native_tool(
+        )
+    }
+
+    fn fixture_refresh_descriptor() -> Tool {
+        native_tool(
             "force_decompile",
             "function",
             json!({
@@ -1567,25 +1629,22 @@ pub(crate) mod tests {
                 "address":{"type":"string"}
             }),
             json!(["project_id", "program", "address"]),
-        );
-        let catalog = Catalog::new(vec![decompile_tool(), emulator, refresh]).unwrap();
-        assert!(catalog.get("action_behavior").is_some());
-        assert!(catalog.get("action_emulation").is_some());
-        assert!(catalog.get("emulate_function").is_none());
+        )
+    }
+
+    fn assert_fixture_tool_effects(catalog: &Catalog) {
         let query = json!({"topic":"help","subject":"action_emulation",
             "operation":"emulate_action"});
-        let help = catalog
-            .local("diagnostics", query.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let help = fixture_diagnostics_help(catalog, &query);
         assert_eq!(help["effect"], "isolated_emulation");
         assert_eq!(help["operation_id"], "emulate_function");
+        assert_fixture_other_tool_effects(catalog);
+    }
+
+    fn assert_fixture_other_tool_effects(catalog: &Catalog) {
         let refresh = json!({"topic":"help","subject":"action_behavior",
             "operation":"refresh_high_level_behavior_view"});
-        let help = catalog
-            .local("diagnostics", refresh.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let help = fixture_diagnostics_help(catalog, &refresh);
         assert_eq!(help["effect"], "cache_refresh");
         let c = json!({"topic":"help","subject":"action_behavior",
             "operation":"get_high_level_behavior_view"});
@@ -1600,16 +1659,7 @@ pub(crate) mod tests {
 
     #[test]
     fn native_structure_type_alias_is_not_a_second_public_write() {
-        let canonical = native_tool(
-            "modify_struct_field",
-            "datatype",
-            json!({
-                "project_id":{"type":"string"},"program":{"type":"string"},
-                "struct_name":{"type":"string"},"field_name":{"type":"string"},
-                "new_type":{"type":"string"},"new_name":{"type":"string"}
-            }),
-            json!(["project_id", "program", "struct_name"]),
-        );
+        let canonical = fixture_canonical_structure_descriptor();
         let alias = native_tool("modify_struct_field_type", "datatype", json!({}), json!([]));
         let catalog = Catalog::new(vec![canonical, alias]).unwrap();
         assert!(catalog.get("modify_struct_field_type").is_none());
@@ -1621,6 +1671,19 @@ pub(crate) mod tests {
         assert_eq!(name, "modify_struct_field");
         assert_eq!(args["new_type"], "uint32_t");
         assert!(!args.contains_key("new_name"));
+    }
+
+    fn fixture_canonical_structure_descriptor() -> Tool {
+        native_tool(
+            "modify_struct_field",
+            "datatype",
+            json!({
+                "project_id":{"type":"string"},"program":{"type":"string"},
+                "struct_name":{"type":"string"},"field_name":{"type":"string"},
+                "new_type":{"type":"string"},"new_name":{"type":"string"}
+            }),
+            json!(["project_id", "program", "struct_name"]),
+        )
     }
 
     #[test]
@@ -1658,10 +1721,7 @@ pub(crate) mod tests {
         let catalog = Catalog::new(vec![tool]).unwrap();
         let variant = families::operation("get_function_signature", VocabularyMode::Command);
         let args = json!({"topic":"help","subject":"action_read","operation":variant});
-        let help = catalog
-            .local("diagnostics", args.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let help = fixture_diagnostics_help(&catalog, &args);
         let description = help["input_schema"]["properties"]["program"]["description"]
             .as_str()
             .unwrap();
@@ -1683,10 +1743,7 @@ pub(crate) mod tests {
         let catalog = Catalog::new(vec![tool]).unwrap();
         let variant = families::operation("get_function_signature", VocabularyMode::Command);
         let args = json!({"topic":"help","subject":"action_read","operation":variant});
-        let help = catalog
-            .local("diagnostics", args.as_object().unwrap())
-            .unwrap()
-            .unwrap();
+        let help = fixture_diagnostics_help(&catalog, &args);
         assert_eq!(
             help["input_schema"]["properties"]["program"]["description"],
             "omit to use the active program"
@@ -1732,6 +1789,10 @@ pub(crate) mod tests {
                 .variants
                 .is_some()
         );
+        assert_standard_fixture_route(&standard);
+    }
+
+    fn assert_standard_fixture_route(standard: &Catalog) {
         let entry = standard.get("query_function_calls").unwrap();
         let args = json!({"project_id":"p","program":"a.elf","direction":"outbound",
             "function":"0x1000"});
