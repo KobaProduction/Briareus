@@ -216,6 +216,14 @@ fn cargo_dependencies<'a>(data: &'a Value, manifest: &Path) -> Result<&'a [Value
         .context("Missing Cargo dependencies")
 }
 
+fn cargo_scope_allows(root: &Path, owner: &Path, dir: &Path) -> bool {
+    dir.starts_with(owner)
+        || dir.starts_with(root.join("shared"))
+        || (dir == root.join("contracts/grafana")
+            && (owner == root.join("services/hands/observability/grafana")
+                || owner == root.join("services/control-panel/api")))
+}
+
 fn cargo_closure(
     root: &Path,
     owner: &Path,
@@ -225,7 +233,7 @@ fn cargo_closure(
     let mut pending = vec![owner.to_path_buf()];
     while let Some(dir) = pending.pop() {
         ensure!(
-            dir.starts_with(owner) || dir.starts_with(root.join("shared")),
+            cargo_scope_allows(root, owner, &dir),
             "Cross-owner Cargo dependency"
         );
         if !visited.insert(dir.clone()) {
@@ -824,6 +832,42 @@ fn inventory_value(snapshot: &Snapshot, changes: &Changes, reports: InventoryRep
 #[cfg(test)]
 mod config_findings_tests {
     use super::*;
+
+    #[test]
+    fn grafana_contract_is_visible_only_to_its_declared_consumers() {
+        let root = Path::new("/fixture");
+        let grafana = root.join("services/hands/observability/grafana");
+        let panel = root.join("services/control-panel/api");
+        let contract = root.join("contracts/grafana");
+        assert!(cargo_scope_allows(root, &grafana, &contract));
+        assert!(cargo_scope_allows(root, &panel, &contract));
+        assert!(!cargo_scope_allows(
+            root,
+            &root.join("services/gateway"),
+            &contract
+        ));
+        let near_owner = root.join("services/hands/observability/grafana-extra");
+        assert!(!cargo_scope_allows(root, &near_owner, &contract));
+    }
+
+    #[test]
+    fn grafana_contract_exception_leaves_other_source_boundaries_closed() {
+        let root = Path::new("/fixture");
+        let panel = root.join("services/control-panel/api");
+        assert!(cargo_scope_allows(root, &panel, &panel));
+        assert!(cargo_scope_allows(
+            root,
+            &panel,
+            &root.join("shared/tool-permissions")
+        ));
+        for path in [
+            "contracts/grafana-extra",
+            "contracts/skills",
+            "contracts/grafana/src",
+        ] {
+            assert!(!cargo_scope_allows(root, &panel, &root.join(path)));
+        }
+    }
 
     fn owner() -> Owner {
         Owner {

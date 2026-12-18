@@ -130,7 +130,8 @@ fn choose_areas(root: &Path, paths: &[String], areas: &[Area]) -> Result<Vec<Str
 }
 
 fn selects_shared_consumers(path: &str) -> bool {
-    (path.starts_with("shared/") || path.starts_with("deploy/templates/"))
+    let shared = path.starts_with("shared/") || path.starts_with("deploy/templates/");
+    (shared || path.starts_with("contracts/grafana/"))
         && !NATIVE_EXEMPT.iter().any(|prefix| path.starts_with(prefix))
 }
 
@@ -230,6 +231,18 @@ mod tests {
             .unwrap()
             .to_path_buf()
     }
+    #[test]
+    fn grafana_contract_uses_consumer_selection_without_admitting_other_contract_paths() {
+        assert!(selects_shared_consumers("contracts/grafana/src/lib.rs"));
+        assert!(!selects_shared_consumers(
+            "contracts/grafana-extra/src/lib.rs"
+        ));
+        assert!(!selects_shared_consumers("contracts/skills/src/lib.rs"));
+        assert!(selects_shared_consumers(
+            "shared/contracts/skills/src/lib.rs"
+        ));
+    }
+
     #[test]
     fn full_plan_selects_native_owner_contracts() {
         let root = root();

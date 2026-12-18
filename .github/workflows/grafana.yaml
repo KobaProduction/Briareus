@@ -6,7 +6,7 @@ on:
     paths:
       - 'shared/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/contracts/grafana/**'
+      - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -18,7 +18,7 @@ on:
     paths:
       - 'shared/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/contracts/grafana/**'
+      - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/mcp-runtime/**'
       - 'shared/service-discovery/**'
@@ -57,7 +57,7 @@ jobs:
       - name: Run Grafana and shared Rust tests and Clippy
         run: |
           cargo test --locked --manifest-path services/hands/observability/grafana/Cargo.toml
-          cargo test --locked --manifest-path shared/contracts/grafana/Cargo.toml
+          cargo test --locked --manifest-path contracts/grafana/Cargo.toml
           cargo test --locked --manifest-path shared/tool-permissions/Cargo.toml
           cargo test --manifest-path shared/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/observability/grafana/Cargo.toml -- -D warnings

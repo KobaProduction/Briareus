@@ -1,10 +1,11 @@
 **
 !shared/
 !shared/contracts/
-!shared/contracts/grafana/
-!shared/contracts/grafana/Cargo.toml
-!shared/contracts/grafana/src/
-!shared/contracts/grafana/src/**
+!contracts/
+!contracts/grafana/
+!contracts/grafana/Cargo.toml
+!contracts/grafana/src/
+!contracts/grafana/src/**
 !shared/tool-permissions/
 !shared/tool-permissions/Cargo.toml
 !shared/tool-permissions/src/

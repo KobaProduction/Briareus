@@ -3,8 +3,8 @@ FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config \
     && rm -rf /var/lib/apt/lists/*
-COPY shared/contracts/grafana/Cargo.toml shared/contracts/grafana/Cargo.toml
-COPY shared/contracts/grafana/src/ shared/contracts/grafana/src/
+COPY contracts/grafana/Cargo.toml contracts/grafana/Cargo.toml
+COPY contracts/grafana/src/ contracts/grafana/src/
 COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml
 COPY shared/tool-permissions/src/ shared/tool-permissions/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
