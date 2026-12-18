@@ -9,6 +9,7 @@ services:
       context: "../../.."
       dockerfile: services/hands/analysis-g/Dockerfile
     environment:
+      ANALYZER_G_SETTINGS_BACKEND: postgresql
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       GHIDRA_MCP_URL: "http://ghidra-mcp-hand:8000/mcp"
@@ -16,6 +17,11 @@ services:
       OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
       OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
       OTEL_SERVICE_NAME: briareus-analysis-g
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
