@@ -32,49 +32,81 @@ pub fn operation(native: &str, mode: VocabularyMode) -> String {
     vocabulary::tool_name_for(mode, native)
 }
 
+const GROUP_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "function_behavior",
+        "Native C pseudocode and low-level disassembly; not runtime tracing.",
+    ),
+    (
+        "function_emulation",
+        "Isolated P-code emulation and API-hash candidate matching; never a live execution trace.",
+    ),
+    (
+        "function_read",
+        "Inspect a function's identity, signature, P-code and saved evidence, read-only.",
+    ),
+    (
+        "analysis_graph",
+        "Static call-graph, control-flow and bounded P-code dataflow evidence; not execution tracing.",
+    ),
+    (
+        "analysis_report",
+        "Function similarity, cross-binary matching, behavioral indicators and reports; heuristic results are not proof.",
+    ),
+    (
+        "function_quality_read",
+        "Read-only function identification, naming-quality and documentation checks.",
+    ),
+    (
+        "function_quality_write",
+        "Evidence-constrained native function recovery; writes require native owner policy.",
+    ),
+    (
+        "reference_read",
+        "Inspect external, firmware and semantic references; function calls and address xrefs stay distinct.",
+    ),
+    (
+        "reference_write",
+        "Explicitly create/rebind a native reference, with Ghidra owner authorization.",
+    ),
+    (
+        "firmware_link",
+        "Native firmware GUID/service linking with independent write authorization.",
+    ),
+    (
+        "project_transfer_copy",
+        "Ghidra-owned durable GZF copy stage, not atomic move or verified content identity.",
+    ),
+];
+
+const DEFAULT_GROUP_DESCRIPTION: &str =
+    "Exact target-scoped typed Ghidra operations. Native permissions and side effects are enforced.";
+
 pub fn description(group: &str) -> String {
-    let about = match group {
-        "function_behavior" => {
-            "Native C pseudocode and low-level disassembly; not runtime tracing."
-        }
-        "function_emulation" => {
-            "Isolated P-code emulation and API-hash candidate matching; never a live execution trace."
-        }
-        "function_read" => {
-            "Inspect a function's identity, signature, P-code and saved evidence, read-only."
-        }
-        "analysis_graph" => {
-            "Static call-graph, control-flow and bounded P-code dataflow evidence; not execution tracing."
-        }
-        "analysis_report" => {
-            "Function similarity, cross-binary matching, behavioral indicators and reports; heuristic results are not proof."
-        }
-        "function_quality_read" => {
-            "Read-only function identification, naming-quality and documentation checks."
-        }
-        "function_quality_write" => {
-            "Evidence-constrained native function recovery; writes require native owner policy."
-        }
-        "reference_read" => {
-            "Inspect external, firmware and semantic references; function calls and address xrefs stay distinct."
-        }
-        "reference_write" => {
-            "Explicitly create/rebind a native reference, with Ghidra owner authorization."
-        }
-        "firmware_link" => {
-            "Native firmware GUID/service linking with independent write authorization."
-        }
-        "project_transfer_copy" => {
-            "Ghidra-owned durable GZF copy stage, not atomic move or verified content identity."
-        }
-        _ => {
-            "Exact target-scoped typed Ghidra operations. Native permissions and side effects are enforced."
-        }
-    };
+    let about = GROUP_DESCRIPTIONS
+        .iter()
+        .find_map(|&(key, literal)| (key == group).then_some(literal))
+        .unwrap_or(DEFAULT_GROUP_DESCRIPTION);
     format!(
         "{about} Select the closed operation variant; use diagnostics(help,subject=tool,operation=choice) for exact arguments."
     )
 }
+
+const COMPACT_SCHEMA_KEYS: &[&str] = &[
+    "type",
+    "anyOf",
+    "oneOf",
+    "enum",
+    "const",
+    "items",
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "format",
+];
 
 pub fn compact_property(name: &str, value: &Value) -> Value {
     // Advertise the minimum sound super-schema; a typed variant is checked
@@ -83,32 +115,23 @@ pub fn compact_property(name: &str, value: &Value) -> Value {
         return json!({});
     };
     let mut compact = Arguments::new();
-    for key in [
-        "type",
-        "anyOf",
-        "oneOf",
-        "enum",
-        "const",
-        "items",
-        "minimum",
-        "maximum",
-        "minLength",
-        "maxLength",
-        "minItems",
-        "maxItems",
-        "format",
-    ] {
+    for &key in COMPACT_SCHEMA_KEYS {
         if let Some(value) = source.get(key) {
             compact.insert(key.into(), value.clone());
         }
     }
-    if name == "project_id" {
-        compact.insert("description".into(), json!("Exact project ID"));
-    }
-    if name == "program" {
-        compact.insert("description".into(), json!("Exact program"));
+    if let Some(description) = scope_description(name) {
+        compact.insert("description".into(), json!(description));
     }
     Value::Object(compact)
+}
+
+fn scope_description(name: &str) -> Option<&'static str> {
+    match name {
+        "project_id" => Some("Exact project ID"),
+        "program" => Some("Exact program"),
+        _ => None,
+    }
 }
 
 pub fn merge_properties(variants: &[&Value]) -> Result<Arguments, ErrorData> {
@@ -130,7 +153,26 @@ pub fn merge_properties(variants: &[&Value]) -> Result<Arguments, ErrorData> {
     Ok(properties)
 }
 
-fn merge_field(previous: &Value, incoming: &Value) -> Result<Value, ErrorData> {
+const SHARED_CONSTRAINT_KEYS: &[&str] = &[
+    "enum",
+    "const",
+    "items",
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "format",
+    "description",
+    "properties",
+    "required",
+    "anyOf",
+    "oneOf",
+    "additionalProperties",
+];
+
+fn distinct_alternatives(previous: &Value, incoming: &Value) -> Vec<Value> {
     let mut alternatives = Vec::new();
     for field in [previous, incoming] {
         let variants = field.get("anyOf").and_then(Value::as_array);
@@ -144,6 +186,11 @@ fn merge_field(previous: &Value, incoming: &Value) -> Result<Value, ErrorData> {
             }
         }
     }
+    alternatives
+}
+
+fn merge_field(previous: &Value, incoming: &Value) -> Result<Value, ErrorData> {
+    let alternatives = distinct_alternatives(previous, incoming);
     let type_value = alternatives.first().and_then(|field| field.get("type"));
     let incompatible = alternatives
         .iter()
@@ -152,24 +199,7 @@ fn merge_field(previous: &Value, incoming: &Value) -> Result<Value, ErrorData> {
         return Ok(json!({"anyOf":alternatives}));
     }
     let mut common = alternatives[0].as_object().cloned().ok_or_else(reject)?;
-    for key in [
-        "enum",
-        "const",
-        "items",
-        "minimum",
-        "maximum",
-        "minLength",
-        "maxLength",
-        "minItems",
-        "maxItems",
-        "format",
-        "description",
-        "properties",
-        "required",
-        "anyOf",
-        "oneOf",
-        "additionalProperties",
-    ] {
+    for &key in SHARED_CONSTRAINT_KEYS {
         if alternatives.iter().any(|v| v.get(key) != common.get(key)) {
             common.remove(key);
         }
@@ -191,12 +221,16 @@ pub fn public_schema(operations: &[String], schemas: &[&Value]) -> Result<Argume
         "operation".into(),
         json!({"type":"string","enum":operations}),
     );
-    Ok(Arguments::from_iter([
+    Ok(closed_object_schema(properties, required))
+}
+
+fn closed_object_schema(properties: Arguments, required: Vec<String>) -> Arguments {
+    Arguments::from_iter([
         ("type".into(), json!("object")),
         ("properties".into(), Value::Object(properties)),
         ("required".into(), json!(required)),
         ("additionalProperties".into(), json!(false)),
-    ]))
+    ])
 }
 
 fn common_required(schemas: &[&Value]) -> Result<Vec<String>, ErrorData> {
@@ -257,14 +291,19 @@ pub fn validate_arguments(schema: &Value, args: &Arguments) -> Result<(), ErrorD
     validate_required(args, schema)?;
     for (name, value) in args {
         let field = properties.get(name).ok_or_else(reject)?;
-        if matches!(name.as_str(), "project_id" | "program")
-            && value
-                .as_str()
-                .is_none_or(|value| value.trim().is_empty() || value.len() > 512)
-        {
-            return Err(reject());
-        }
+        validate_scope_field(name, value)?;
         validate_value(value, field, 0)?;
+    }
+    Ok(())
+}
+
+fn validate_scope_field(name: &str, value: &Value) -> Result<(), ErrorData> {
+    if matches!(name, "project_id" | "program")
+        && value
+            .as_str()
+            .is_none_or(|value| value.trim().is_empty() || value.len() > 512)
+    {
+        return Err(reject());
     }
     Ok(())
 }
@@ -315,7 +354,13 @@ fn one_selector(args: &Arguments, a: &str, b: &str) -> Result<(), ErrorData> {
     Ok(())
 }
 
-fn check_decompile(args: &Arguments) -> Result<(), ErrorData> {
+fn invalid_batch_selector(batch: &str) -> bool {
+    batch.split(',').count() > 64
+        || batch.len() > 16 * 1024
+        || batch.split(',').any(|v| v.trim().is_empty())
+}
+
+fn selector_fields(args: &Arguments) -> (&'static str, &'static str) {
     let a = if args.contains_key("action") {
         "action"
     } else {
@@ -326,12 +371,17 @@ fn check_decompile(args: &Arguments) -> Result<(), ErrorData> {
     } else {
         "functions"
     };
+    (a, b)
+}
+
+fn check_decompile(args: &Arguments) -> Result<(), ErrorData> {
+    let (a, b) = selector_fields(args);
     one_selector(args, a, b)?;
     bounded_integer(args, "timeout", 300)?;
-    if let Some(batch) = args.get(b).and_then(Value::as_str)
-        && (batch.split(',').count() > 64
-            || batch.len() > 16 * 1024
-            || batch.split(',').any(|v| v.trim().is_empty()))
+    if args
+        .get(b)
+        .and_then(Value::as_str)
+        .is_some_and(invalid_batch_selector)
     {
         return Err(reject());
     }
@@ -469,24 +519,25 @@ fn valid_type(value: &Value, kind: &str) -> bool {
     }
 }
 
-fn validate_value(value: &Value, schema: &Value, depth: usize) -> Result<(), ErrorData> {
-    if depth > 8 {
-        return Err(reject());
-    }
+fn validate_union(value: &Value, schema: &Value, depth: usize) -> Option<Result<(), ErrorData>> {
     if let Some(types) = schema.get("anyOf").and_then(Value::as_array) {
-        return types
+        return Some(types
             .iter()
             .any(|branch| validate_value(value, branch, depth + 1).is_ok())
             .then_some(())
-            .ok_or_else(reject);
+            .ok_or_else(reject));
     }
     if let Some(types) = schema.get("oneOf").and_then(Value::as_array) {
         let matched = types
             .iter()
             .filter(|branch| validate_value(value, branch, depth + 1).is_ok())
             .count();
-        return (matched == 1).then_some(()).ok_or_else(reject);
+        return Some((matched == 1).then_some(()).ok_or_else(reject));
     }
+    None
+}
+
+fn validate_literals(value: &Value, schema: &Value) -> Result<(), ErrorData> {
     if schema
         .get("enum")
         .and_then(Value::as_array)
@@ -500,6 +551,10 @@ fn validate_value(value: &Value, schema: &Value, depth: usize) -> Result<(), Err
     {
         return Err(reject());
     }
+    Ok(())
+}
+
+fn validate_type(value: &Value, schema: &Value) -> Result<(), ErrorData> {
     let valid = match schema.get("type") {
         Some(Value::String(kind)) => valid_type(value, kind),
         Some(Value::Array(kinds)) => kinds
@@ -511,6 +566,18 @@ fn validate_value(value: &Value, schema: &Value, depth: usize) -> Result<(), Err
     if !valid {
         return Err(reject());
     }
+    Ok(())
+}
+
+fn validate_value(value: &Value, schema: &Value, depth: usize) -> Result<(), ErrorData> {
+    if depth > 8 {
+        return Err(reject());
+    }
+    if let Some(result) = validate_union(value, schema, depth) {
+        return result;
+    }
+    validate_literals(value, schema)?;
+    validate_type(value, schema)?;
     validate_limits(value, schema)?;
     if let Some(items) = value.as_array() {
         validate_array(items, schema, depth)?;
@@ -533,21 +600,26 @@ fn validate_limits(value: &Value, schema: &Value) -> Result<(), ErrorData> {
         return Err(reject());
     }
     if let Some(text) = value.as_str() {
-        if text.len() > 32 * 1024 * 1024 {
-            return Err(reject());
-        }
-        let length = text.chars().count() as u64;
-        if schema
-            .get("minLength")
+        validate_text_limits(text, schema)?;
+    }
+    Ok(())
+}
+
+fn validate_text_limits(text: &str, schema: &Value) -> Result<(), ErrorData> {
+    if text.len() > 32 * 1024 * 1024 {
+        return Err(reject());
+    }
+    let length = text.chars().count() as u64;
+    if schema
+        .get("minLength")
+        .and_then(Value::as_u64)
+        .is_some_and(|min| length < min)
+        || schema
+            .get("maxLength")
             .and_then(Value::as_u64)
-            .is_some_and(|min| length < min)
-            || schema
-                .get("maxLength")
-                .and_then(Value::as_u64)
-                .is_some_and(|max| length > max)
-        {
-            return Err(reject());
-        }
+            .is_some_and(|max| length > max)
+    {
+        return Err(reject());
     }
     Ok(())
 }
@@ -583,15 +655,18 @@ fn validate_object(object: &Arguments, schema: &Value, depth: usize) -> Result<(
         if let Some(field) = props.and_then(|fields| fields.get(key)) {
             validate_value(value, field, depth + 1)?;
         } else if let Some(allowed) = schema.get("additionalProperties") {
-            match allowed {
-                Value::Bool(false) => return Err(reject()),
-                Value::Bool(true) => (),
-                rule if rule.is_object() => validate_value(value, rule, depth + 1)?,
-                _ => return Err(reject()),
-            }
+            validate_additional(value, allowed, depth)?;
         }
     }
     Ok(())
+}
+
+fn validate_additional(value: &Value, allowed: &Value, depth: usize) -> Result<(), ErrorData> {
+    match allowed {
+        Value::Bool(true) => Ok(()),
+        rule if rule.is_object() => validate_value(value, rule, depth + 1),
+        _ => Err(reject()),
+    }
 }
 
 #[cfg(test)]
@@ -606,33 +681,36 @@ mod tests {
         assert_eq!(group("nonsense_native_method"), None);
     }
 
+    const RETIRED_FIXTURE_NAMES: &[&str] = &[
+        "health",
+        "check_connection",
+        "get_version",
+        "get_storage_info",
+        "mcp_schema",
+        "list_tool_groups",
+        "load_tool_group",
+        "search_tools",
+        "check_tools",
+        "modify_struct_field_type",
+        "convert_number",
+    ];
+
+    fn is_private_fixture_name(name: &&str) -> bool {
+        crate::query::is_native_source(name)
+            || crate::references::is_native_source(name)
+            || crate::annotations::is_native_source(name)
+            || crate::hashes::is_native_source(name)
+            || crate::scripts::is_native_source(name)
+            || *name == crate::analysis_job::NATIVE_ID
+            || RETIRED_FIXTURE_NAMES.contains(name)
+    }
+
     #[test]
     fn all_original_native_operations_have_explicit_exposure_decision() {
         let inventory = include_str!("native-operations.txt");
-        let retired = [
-            "health",
-            "check_connection",
-            "get_version",
-            "get_storage_info",
-            "mcp_schema",
-            "list_tool_groups",
-            "load_tool_group",
-            "search_tools",
-            "check_tools",
-            "modify_struct_field_type",
-            "convert_number",
-        ];
         let private: Vec<_> = inventory
             .lines()
-            .filter(|name| {
-                crate::query::is_native_source(name)
-                    || crate::references::is_native_source(name)
-                    || crate::annotations::is_native_source(name)
-                    || crate::hashes::is_native_source(name)
-                    || crate::scripts::is_native_source(name)
-                    || *name == crate::analysis_job::NATIVE_ID
-                    || retired.contains(name)
-            })
+            .filter(is_private_fixture_name)
             .collect();
         let grouped: Vec<_> = inventory
             .lines()
@@ -685,8 +763,7 @@ mod tests {
         assert!(validate_arguments(&schema, bad.as_object().unwrap()).is_err());
     }
 
-    #[test]
-    fn native_nested_variant_requires_closed_source_and_valid_types() {
+    fn closed_source_fixture() -> Value {
         let schema = json!({"type":"object","additionalProperties":false,
         "required":["project_id","source"],"properties":{
             "project_id":{"type":"string"},
@@ -696,6 +773,12 @@ mod tests {
                     "code":{"type":"string","minLength":1,"maxLength":4096}
                 }}
         }});
+        schema
+    }
+
+    #[test]
+    fn native_nested_variant_requires_closed_source_and_valid_types() {
+        let schema = closed_source_fixture();
         for body in [
             json!({"project_id":"p","source":{"kind":"inline"}}),
             json!({"project_id":"p","source":{"kind":"stored","code":"a"}}),
@@ -706,6 +789,17 @@ mod tests {
         }
         let good = json!({"project_id":"p","source":{"kind":"inline","code":"println(1);"}});
         assert!(validate_arguments(&schema, good.as_object().unwrap()).is_ok());
+    }
+
+    fn flexible_schema_fixtures() -> (Value, Value) {
+        let first = json!({"type":"object","properties":{
+            "addresses":{},"registers":{"anyOf":[{"type":"string"},{"type":"object"}]}
+        }});
+        let second = json!({"type":"object","properties":{
+            "addresses":{"type":"array","items":{"type":"string"}},
+            "registers":{"type":"array"}
+        }});
+        (first, second)
     }
 
     #[test]
@@ -719,39 +813,35 @@ mod tests {
             }),
         );
         assert_eq!(emulation["anyOf"].as_array().unwrap().len(), 3);
-        let first = json!({"type":"object","properties":{
-            "addresses":{},"registers":{"anyOf":[{"type":"string"},{"type":"object"}]}
-        }});
-        let second = json!({"type":"object","properties":{
-            "addresses":{"type":"array","items":{"type":"string"}},
-            "registers":{"type":"array"}
-        }});
+        let (first, second) = flexible_schema_fixtures();
         let schema = public_schema(&["a".into(), "b".into()], &[&first, &second]).unwrap();
         assert!(schema["properties"]["addresses"]["anyOf"].is_array());
         assert!(schema["properties"]["registers"]["anyOf"].is_array());
     }
 
-    #[test]
-    fn union_catalog_has_only_common_required_fields_and_no_legacy_passthrough() {
+    fn union_catalog_fixtures() -> (Value, Value) {
         let a = json!({"type":"object","properties":{
             "project_id":{"type":"string"},"program":{"type":"string"},
             "offset":{"type":"integer","minimum":0}},"required":["project_id","program"]});
         let b = json!({"type":"object","properties":{
             "project_id":{"type":"string"},"program":{"type":"string"},
             "filter":{"type":"string"}}, "required":["project_id","program","filter"]});
+        (a, b)
+    }
+
+    #[test]
+    fn union_catalog_has_only_common_required_fields_and_no_legacy_passthrough() {
+        let (a, b) = union_catalog_fixtures();
         let names = ["list", "search"].map(str::to_owned);
         let schema = public_schema(&names, &[&a, &b]).unwrap();
         assert_eq!(
             schema["required"],
             json!(["operation", "program", "project_id"])
         );
-        assert!(
-            schema["properties"]["operation"]["enum"]
-                .as_array()
-                .unwrap()
-                .len()
-                == 2
-        );
+        let variants = schema["properties"]["operation"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(variants.len() == 2);
         assert!(
             schema["properties"]
                 .get("unreviewed_native_method")
