@@ -262,20 +262,7 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
         .and_then(decoded_comment)
         .filter(|data| valid_raw_name(name, data));
     if let Some(data) = markup {
-        if data.confidence == Confidence::Proven || data.evidence.kind == EvidenceKind::RuntimeTrace
-        {
-            return Ok(json!({"raw_name":name,"name":data.name,
-                "description":data.description,"confidence":"unclassified",
-                "claimed_confidence":data.confidence,
-                "evidence":data.evidence,"managed":false,"verified_runtime_trace":false,
-                "warning":"Native execution trace not independently verified"}));
-        }
-        return Ok(
-            json!({"raw_name":name,"name":data.name,"description":data.description,
-            "confidence":data.confidence,"evidence":data.evidence,
-            "original_comment":data.original_comment,"managed":true,
-            "verified_runtime_trace":false}),
-        );
+        return Ok(managed_comment_view(name, data));
     }
     Ok(json!({"raw_name":name,"name":name,"description":comment,
         "confidence":"unclassified","evidence":null,"managed":false,
@@ -283,16 +270,52 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
         "invalid_managed_suffix":has_confidence_suffix(name)}))
 }
 
+fn managed_comment_view(name: &str, data: Markup) -> Value {
+    if data.confidence == Confidence::Proven || data.evidence.kind == EvidenceKind::RuntimeTrace
+    {
+        return json!({"raw_name":name,"name":data.name,
+            "description":data.description,"confidence":"unclassified",
+            "claimed_confidence":data.confidence,
+            "evidence":data.evidence,"managed":false,"verified_runtime_trace":false,
+            "warning":"Native execution trace not independently verified"});
+    }
+    json!({"raw_name":name,"name":data.name,"description":data.description,
+        "confidence":data.confidence,"evidence":data.evidence,
+        "original_comment":data.original_comment,"managed":true,
+        "verified_runtime_trace":false})
+}
+
 pub fn planned_write(
     input: &WriteInput,
     previous: &Value,
 ) -> Result<Map<String, Value>, ErrorData> {
+    let original_comment = original_note(input, previous)?;
+    let markup = Markup {
+        version: 1,
+        name: input.name.clone(),
+        description: input.description.clone(),
+        confidence: input.confidence,
+        evidence: input.evidence.clone(),
+        original_comment,
+    };
+    annotation_payload(input, &markup)
+}
+
+fn matching_previous_comment<'a>(
+    input: &WriteInput,
+    previous: &'a Value,
+) -> Result<(&'a str, Option<&'a str>), ErrorData> {
     let (previous_name, previous_comment) = read_fields(previous)?;
     if previous_name != input.expected_native_name {
         return Err(reject(
             "Stale native function name; read again before changing evidence",
         ));
     }
+    Ok((previous_name, previous_comment))
+}
+
+fn original_note(input: &WriteInput, previous: &Value) -> Result<Option<String>, ErrorData> {
+    let (previous_name, previous_comment) = matching_previous_comment(input, previous)?;
     let prior = previous_comment
         .and_then(decoded_comment)
         .filter(|data| valid_raw_name(previous_name, data));
@@ -304,20 +327,15 @@ pub fn planned_write(
             "Unmanaged comment exists; explicit replacement required",
         ));
     }
-    let original_comment = match prior {
+    Ok(match prior {
         Some(data) => data.original_comment,
         None => previous_comment.map(str::to_owned),
-    };
-    let markup = Markup {
-        version: 1,
-        name: input.name.clone(),
-        description: input.description.clone(),
-        confidence: input.confidence,
-        evidence: input.evidence.clone(),
-        original_comment,
-    };
+    })
+}
+
+fn annotation_payload(input: &WriteInput, markup: &Markup) -> Result<Map<String, Value>, ErrorData> {
     let payload =
-        serde_json::to_vec(&markup).map_err(|_| reject("Cannot encode native comment"))?;
+        serde_json::to_vec(markup).map_err(|_| reject("Cannot encode native comment"))?;
     let comment = format!("{MARKER}{}", hex(&payload));
     let name = format!("{}{}", input.name, input.confidence.suffix());
     let body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment});
@@ -352,13 +370,7 @@ mod tests {
 
     #[test]
     fn function_suffix_and_json_description_round_trip_without_second_database() {
-        let payload = json!({
-            "project_id":"alpha", "program":"a.elf", "address":"mem:1000",
-            "expected_native_name":"FUN_1000", "name":"parse_pe_header",
-            "description":"Parses a PE header and checks bounds",
-            "confidence":"strong_hypothesis",
-            "evidence":{"kind":"static","reference":"decompile:mem:1000"}
-        });
+        let payload = round_trip_fixture();
         let input = parse_write(payload.as_object().unwrap().clone()).unwrap();
         let old = json!({"function_name":"FUN_1000","plate_comment":null});
         let args = planned_write(&input, &old).unwrap();
@@ -373,6 +385,16 @@ mod tests {
         );
         assert_eq!(interpret(&read).unwrap()["name"], "parse_pe_header");
         assert_eq!(interpret(&read).unwrap()["confidence"], "strong_hypothesis");
+    }
+
+    fn round_trip_fixture() -> Value {
+        json!({
+            "project_id":"alpha", "program":"a.elf", "address":"mem:1000",
+            "expected_native_name":"FUN_1000", "name":"parse_pe_header",
+            "description":"Parses a PE header and checks bounds",
+            "confidence":"strong_hypothesis",
+            "evidence":{"kind":"static","reference":"decompile:mem:1000"}
+        })
     }
 
     #[test]
@@ -406,6 +428,10 @@ mod tests {
             assert!(!good_name(name));
         }
         assert!(good_name("parse_pe_header"));
+        assert_unmanaged_suffix_without_comment();
+    }
+
+    fn assert_unmanaged_suffix_without_comment() {
         let missing_comment = json!({
             "function_name":"parse_pe_header__LIKELY",
             "plate_comment":null
@@ -417,6 +443,12 @@ mod tests {
 
     #[test]
     fn confidence_upgrade_replaces_suffix_and_preserves_original_comment() {
+        let first = first_annotation_fixture();
+        let upgraded = upgraded_annotation_fixture(&first);
+        assert_upgrade_preserves_metadata(&upgraded);
+    }
+
+    fn first_annotation_fixture() -> Value {
         let initial = json!({
             "project_id":"p","program":"target.elf","address":"mem:1000",
             "expected_native_name":"FUN_1000","name":"read_config",
@@ -430,7 +462,10 @@ mod tests {
         let first_body: Value =
             serde_json::from_str(first_args["json_body"].as_str().unwrap()).unwrap();
         assert_eq!(first_body["function_name"], "read_config__GUESS");
+        first_body
+    }
 
+    fn upgraded_annotation_fixture(first_body: &Value) -> Value {
         let upgraded = json!({
             "project_id":"p","program":"target.elf","address":"mem:1000",
             "expected_native_name":"read_config__GUESS","name":"read_config",
@@ -446,6 +481,10 @@ mod tests {
         let args = planned_write(&next, &before).unwrap();
         let body: Value = serde_json::from_str(args["json_body"].as_str().unwrap()).unwrap();
         assert_eq!(body["function_name"], "read_config__LIKELY");
+        body
+    }
+
+    fn assert_upgrade_preserves_metadata(body: &Value) {
         let read = json!({
             "function_name":body["function_name"],"plate_comment":body["plate_comment"]
         });
