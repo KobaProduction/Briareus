@@ -1355,6 +1355,36 @@ pub(crate) mod tests {
         assert!(entry.route(json!({}).as_object().unwrap().clone()).is_err());
     }
 
+    const LINK_SELECTOR_CASES: [(VocabularyMode, &str, &str, &str); 2] = [
+        (
+            VocabularyMode::Command,
+            "query_action_links",
+            "action",
+            "function",
+        ),
+        (
+            VocabularyMode::Standard,
+            "query_function_calls",
+            "function",
+            "action",
+        ),
+    ];
+
+    #[test]
+    fn current_link_route_rejects_the_other_modes_selector() {
+        for (mode, name, accepted, retired) in LINK_SELECTOR_CASES {
+            let catalog = Catalog::with_mode(call_link_tools(), mode).unwrap();
+            let entry = catalog.get(name).unwrap();
+            let scope = json!({"project_id":"alpha","program":"a.elf","direction":"inbound"});
+            let mut args = scope.as_object().unwrap().clone();
+            args.insert(retired.into(), json!("main"));
+            assert!(entry.route(args.clone()).is_err());
+            args.remove(retired);
+            args.insert(accepted.into(), json!("main"));
+            assert!(entry.route(args).is_ok());
+        }
+    }
+
     fn assert_legacy_selector_rejected(entry: &CatalogEntry) {
         assert!(
             entry
