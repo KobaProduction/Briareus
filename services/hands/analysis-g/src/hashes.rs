@@ -79,34 +79,53 @@ fn bounded_number(args: &mut Arguments, key: &str, max: u64) -> Result<Option<Va
     Ok(Some(value))
 }
 
+fn project_common(args: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+    for key in ["project_id", "program"] {
+        native.insert(key.into(), required_text(args, key)?);
+    }
+    Ok(())
+}
+
+fn project_single(
+    mode: VocabularyMode,
+    args: &mut Arguments,
+    native: &mut Arguments,
+) -> Result<(), ErrorData> {
+    let key = if mode == VocabularyMode::Command {
+        "action"
+    } else {
+        "function"
+    };
+    native.insert("address".into(), required_text(args, key)?);
+    Ok(())
+}
+
+fn project_bulk(args: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+    let filter = args.remove("filter").unwrap_or(json!(""));
+    if filter.as_str().is_none_or(|text| text.len() > 2048) {
+        return Err(reject());
+    }
+    native.insert("filter".into(), filter);
+    for (key, max) in [("limit", 1000), ("offset", 1000000)] {
+        if let Some(value) = bounded_number(args, key, max)? {
+            native.insert(key.into(), value);
+        }
+    }
+    Ok(())
+}
+
 /// One bounded native read, never automatically expands into N individual tool calls.
 pub fn route(mode: VocabularyMode, mut args: Arguments) -> Result<(String, Arguments), ErrorData> {
     let kind = required_text(&mut args, "kind")?;
     let mut native = Arguments::new();
-    for key in ["project_id", "program"] {
-        native.insert(key.into(), required_text(&mut args, key)?);
-    }
+    project_common(&mut args, &mut native)?;
     let method = match kind.as_str() {
         Some("single") => {
-            let key = if mode == VocabularyMode::Command {
-                "action"
-            } else {
-                "function"
-            };
-            native.insert("address".into(), required_text(&mut args, key)?);
+            project_single(mode, &mut args, &mut native)?;
             "get_function_hash"
         }
         Some("bulk") => {
-            let filter = args.remove("filter").unwrap_or(json!(""));
-            if filter.as_str().is_none_or(|text| text.len() > 2048) {
-                return Err(reject());
-            }
-            native.insert("filter".into(), filter);
-            for (key, max) in [("limit", 1000), ("offset", 1000000)] {
-                if let Some(value) = bounded_number(&mut args, key, max)? {
-                    native.insert(key.into(), value);
-                }
-            }
+            project_bulk(&mut args, &mut native)?;
             "get_bulk_function_hashes"
         }
         _ => return Err(reject()),
