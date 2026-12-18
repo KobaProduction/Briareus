@@ -129,6 +129,14 @@ pub fn route(
         (false, Some("outbound")) => "get_xrefs_from",
         _ => return Err(reject()),
     };
+    Ok((native_name.into(), reference_arguments(mode, call, args)?))
+}
+
+fn reference_arguments(
+    mode: VocabularyMode,
+    call: bool,
+    mut args: Arguments,
+) -> Result<Arguments, ErrorData> {
     let mut native = Arguments::new();
     for key in ["project_id", "program"] {
         native.insert(key.into(), required_text(&mut args, key)?);
@@ -141,12 +149,20 @@ pub fn route(
     if !args.is_empty() {
         return Err(reject());
     }
-    Ok((native_name.into(), native))
+    Ok(native)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_route(call: bool, input: &Value) -> Result<(String, Arguments), ErrorData> {
+        route(
+            VocabularyMode::Command,
+            call,
+            input.as_object().unwrap().clone(),
+        )
+    }
 
     #[test]
     fn directional_links_keep_function_and_address_semantics_separate() {
@@ -155,29 +171,11 @@ mod tests {
         let reference = json!({"project_id":"alpha","program":"a.elf","direction":"outbound",
             "address":"mem:1000"});
         assert_eq!(
-            route(
-                VocabularyMode::Command,
-                true,
-                call.as_object().unwrap().clone()
-            )
-            .unwrap()
-            .0,
+            fixture_route(true, &call).unwrap().0,
             "get_function_callers"
         );
-        let (_, args) = route(
-            VocabularyMode::Command,
-            false,
-            reference.as_object().unwrap().clone(),
-        )
-        .unwrap();
+        let (_, args) = fixture_route(false, &reference).unwrap();
         assert_eq!(args["address"], "mem:1000");
-        assert!(
-            route(
-                VocabularyMode::Command,
-                true,
-                reference.as_object().unwrap().clone()
-            )
-            .is_err()
-        );
+        assert!(fixture_route(true, &reference).is_err());
     }
 }
