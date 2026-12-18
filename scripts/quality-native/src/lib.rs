@@ -191,11 +191,28 @@ fn push_ref_paths(root: &Path, head: &str, line: &str) -> Result<BTreeSet<String
         *local == head,
         "Check out the outgoing commit before push validation."
     );
-    if zeros(remote) {
-        // Creating a branch must require a native receipt, even with no diff.
-        return Ok(BTreeSet::from(["scripts/quality-native/Cargo.toml".into()]));
+    selected_ref_paths(root, local, remote)
+}
+
+fn selected_ref_paths(root: &Path, local: &str, remote: &str) -> Result<BTreeSet<String>> {
+    if local == remote {
+        return Ok(BTreeSet::new());
     }
-    remote_diff_paths(root, remote, local)
+    let changed = if zeros(remote) {
+        BTreeSet::new()
+    } else {
+        remote_diff_paths(root, remote, local)?
+    };
+    Ok(outgoing_paths(changed))
+}
+
+fn outgoing_paths(changed: BTreeSet<String>) -> BTreeSet<String> {
+    if changed.is_empty() {
+        // A new branch or a different commit with the same tree is still an outgoing push.
+        BTreeSet::from(["scripts/quality-native/Cargo.toml".into()])
+    } else {
+        changed
+    }
 }
 
 fn remote_diff_paths(root: &Path, remote: &str, local: &str) -> Result<BTreeSet<String>> {
@@ -547,7 +564,37 @@ fn validate_with(
 pub mod ci_plan;
 pub mod marketplace;
 pub mod native_validation;
+pub mod push_parity;
 pub mod rust_structure;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod push_ref_tests {
+    use super::*;
+
+    #[test]
+    fn exact_noop_and_deletion_do_not_select_push_checks() {
+        let head = "a".repeat(40);
+        let zero = "0".repeat(40);
+        let root = Path::new("");
+        let same = format!("refs/heads/v1 {head} refs/heads/v1 {head}");
+        let deletion = format!("(delete) {zero} refs/heads/old {head}");
+        assert!(push_ref_paths(root, &head, &same).unwrap().is_empty());
+        assert!(push_ref_paths(root, &head, &deletion).unwrap().is_empty());
+    }
+
+    #[test]
+    fn new_ref_and_distinct_same_tree_require_push_checks() {
+        let head = "a".repeat(40);
+        let zero = "0".repeat(40);
+        let new_ref = format!("refs/heads/v1 {head} refs/heads/v1 {zero}");
+        let expected = BTreeSet::from(["scripts/quality-native/Cargo.toml".into()]);
+        assert_eq!(
+            push_ref_paths(Path::new(""), &head, &new_ref).unwrap(),
+            expected
+        );
+        assert_eq!(outgoing_paths(BTreeSet::new()), expected);
+    }
+}
