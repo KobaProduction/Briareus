@@ -502,25 +502,35 @@ impl CoverageSample {
         let mut addresses = Vec::with_capacity(count);
         while addresses.len() < count {
             let listing = Self::action_listing(hands, params, addresses.len(), mode).await?;
-            let page = listing[mode.list_key()]
-                .as_array()
-                .ok_or(ProviderError::Failed)?;
-            if page.is_empty() || page.len() > 1000 || page.len() > count - addresses.len() {
-                return Err(ProviderError::Failed);
-            }
-            for item in page {
-                let address = item["address"]
-                    .as_str()
-                    .filter(|v| !v.is_empty() && v.len() <= 128)
-                    .ok_or(ProviderError::Failed)?;
-                addresses.push(address.to_owned());
-            }
+            Self::append_coverage_addresses(&mut addresses, &listing, count, mode)?;
         }
         let unique: std::collections::BTreeSet<_> = addresses.iter().collect();
         if unique.len() != addresses.len() {
             return Err(ProviderError::Failed);
         }
         Ok(addresses)
+    }
+
+    fn append_coverage_addresses(
+        addresses: &mut Vec<String>,
+        listing: &Value,
+        count: usize,
+        mode: CoverageVocabulary,
+    ) -> Result<(), ProviderError> {
+        let page = listing[mode.list_key()]
+            .as_array()
+            .ok_or(ProviderError::Failed)?;
+        if page.is_empty() || page.len() > 1000 || page.len() > count - addresses.len() {
+            return Err(ProviderError::Failed);
+        }
+        for item in page {
+            let address = item["address"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 128)
+                .ok_or(ProviderError::Failed)?;
+            addresses.push(address.to_owned());
+        }
+        Ok(())
     }
 
     fn selected(addresses: &[String], approximate: bool) -> Vec<String> {

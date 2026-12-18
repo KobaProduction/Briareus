@@ -121,25 +121,8 @@ impl ProviderFixture {
             "query_actions" | "query_functions" => {
                 let standard = name == "query_functions";
                 match args["kind"].as_str()? {
-                    "count" => {
-                        if standard {
-                            json!({"function_count":100})
-                        } else {
-                            json!({"action_count":100})
-                        }
-                    }
-                    "list" => {
-                        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-                        let limit = args["limit"].as_u64().unwrap_or(100) as usize;
-                        let values: Vec<_> = (offset..100.min(offset.saturating_add(limit)))
-                            .map(|index| json!({"address":format!("{index:04x}")}))
-                            .collect();
-                        if standard {
-                            json!({"functions":values})
-                        } else {
-                            json!({"actions":values})
-                        }
-                    }
+                    "count" => Self::analysis_coverage_count(standard),
+                    "list" => Self::analysis_coverage_listing(standard, args),
                     _ => return None,
                 }
             }
@@ -150,6 +133,27 @@ impl ProviderFixture {
             }
             _ => return None,
         })
+    }
+
+    fn analysis_coverage_listing(standard: bool, args: &Value) -> Value {
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(100) as usize;
+        let values: Vec<_> = (offset..100.min(offset.saturating_add(limit)))
+            .map(|index| json!({"address":format!("{index:04x}")}))
+            .collect();
+        if standard {
+            json!({"functions":values})
+        } else {
+            json!({"actions":values})
+        }
+    }
+
+    fn analysis_coverage_count(standard: bool) -> Value {
+        if standard {
+            json!({"function_count":100})
+        } else {
+            json!({"action_count":100})
+        }
     }
 
     fn server_status(name: &str) -> Option<Value> {
@@ -233,20 +237,7 @@ impl ServerHandler for ProviderFixture {
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
         self.calls.lock().await.push((name.clone(), args.clone()));
-        let native = match name.as_str() {
-            "project_read"
-            | "project_session"
-            | "project_create"
-            | "project_delete"
-            | "program_read"
-            | "worker_control"
-            | "worker_read"
-            | "action_quality_read"
-            | "function_quality_read" => args["operation"].as_str().ok_or_else(|| {
-                ErrorData::invalid_params("Closed fixture operation required", None)
-            })?,
-            _ => name.as_str(),
-        };
+        let native = fixture_operation(&name, &args)?;
         let result = self
             .tool_result(native, &args)
             .await
@@ -1908,11 +1899,13 @@ async fn reverse_coverage_uses_selected_analyzer_vocabulary_without_legacy_calls
     let standard = crate::snapshots::coverage(&fixture.admin.hands, &params)
         .await
         .unwrap();
-    assert_eq!(
-        standard["evaluated_functions"],
-        command["evaluated_functions"]
-    );
+    assert_same_coverage_count(&command, &standard);
     let calls = fixture.provider.calls.lock().await.clone();
+    assert_coverage_fixture_calls(&calls);
+    fixture.db.close().await;
+}
+
+fn assert_coverage_fixture_calls(calls: &[(String, Value)]) {
     assert!(calls.iter().any(|(name, _)| name == "query_actions"));
     assert!(calls.iter().any(|(name, _)| name == "query_functions"));
     assert!(
@@ -1924,7 +1917,30 @@ async fn reverse_coverage_uses_selected_analyzer_vocabulary_without_legacy_calls
         name.as_str(),
         "get_action_count" | "list_actions_enhanced" | "measure_action_documentation"
     )));
-    fixture.db.close().await;
+}
+
+fn assert_same_coverage_count(command: &Value, standard: &Value) {
+    assert_eq!(
+        standard["evaluated_functions"],
+        command["evaluated_functions"]
+    );
+}
+
+fn fixture_operation<'a>(name: &'a str, args: &'a Value) -> Result<&'a str, ErrorData> {
+    Ok(match name {
+        "project_read"
+        | "project_session"
+        | "project_create"
+        | "project_delete"
+        | "program_read"
+        | "worker_control"
+        | "worker_read"
+        | "action_quality_read"
+        | "function_quality_read" => args["operation"].as_str().ok_or_else(|| {
+            ErrorData::invalid_params("Closed fixture operation required", None)
+        })?,
+        _ => name,
+    })
 }
 
 /// Read/write the Server's authoritative owner policy through its protected

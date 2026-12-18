@@ -48,6 +48,10 @@ async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
         ),
     };
     let value = s.hands.call("analysis-g", tool, arguments).await?;
+    validate_reverse_settings(value)
+}
+
+fn validate_reverse_settings(value: Value) -> Result<Value, ApiError> {
     if !value.is_object() || value["idle_timeout_seconds"].as_f64().is_none() {
         return Err(ApiError::provider());
     }

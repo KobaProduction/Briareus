@@ -75,7 +75,11 @@ async fn limited(mut response: reqwest::Response) -> Result<Snapshot, ApiError> 
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value: Snapshot = serde_json::from_slice(&bytes).map_err(|_| ApiError::unavailable())?;
+    decode_snapshot(&bytes)
+}
+
+fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, ApiError> {
+    let value: Snapshot = serde_json::from_slice(bytes).map_err(|_| ApiError::unavailable())?;
     if value.revision <= 0 {
         return Err(ApiError::unavailable());
     }
