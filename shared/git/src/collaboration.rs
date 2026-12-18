@@ -198,59 +198,80 @@ pub enum Collaboration {
     GitLabUpdateNote(GitLabUpdateNote),
     GitLabDeleteNote(GitLabDeleteNote),
 }
+fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
+    serde_json::from_value(args)
+        .map_err(|_| HandError::Invalid("invalid collaboration arguments".into()))
+}
+
+fn unknown_operation() -> HandError {
+    HandError::Invalid("unknown collaboration operation".into())
+}
+
+const GITHUB_TOOLS: &[&str] = &[
+    "get_issue",
+    "create_issue",
+    "update_issue",
+    "list_issues",
+    "list_conversation_comments",
+    "add_issue_comment",
+    "update_issue_comment",
+    "delete_issue_comment",
+];
+const GITLAB_TOOLS: &[&str] = &[
+    "get_issue",
+    "create_issue",
+    "update_issue",
+    "list_issues",
+    "list_notes",
+    "add_note",
+    "update_note",
+    "delete_note",
+];
+
 impl Collaboration {
     pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
-        fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
-            serde_json::from_value(args)
-                .map_err(|_| HandError::Invalid("invalid collaboration arguments".into()))
+        match name {
+            "get_issue" => parse_args(args).map(Self::GetIssue),
+            "create_issue" => parse_args(args).map(Self::CreateIssue),
+            "update_issue" => parse_args(args).map(Self::UpdateIssue),
+            _ => match provider {
+                Provider::GitHub => Self::parse_github(name, args),
+                Provider::GitLab => Self::parse_gitlab(name, args),
+            },
         }
-        Ok(match (provider, name) {
-            (_, "get_issue") => Self::GetIssue(parse(args)?),
-            (_, "create_issue") => Self::CreateIssue(parse(args)?),
-            (_, "update_issue") => Self::UpdateIssue(parse(args)?),
-            (Provider::GitHub, "list_issues") => Self::GitHubListIssues(parse(args)?),
-            (Provider::GitHub, "list_conversation_comments") => {
-                Self::GitHubListConversationComments(parse(args)?)
-            }
-            (Provider::GitHub, "add_issue_comment") => Self::GitHubAddIssueComment(parse(args)?),
-            (Provider::GitHub, "update_issue_comment") => {
-                Self::GitHubUpdateIssueComment(parse(args)?)
-            }
-            (Provider::GitHub, "delete_issue_comment") => {
-                Self::GitHubDeleteIssueComment(parse(args)?)
-            }
-            (Provider::GitLab, "list_issues") => Self::GitLabListIssues(parse(args)?),
-            (Provider::GitLab, "list_notes") => Self::GitLabListNotes(parse(args)?),
-            (Provider::GitLab, "add_note") => Self::GitLabAddNote(parse(args)?),
-            (Provider::GitLab, "update_note") => Self::GitLabUpdateNote(parse(args)?),
-            (Provider::GitLab, "delete_note") => Self::GitLabDeleteNote(parse(args)?),
-            _ => return Err(HandError::Invalid("unknown collaboration operation".into())),
-        })
     }
+
+    fn parse_github(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_issues" => parse_args(args).map(Self::GitHubListIssues),
+            "list_conversation_comments" => {
+                parse_args(args).map(Self::GitHubListConversationComments)
+            }
+            "add_issue_comment" => parse_args(args).map(Self::GitHubAddIssueComment),
+            "update_issue_comment" => parse_args(args).map(Self::GitHubUpdateIssueComment),
+            "delete_issue_comment" => parse_args(args).map(Self::GitHubDeleteIssueComment),
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    fn parse_gitlab(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_issues" => parse_args(args).map(Self::GitLabListIssues),
+            "list_notes" => parse_args(args).map(Self::GitLabListNotes),
+            "add_note" => parse_args(args).map(Self::GitLabAddNote),
+            "update_note" => parse_args(args).map(Self::GitLabUpdateNote),
+            "delete_note" => parse_args(args).map(Self::GitLabDeleteNote),
+            _ => Err(unknown_operation()),
+        }
+    }
+
     pub fn tools(provider: Provider) -> &'static [&'static str] {
         match provider {
-            Provider::GitHub => &[
-                "get_issue",
-                "create_issue",
-                "update_issue",
-                "list_issues",
-                "list_conversation_comments",
-                "add_issue_comment",
-                "update_issue_comment",
-                "delete_issue_comment",
-            ],
-            Provider::GitLab => &[
-                "get_issue",
-                "create_issue",
-                "update_issue",
-                "list_issues",
-                "list_notes",
-                "add_note",
-                "update_note",
-                "delete_note",
-            ],
+            Provider::GitHub => GITHUB_TOOLS,
+            Provider::GitLab => GITLAB_TOOLS,
         }
     }
+
     pub fn account_id(&self) -> &str {
         match self {
             Self::GetIssue(x) => &x.account_id,
@@ -303,46 +324,56 @@ pub fn issue_payload(
     state: Option<String>,
     labels: Option<Vec<String>>,
 ) -> Result<Value, HandError> {
-    let mut value = serde_json::Map::new();
-    if let Some(title) = title {
-        value.insert("title".into(), json!(title));
-    }
-    if let Some(body) = body {
-        value.insert(
-            if provider == Provider::GitHub {
-                "body"
-            } else {
-                "description"
-            }
-            .into(),
-            json!(body),
-        );
-    }
+    let mut fields = serde_json::Map::new();
+    insert_text(&mut fields, "title", title);
+    insert_text(&mut fields, issue_body_key(provider), body);
     if let Some(state) = state {
-        let (key, value_text) = match (provider, state.as_str()) {
-            (Provider::GitHub, "open") => ("state", "open"),
-            (Provider::GitHub, "closed") => ("state", "closed"),
-            (Provider::GitLab, "open") => ("state_event", "reopen"),
-            (Provider::GitLab, "closed") => ("state_event", "close"),
-            _ => return Err(HandError::Invalid("state must be open or closed".into())),
-        };
-        value.insert(key.into(), json!(value_text));
+        let (key, text) = issue_state(provider, &state)?;
+        fields.insert(key.into(), json!(text));
     }
     if let Some(labels) = labels {
-        value.insert(
-            "labels".into(),
-            if provider == Provider::GitHub {
-                json!(labels)
-            } else {
-                json!(labels.join(","))
-            },
-        );
+        fields.insert("labels".into(), issue_labels(provider, labels));
     }
-    if value.is_empty() {
+    if fields.is_empty() {
         return Err(HandError::Invalid("no issue fields were supplied".into()));
     }
-    Ok(Value::Object(value))
+    Ok(Value::Object(fields))
 }
+
+fn insert_text(
+    fields: &mut serde_json::Map<String, Value>,
+    key: &'static str,
+    text: Option<String>,
+) {
+    if let Some(text) = text {
+        fields.insert(key.into(), json!(text));
+    }
+}
+
+fn issue_body_key(provider: Provider) -> &'static str {
+    match provider {
+        Provider::GitHub => "body",
+        Provider::GitLab => "description",
+    }
+}
+
+fn issue_state(provider: Provider, state: &str) -> Result<(&'static str, &'static str), HandError> {
+    match (provider, state) {
+        (Provider::GitHub, "open") => Ok(("state", "open")),
+        (Provider::GitHub, "closed") => Ok(("state", "closed")),
+        (Provider::GitLab, "open") => Ok(("state_event", "reopen")),
+        (Provider::GitLab, "closed") => Ok(("state_event", "close")),
+        _ => Err(HandError::Invalid("state must be open or closed".into())),
+    }
+}
+
+fn issue_labels(provider: Provider, labels: Vec<String>) -> Value {
+    match provider {
+        Provider::GitHub => json!(labels),
+        Provider::GitLab => json!(labels.join(",")),
+    }
+}
+
 pub fn comment_payload(body: String) -> Result<Value, HandError> {
     if body.trim().is_empty() {
         return Err(HandError::Invalid("comment body must not be empty".into()));
@@ -369,4 +400,34 @@ pub fn require_page(page: i64, per_page: i64) -> Result<(), HandError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_payload_keeps_provider_specific_body_state_and_labels() {
+        let github = values_for_update(Provider::GitHub);
+        let gitlab = values_for_update(Provider::GitLab);
+        assert_eq!(
+            github,
+            json!({"title":"Title","body":"Body","state":"closed","labels":["one","two"]})
+        );
+        assert_eq!(
+            gitlab,
+            json!({"title":"Title","description":"Body","state_event":"close","labels":"one,two"})
+        );
+    }
+
+    fn values_for_update(provider: Provider) -> Value {
+        issue_payload(
+            provider,
+            Some("Title".into()),
+            Some("Body".into()),
+            Some("closed".into()),
+            Some(vec!["one".into(), "two".into()]),
+        )
+        .unwrap()
+    }
 }

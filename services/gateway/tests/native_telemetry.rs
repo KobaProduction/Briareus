@@ -40,9 +40,8 @@ async fn collector_handler(
     if parts.method != axum::http::Method::POST {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let data = match to_bytes(body, 1024 * 1024).await {
-        Ok(data) => data,
-        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    let Ok(data) = to_bytes(body, 1024 * 1024).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     state.records.lock().unwrap().push(Captured {
         path: parts.uri.path().to_string(),
@@ -52,7 +51,11 @@ async fn collector_handler(
             .is_some_and(|v| v.as_bytes() == AUTH.as_bytes()),
         body: data.to_vec(),
     });
-    if let Some(target) = state.redirect {
+    collector_reply(state.redirect.as_deref())
+}
+
+fn collector_reply(redirect: Option<&str>) -> Response {
+    if let Some(target) = redirect {
         return (
             StatusCode::TEMPORARY_REDIRECT,
             [(header::LOCATION, format!("{target}/redirect-target"))],
@@ -139,47 +142,21 @@ impl Gateway {
     async fn start(endpoint: &str, panel: Option<&str>) -> (Self, String) {
         let port = unused_port();
         let origin = format!("http://127.0.0.1:{port}");
-        let env = [
-            ("GATEWAY_TEST_MODE", "true".to_string()),
-            ("BIND_HOST", "127.0.0.1".to_string()),
-            ("PORT", port.to_string()),
-            ("BRIAREUS_NODE_ID", "test".to_string()),
-            ("DEPLOYMENT_ENVIRONMENT", "test".to_string()),
-            (
-                "CONTROL_PANEL_URL",
-                panel.unwrap_or("http://127.0.0.1:1").to_string(),
-            ),
-            ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".to_string()),
-            ("OTEL_ENDPOINT", endpoint.to_string()),
-            (
-                "OTEL_BEARER_TOKEN",
-                "synthetic-collector-credential".to_string(),
-            ),
-            ("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000".to_string()),
-        ];
-        let child = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
-            .env_clear()
-            .envs(env)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("synthetic Gateway process");
-        let mut process = Self(child);
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .unwrap();
+        let mut process = Self(spawn_gateway(endpoint, panel, port));
+        process.await_ready(&origin).await;
+        (process, origin)
+    }
+
+    async fn await_ready(&mut self, origin: &str) {
+        let client = loopback_client(Duration::from_secs(1));
         let started = Instant::now();
         loop {
             assert!(
-                process.0.try_wait().unwrap().is_none(),
+                self.0.try_wait().unwrap().is_none(),
                 "Gateway telemetry fixture exited before readiness"
             );
-            if let Ok(reply) = client.get(format!("{origin}/health")).send().await
-                && reply.status() == StatusCode::OK
-            {
-                return (process, origin);
+            if gateway_is_ready(origin, &client).await {
+                return;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(9),
@@ -189,6 +166,51 @@ impl Gateway {
         }
     }
 }
+
+fn loopback_client(timeout: Duration) -> Client {
+    Client::builder()
+        .no_proxy()
+        .timeout(timeout)
+        .build()
+        .unwrap()
+}
+
+async fn gateway_is_ready(origin: &str, client: &Client) -> bool {
+    client
+        .get(format!("{origin}/health"))
+        .send()
+        .await
+        .is_ok_and(|reply| reply.status() == StatusCode::OK)
+}
+
+fn gateway_env(endpoint: &str, panel: Option<&str>, port: u16) -> [(&'static str, String); 10] {
+    [
+        ("GATEWAY_TEST_MODE", "true".into()),
+        ("BIND_HOST", "127.0.0.1".into()),
+        ("PORT", port.to_string()),
+        ("BRIAREUS_NODE_ID", "test".into()),
+        ("DEPLOYMENT_ENVIRONMENT", "test".into()),
+        (
+            "CONTROL_PANEL_URL",
+            panel.unwrap_or("http://127.0.0.1:1").into(),
+        ),
+        ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".into()),
+        ("OTEL_ENDPOINT", endpoint.into()),
+        ("OTEL_BEARER_TOKEN", "synthetic-collector-credential".into()),
+        ("OTEL_METRIC_EXPORT_INTERVAL_MS", "1000".into()),
+    ]
+}
+
+fn spawn_gateway(endpoint: &str, panel: Option<&str>, port: u16) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
+        .env_clear()
+        .envs(gateway_env(endpoint, panel, port))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("synthetic Gateway process")
+}
+
 impl Drop for Gateway {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -196,11 +218,12 @@ impl Drop for Gateway {
     }
 }
 async fn exercise(origin: &str) {
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let client = loopback_client(Duration::from_secs(5));
+    assert_failed_proxy(origin, &client).await;
+    assert_mcp_admission(origin, &client).await;
+}
+
+async fn assert_failed_proxy(origin: &str, client: &Client) {
     let response = client
         .get(format!("{origin}/api/{MARKER}"))
         .query(&[("q", MARKER)])
@@ -210,6 +233,9 @@ async fn exercise(origin: &str) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+async fn assert_mcp_admission(origin: &str, client: &Client) {
     assert_eq!(
         client
             .get(format!("{origin}/unknown/mcp"))
@@ -383,22 +409,34 @@ async fn exports_bounded_sanitized_gateway_admission_signals() {
     let (_gateway, origin) = Gateway::start(&collector.origin, None).await;
     exercise(&origin).await;
     let records = collector.wait_all().await;
-    for record in &records {
+    assert_sanitized_records(&records);
+    assert_admission_spans(&records);
+    assert_admission_metrics(&records);
+    assert_admission_error_log(&records);
+    failure_source(&records, "proxy_connect");
+}
+
+fn assert_sanitized_records(records: &[Captured]) {
+    for record in records {
         assert!(record.authorized, "OTLP exporter missing collector bearer");
         assert!(
-            !record
-                .body
-                .windows(MARKER.len())
-                .any(|p| p == MARKER.as_bytes()),
+            !contains_bytes(&record.body, MARKER.as_bytes()),
             "private caller marker leaked to OTLP"
         );
         let secret = AUTH.trim_start_matches("Bearer ").as_bytes();
         assert!(
-            !record.body.windows(secret.len()).any(|p| p == secret),
+            !contains_bytes(&record.body, secret),
             "collector secret leaked to OTLP payload"
         );
     }
-    let spans = spans(&records);
+}
+
+fn contains_bytes(body: &[u8], needle: &[u8]) -> bool {
+    body.windows(needle.len()).any(|bytes| bytes == needle)
+}
+
+fn assert_admission_spans(records: &[Captured]) {
+    let spans = spans(records);
     assert!(
         spans
             .iter()
@@ -408,23 +446,15 @@ async fn exports_bounded_sanitized_gateway_admission_signals() {
     let phases: Vec<_> = spans
         .iter()
         .filter(|span| span.name == "gateway.mcp")
-        .map(|span| &span.attributes)
+        .map(|span| span.attributes.as_slice())
         .collect();
-    assert!(
-        phases
-            .iter()
-            .any(|attrs| attrs.iter().any(|a| a.key == "gateway.mcp.discovery_ms"))
-    );
-    assert!(phases.iter().any(|attrs| {
-        attrs
-            .iter()
-            .any(|a| a.key == "gateway.mcp.authorization_ms")
-    }));
-    assert!(
-        phases
-            .iter()
-            .all(|attrs| attrs.iter().all(|a| a.key != "gateway.mcp.relay_ms"))
-    );
+    assert_mcp_phases(&phases);
+}
+
+fn assert_mcp_phases(phases: &[&[KeyValue]]) {
+    assert!(phase_observed(phases, "gateway.mcp.discovery_ms"));
+    assert!(phase_observed(phases, "gateway.mcp.authorization_ms"));
+    assert!(!phase_observed(phases, "gateway.mcp.relay_ms"));
     assert!(
         phases
             .iter()
@@ -432,7 +462,16 @@ async fn exports_bounded_sanitized_gateway_admission_signals() {
             .filter(|a| a.key.starts_with("gateway.mcp.") && a.key.ends_with("_ms"))
             .all(|a| a.value.as_ref().is_some_and(|v| v.double_value >= 0.0))
     );
-    let names: BTreeSet<_> = metrics(&records)
+}
+
+fn phase_observed(phases: &[&[KeyValue]], key: &str) -> bool {
+    phases
+        .iter()
+        .any(|attrs| attrs.iter().any(|a| a.key == key))
+}
+
+fn assert_admission_metrics(records: &[Captured]) {
+    let names: BTreeSet<_> = metrics(records)
         .into_iter()
         .map(|metric| metric.name)
         .collect();
@@ -446,7 +485,10 @@ async fn exports_bounded_sanitized_gateway_admission_signals() {
         .all(|name| names.contains(*name)),
         "missing Gateway OTLP admission metrics: {names:?}"
     );
-    assert!(logs(&records).iter().any(|record| {
+}
+
+fn assert_admission_error_log(records: &[Captured]) {
+    assert!(logs(records).iter().any(|record| {
         record.severity_number == 17
             && record.severity_text == "ERROR"
             && record
@@ -454,7 +496,6 @@ async fn exports_bounded_sanitized_gateway_admission_signals() {
                 .as_ref()
                 .is_some_and(|body| body.string_value == "Gateway request failed")
     }));
-    failure_source(&records, "proxy_connect");
 }
 
 #[tokio::test]

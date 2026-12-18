@@ -58,6 +58,37 @@ fn field(value: &Value, key: &str) -> String {
         .unwrap_or("")
         .to_string()
 }
+fn first_field(value: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .map(|key| field(value, key))
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
+fn parse_roles(item: &Value) -> Result<Vec<String>> {
+    let roles = item.get("roleKeys").cloned().unwrap_or_else(|| json!([]));
+    let roles = roles
+        .as_array()
+        .context("Provider role keys must be an array")?;
+    roles
+        .iter()
+        .map(|x| {
+            x.as_str()
+                .map(str::to_owned)
+                .context("Provider role keys must be strings")
+        })
+        .collect()
+}
+
+fn parse_item(item: &Value) -> Result<ApiItem> {
+    let role_keys = parse_roles(item)?;
+    Ok(ApiItem {
+        id: first_field(item, &["id", "userId"]),
+        name: first_field(item, &["name", "userName", "key"]),
+        role_keys,
+    })
+}
+
 pub fn parse_reply(body: &Value) -> Result<ApiReply> {
     let Value::Object(object) = body else {
         bail!("Provider response must be JSON object");
@@ -66,42 +97,9 @@ pub fn parse_reply(body: &Value) -> Result<ApiReply> {
     let items = result
         .as_array()
         .context("Provider search response is invalid")?;
-    let mut records = Vec::new();
-    for item in items {
-        let roles = item.get("roleKeys").cloned().unwrap_or_else(|| json!([]));
-        let roles = roles
-            .as_array()
-            .context("Provider role keys must be an array")?;
-        let roles: Vec<String> = roles
-            .iter()
-            .map(|x| {
-                x.as_str()
-                    .map(str::to_owned)
-                    .context("Provider role keys must be strings")
-            })
-            .collect::<Result<_>>()?;
-        let id = field(item, "id");
-        records.push(ApiItem {
-            id: if id.is_empty() {
-                field(item, "userId")
-            } else {
-                id
-            },
-            name: ["name", "userName", "key"]
-                .into_iter()
-                .map(|key| field(item, key))
-                .find(|value| !value.is_empty())
-                .unwrap_or_default(),
-            role_keys: roles,
-        });
-    }
-    let id = ["id", "userId", "appId"]
-        .into_iter()
-        .map(|key| field(body, key))
-        .find(|value| !value.is_empty())
-        .unwrap_or_default();
+    let records = items.iter().map(parse_item).collect::<Result<_>>()?;
     Ok(ApiReply {
-        id,
+        id: first_field(body, &["id", "userId", "appId"]),
         client_id: field(body, "clientId"),
         items: records,
         organization_id: field(&body["org"], "id"),
@@ -132,18 +130,7 @@ pub trait IdentityApi {
     fn request(&mut self, path: &str, payload: &Value, method: &str) -> Result<ApiReply>;
 
     fn find(&mut self, path: &str, query: &str, name: &str) -> Result<String> {
-        let key = if query == "nameQuery" {
-            "name"
-        } else {
-            "userName"
-        };
-        let mut term = serde_json::Map::new();
-        term.insert(key.into(), json!(name));
-        term.insert("method".into(), json!("TEXT_QUERY_METHOD_EQUALS"));
-        let mut condition = serde_json::Map::new();
-        condition.insert(query.into(), Value::Object(term));
-        let request = json!({"queries":[Value::Object(condition)]});
-        let reply = self.request(path, &request, "POST")?;
+        let reply = self.request(path, &search_request(query, name), "POST")?;
         ensure!(
             reply.items.len() <= 1,
             "Ambiguous existing local identity resource; refusing replacement"
@@ -153,6 +140,20 @@ pub trait IdentityApi {
             .first()
             .map_or_else(String::new, |i| i.id.clone()))
     }
+}
+
+fn search_request(query: &str, name: &str) -> Value {
+    let key = if query == "nameQuery" {
+        "name"
+    } else {
+        "userName"
+    };
+    let mut term = serde_json::Map::new();
+    term.insert(key.into(), json!(name));
+    term.insert("method".into(), json!("TEXT_QUERY_METHOD_EQUALS"));
+    let mut condition = serde_json::Map::new();
+    condition.insert(query.into(), Value::Object(term));
+    json!({"queries":[Value::Object(condition)]})
 }
 
 pub struct LocalIdentityApi {
@@ -176,8 +177,13 @@ impl LocalIdentityApi {
         })
     }
 }
-impl IdentityApi for LocalIdentityApi {
-    fn request(&mut self, path: &str, payload: &Value, method: &str) -> Result<ApiReply> {
+impl LocalIdentityApi {
+    fn request_builder(
+        &self,
+        path: &str,
+        payload: &Value,
+        method: &str,
+    ) -> Result<reqwest::blocking::RequestBuilder> {
         ensure!(
             path.starts_with('/')
                 && !path.starts_with("//")
@@ -186,16 +192,22 @@ impl IdentityApi for LocalIdentityApi {
             "Unsafe local issuer resource path"
         );
         let url = format!("http://127.0.0.1:18081{path}");
-        let mut req = match method {
+        let req = match method {
             "POST" => self.client.post(url).json(payload),
             "PUT" => self.client.put(url).json(payload),
             "GET" => self.client.get(url),
             _ => bail!("Unsupported local issuer HTTP method"),
         };
-        req = req
+        Ok(req
             .header(HOST, self.host.clone())
             .header(AUTHORIZATION, self.token.clone())
-            .header(CONTENT_TYPE, "application/json");
+            .header(CONTENT_TYPE, "application/json"))
+    }
+}
+
+impl IdentityApi for LocalIdentityApi {
+    fn request(&mut self, path: &str, payload: &Value, method: &str) -> Result<ApiReply> {
+        let req = self.request_builder(path, payload, method)?;
         let reply = req
             .send()
             .with_context(|| format!("Local identity issuer unavailable: {method} {path}"))?;
@@ -233,28 +245,38 @@ pub fn write_private(path: &Path, body: &[u8]) -> Result<()> {
             "Refusing to overwrite state symlink"
         );
     }
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        hex_secret(12)?
-    ));
-    let mut stream = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let result = (|| {
-        stream.write_all(body)?;
-        stream.sync_all()?;
-        fs::rename(&tmp, path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        Ok::<(), anyhow::Error>(())
-    })();
+    let tmp = private_temp_path(path, parent)?;
+    let mut stream = create_private_temp(&tmp)?;
+    let result = publish_private(path, &tmp, &mut stream, body);
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }
     result
 }
+fn private_temp_path(path: &Path, parent: &Path) -> Result<std::path::PathBuf> {
+    Ok(parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        hex_secret(12)?
+    )))
+}
+
+fn create_private_temp(path: &Path) -> Result<fs::File> {
+    Ok(OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?)
+}
+
+fn publish_private(path: &Path, tmp: &Path, stream: &mut fs::File, body: &[u8]) -> Result<()> {
+    stream.write_all(body)?;
+    stream.sync_all()?;
+    fs::rename(tmp, path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
 pub fn load_state(path: &Path) -> Result<BootstrapState> {
     if !path.exists() {
         return Ok(BootstrapState::default());
@@ -266,35 +288,42 @@ pub fn save_state(path: &Path, state: &BootstrapState) -> Result<()> {
 }
 
 pub fn provision_project(api: &mut impl IdentityApi, state: &BootstrapState) -> Result<String> {
-    let project = if !state.project_id.is_empty() {
-        state.project_id.clone()
-    } else {
-        api.find(
-            "/management/v1/projects/_search",
-            "nameQuery",
-            "Briareus Local",
-        )?
-    };
-    let project = if project.is_empty() {
-        api.request(
-            "/management/v1/projects",
-            &json!({"name":"Briareus Local"}),
-            "POST",
-        )?
-        .id
-    } else {
-        project
-    };
-    ensure!(
-        !project.is_empty(),
-        "Local identity project creation failed"
-    );
+    let project = find_local_project(api, state)?;
     api.request(
         &format!("/management/v1/projects/{project}"),
         &json!({"name":"Briareus Local","projectRoleAssertion":true,"projectRoleCheck":false}),
         "PUT",
     )?;
     Ok(project)
+}
+
+fn find_local_project(api: &mut impl IdentityApi, state: &BootstrapState) -> Result<String> {
+    let mut project = state.project_id.clone();
+    if project.is_empty() {
+        project = api.find(
+            "/management/v1/projects/_search",
+            "nameQuery",
+            "Briareus Local",
+        )?;
+    }
+    if project.is_empty() {
+        project = create_local_project(api)?;
+    }
+    ensure!(
+        !project.is_empty(),
+        "Local identity project creation failed"
+    );
+    Ok(project)
+}
+
+fn create_local_project(api: &mut impl IdentityApi) -> Result<String> {
+    Ok(api
+        .request(
+            "/management/v1/projects",
+            &json!({"name":"Briareus Local"}),
+            "POST",
+        )?
+        .id)
 }
 
 pub fn provision_subject(
@@ -318,11 +347,11 @@ pub fn provision_subject(
     if !existing.is_empty() {
         return Ok(existing);
     }
-    let password_path = dir.join("secrets/initial-admin-password");
-    if !password_path.exists() {
-        write_private(&password_path, format!("Bri1!{}", token(24)?).as_bytes())?;
-    }
-    let password = fs::read_to_string(password_path)?;
+    create_local_subject(api, dir)
+}
+
+fn create_local_subject(api: &mut impl IdentityApi, dir: &Path) -> Result<String> {
+    let password = local_admin_password(dir)?;
     let reply = api.request(
         "/v2/users/human",
         &json!({
@@ -340,6 +369,14 @@ pub fn provision_subject(
     Ok(reply.id)
 }
 
+fn local_admin_password(dir: &Path) -> Result<String> {
+    let password_path = dir.join("secrets/initial-admin-password");
+    if !password_path.exists() {
+        write_private(&password_path, format!("Bri1!{}", token(24)?).as_bytes())?;
+    }
+    Ok(fs::read_to_string(password_path)?)
+}
+
 pub fn provision_client(
     api: &mut impl IdentityApi,
     state: &BootstrapState,
@@ -349,45 +386,47 @@ pub fn provision_client(
         public_url == "http://localhost:18080",
         "Only the isolated local public origin is supported"
     );
-    if !state.client_id.is_empty() && !state.app_id.is_empty() {
-        let existing = api.request(
-            &format!(
-                "/management/v1/projects/{}/apps/{}",
-                state.project_id, state.app_id
-            ),
-            &Value::Null,
-            "GET",
-        )?;
-        if existing.public_client {
-            return Ok(state.clone());
-        }
+    if saved_public_client(api, state)? {
+        return Ok(state.clone());
     }
     let base = format!("/management/v1/projects/{}/apps", state.project_id);
-    if !api
-        .find(
-            &format!("{base}/_search"),
-            "nameQuery",
-            "Briareus Local Panel",
-        )?
-        .is_empty()
-    {
-        bail!("Local public OIDC client exists without matching saved state; refusing replacement");
+    require_unused_client_name(api, &base)?;
+    create_local_client(api, state, public_url, &base)
+}
+
+fn require_unused_client_name(api: &mut impl IdentityApi, base: &str) -> Result<()> {
+    let existing = api.find(
+        &format!("{base}/_search"),
+        "nameQuery",
+        "Briareus Local Panel",
+    )?;
+    ensure!(
+        existing.is_empty(),
+        "Local public OIDC client exists without matching saved state; refusing replacement"
+    );
+    Ok(())
+}
+
+fn saved_public_client(api: &mut impl IdentityApi, state: &BootstrapState) -> Result<bool> {
+    if state.client_id.is_empty() || state.app_id.is_empty() {
+        return Ok(false);
     }
+    let app = format!(
+        "/management/v1/projects/{}/apps/{}",
+        state.project_id, state.app_id
+    );
+    Ok(api.request(&app, &Value::Null, "GET")?.public_client)
+}
+
+fn create_local_client(
+    api: &mut impl IdentityApi,
+    state: &BootstrapState,
+    public_url: &str,
+    base: &str,
+) -> Result<BootstrapState> {
     let reply = api.request(
         &format!("{base}/oidc"),
-        &json!({
-            "name":"Briareus Local Panel",
-            "redirectUris":[format!("{public_url}/admin/")],
-            "responseTypes":["OIDC_RESPONSE_TYPE_CODE"],
-            "grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE","OIDC_GRANT_TYPE_REFRESH_TOKEN"],
-            "appType":"OIDC_APP_TYPE_USER_AGENT",
-            "authMethodType":"OIDC_AUTH_METHOD_TYPE_NONE",
-            "postLogoutRedirectUris":[format!("{public_url}/admin/")],
-            "version":"OIDC_VERSION_1_0",
-            "devMode":true,
-            "accessTokenType":"OIDC_TOKEN_TYPE_JWT",
-            "accessTokenRoleAssertion":true,
-        }),
+        &local_client_values(public_url),
         "POST",
     )?;
     ensure!(
@@ -402,8 +441,29 @@ pub fn provision_client(
     })
 }
 
+fn local_client_values(public_url: &str) -> Value {
+    json!({
+        "name":"Briareus Local Panel",
+        "redirectUris":[format!("{public_url}/admin/")],
+        "responseTypes":["OIDC_RESPONSE_TYPE_CODE"],
+        "grantTypes":["OIDC_GRANT_TYPE_AUTHORIZATION_CODE","OIDC_GRANT_TYPE_REFRESH_TOKEN"],
+        "appType":"OIDC_APP_TYPE_USER_AGENT",
+        "authMethodType":"OIDC_AUTH_METHOD_TYPE_NONE",
+        "postLogoutRedirectUris":[format!("{public_url}/admin/")],
+        "version":"OIDC_VERSION_1_0",
+        "devMode":true,
+        "accessTokenType":"OIDC_TOKEN_TYPE_JWT",
+        "accessTokenRoleAssertion":true,
+    })
+}
+
 pub fn provision_roles(api: &mut impl IdentityApi, state: &BootstrapState) -> Result<()> {
-    let path = format!("/management/v1/projects/{}/roles", state.project_id);
+    ensure_local_role(api, &state.project_id)?;
+    ensure_local_grant(api, state)
+}
+
+fn ensure_local_role(api: &mut impl IdentityApi, project: &str) -> Result<()> {
+    let path = format!("/management/v1/projects/{project}/roles");
     let known = api.request(&format!("{path}/_search"), &json!({}), "POST")?;
     if !known.items.iter().any(|item| item.name == "localhost") {
         api.request(
@@ -412,6 +472,10 @@ pub fn provision_roles(api: &mut impl IdentityApi, state: &BootstrapState) -> Re
             "POST",
         )?;
     }
+    Ok(())
+}
+
+fn ensure_local_grant(api: &mut impl IdentityApi, state: &BootstrapState) -> Result<()> {
     let existing = api.request(
         "/management/v1/users/grants/_search",
         &json!({
@@ -422,21 +486,17 @@ pub fn provision_roles(api: &mut impl IdentityApi, state: &BootstrapState) -> Re
         }),
         "POST",
     )?;
+    set_local_grant(api, state, existing.items.first())
+}
+
+fn set_local_grant(
+    api: &mut impl IdentityApi,
+    state: &BootstrapState,
+    item: Option<&ApiItem>,
+) -> Result<()> {
     let grant = format!("/management/v1/users/{}/grants", state.subject);
-    if let Some(item) = existing.items.first() {
-        if item
-            .role_keys
-            .iter()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>()
-            != std::collections::BTreeSet::from(["localhost"])
-        {
-            api.request(
-                &format!("{grant}/{}", item.id),
-                &json!({"roleKeys":["localhost"]}),
-                "PUT",
-            )?;
-        }
+    if let Some(item) = item {
+        update_existing_grant(api, &grant, item)?;
     } else {
         api.request(
             &grant,
@@ -445,6 +505,23 @@ pub fn provision_roles(api: &mut impl IdentityApi, state: &BootstrapState) -> Re
                 "roleKeys":["localhost"],
             }),
             "POST",
+        )?;
+    }
+    Ok(())
+}
+
+fn update_existing_grant(api: &mut impl IdentityApi, grant: &str, item: &ApiItem) -> Result<()> {
+    use std::collections::BTreeSet;
+    let roles = item
+        .role_keys
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if roles != BTreeSet::from(["localhost"]) {
+        api.request(
+            &format!("{grant}/{}", item.id),
+            &json!({"roleKeys":["localhost"]}),
+            "PUT",
         )?;
     }
     Ok(())
@@ -462,14 +539,38 @@ pub fn bootstrap(dir: &Path, issuer: &str, public_url: &str) -> Result<()> {
         "Start isolated local ZITADEL first; bootstrap PAT is not available"
     );
     let mut api = LocalIdentityApi::new(issuer, fs::read_to_string(&pat)?.trim())?;
+    let state = provision_state(&mut api, dir, public_url)?;
+    let org = local_organization(&mut api)?;
+    provision_roles(&mut api, &state)?;
+    write_identity_env(dir, issuer, public_url, &state, &org)?;
+    report_bootstrap();
+    Ok(())
+}
+
+fn report_bootstrap() {
+    println!("Local ZITADEL project, roles and public PKCE client are provisioned.");
+    println!(
+        "Credentials remain in the ignored local state directory; no secret values were printed."
+    );
+}
+
+fn provision_state(
+    api: &mut impl IdentityApi,
+    dir: &Path,
+    public_url: &str,
+) -> Result<BootstrapState> {
     let state_path = dir.join("identity-state.json");
     let mut state = load_state(&state_path)?;
-    state.project_id = provision_project(&mut api, &state)?;
+    state.project_id = provision_project(api, &state)?;
     save_state(&state_path, &state)?;
-    state.subject = provision_subject(&mut api, &state, dir)?;
+    state.subject = provision_subject(api, &state, dir)?;
     save_state(&state_path, &state)?;
-    state = provision_client(&mut api, &state, public_url)?;
+    state = provision_client(api, &state, public_url)?;
     save_state(&state_path, &state)?;
+    Ok(state)
+}
+
+fn local_organization(api: &mut impl IdentityApi) -> Result<String> {
     let org = api
         .request("/management/v1/orgs/me", &Value::Null, "GET")?
         .organization_id;
@@ -477,16 +578,20 @@ pub fn bootstrap(dir: &Path, issuer: &str, public_url: &str) -> Result<()> {
         !org.is_empty(),
         "ZITADEL did not identify the local organization"
     );
-    provision_roles(&mut api, &state)?;
+    Ok(org)
+}
+
+fn write_identity_env(
+    dir: &Path,
+    issuer: &str,
+    public_url: &str,
+    state: &BootstrapState,
+    org: &str,
+) -> Result<()> {
     write_private(&dir.join("identity.env"), format!(
         "OIDC_ISSUER_URL={issuer}\nOIDC_CLIENT_ID={}\nOIDC_AUDIENCE={}\nBRIAREUS_NODE_ID=localhost\nOIDC_ROLES_ORGANIZATION_ID={org}\nSERVICE_URL_GATEWAY={public_url}\n",
         state.client_id, state.project_id
-    ).as_bytes())?;
-    println!("Local ZITADEL project, roles and public PKCE client are provisioned.");
-    println!(
-        "Credentials remain in the ignored local state directory; no secret values were printed."
-    );
-    Ok(())
+    ).as_bytes())
 }
 
 #[cfg(test)]
@@ -542,20 +647,25 @@ mod tests {
             client_id: "old-public".into(),
             ..Default::default()
         };
-        let mut api = Fake(VecDeque::from([(
-            "GET".into(),
-            "/management/v1/projects/project/apps/old-app".into(),
-            ApiReply {
-                public_client: true,
-                ..Default::default()
-            },
-        )]));
+        let mut api = existing_public_client();
+
         assert_eq!(
             provision_client(&mut api, &state, "http://localhost:18080").unwrap(),
             state
         );
         assert!(api.0.is_empty());
     }
+    fn existing_public_client() -> Fake {
+        Fake(VecDeque::from([(
+            "GET".into(),
+            "/management/v1/projects/project/apps/old-app".into(),
+            ApiReply {
+                public_client: true,
+                ..Default::default()
+            },
+        )]))
+    }
+
     #[test]
     fn configured_project_does_not_require_new_id_and_roles_stay_checked_by_application() {
         let mut api = Fake(VecDeque::from([(
@@ -576,31 +686,7 @@ mod tests {
     }
     #[test]
     fn existing_role_grant_is_not_rewritten() {
-        let mut api = Fake(VecDeque::from([
-            (
-                "POST".into(),
-                "/management/v1/projects/project/roles/_search".into(),
-                ApiReply {
-                    items: vec![ApiItem {
-                        name: "localhost".into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-            ),
-            (
-                "POST".into(),
-                "/management/v1/users/grants/_search".into(),
-                ApiReply {
-                    items: vec![ApiItem {
-                        id: "grant".into(),
-                        role_keys: vec!["localhost".into()],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
-            ),
-        ]));
+        let mut api = known_grant();
         provision_roles(
             &mut api,
             &BootstrapState {
@@ -612,17 +698,46 @@ mod tests {
         .unwrap();
         assert!(api.0.is_empty());
     }
+    fn known_grant() -> Fake {
+        let role = ApiItem {
+            name: "localhost".into(),
+            ..Default::default()
+        };
+        let grant = ApiItem {
+            id: "grant".into(),
+            role_keys: vec!["localhost".into()],
+            ..Default::default()
+        };
+        Fake(VecDeque::from([
+            search_reply("/management/v1/projects/project/roles/_search", role),
+            search_reply("/management/v1/users/grants/_search", grant),
+        ]))
+    }
+
+    fn search_reply(path: &str, item: ApiItem) -> (String, String, ApiReply) {
+        (
+            "POST".into(),
+            path.into(),
+            ApiReply {
+                items: vec![item],
+                ..Default::default()
+            },
+        )
+    }
+
+    #[derive(Default)]
+    struct Inspect(Option<Value>);
+
+    impl IdentityApi for Inspect {
+        fn request(&mut self, _path: &str, body: &Value, method: &str) -> Result<ApiReply> {
+            assert_eq!(method, "POST");
+            self.0 = Some(body.clone());
+            Ok(ApiReply::default())
+        }
+    }
+
     #[test]
     fn dynamic_search_keys_use_provider_wire_names_not_static_variable_names() {
-        #[derive(Default)]
-        struct Inspect(Option<Value>);
-        impl IdentityApi for Inspect {
-            fn request(&mut self, _path: &str, body: &Value, method: &str) -> Result<ApiReply> {
-                assert_eq!(method, "POST");
-                self.0 = Some(body.clone());
-                Ok(ApiReply::default())
-            }
-        }
         let mut client = Inspect::default();
         client
             .find("/users/_search", "userNameQuery", "briareus-local-admin")

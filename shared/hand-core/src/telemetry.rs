@@ -337,33 +337,6 @@ impl Telemetry {
         );
     }
 
-    /// Retains the V1 Hand telemetry contract while native callers upgrade.
-    /// The two flags independently control expected denials and other failures.
-    pub fn record_outcome_with_diagnostics(
-        &self,
-        scope: &'static str,
-        tool: &str,
-        started: Instant,
-        outcome: Result<(), &HandError>,
-        report_rejection: bool,
-        report_failure: bool,
-    ) {
-        let policy = DiagnosticPolicy::from_legacy_flags((report_rejection, report_failure));
-        self.record_outcome_with_policy(ToolOutcome::new(scope, tool, started, outcome), policy);
-    }
-
-    /// Retained for older native callers that override rejection diagnostics.
-    pub fn record_outcome_with_rejection_warning(
-        &self,
-        scope: &'static str,
-        tool: &str,
-        started: Instant,
-        outcome: Result<(), &HandError>,
-        report_rejection: bool,
-    ) {
-        self.record_outcome_with_diagnostics(scope, tool, started, outcome, report_rejection, true);
-    }
-
     /// Typed replacement for the positional diagnostic flags.
     pub fn record_outcome_with_policy(
         &self,
@@ -371,21 +344,6 @@ impl Telemetry {
         diagnostic_policy: DiagnosticPolicy,
     ) {
         self.record_outcome_core(call, diagnostic_policy, None);
-    }
-
-    /// Retains the V1 safe diagnostic detail interface.
-    pub fn record_outcome_with_safe_details(
-        &self,
-        scope: &'static str,
-        tool: &str,
-        started: Instant,
-        outcome: Result<(), &HandError>,
-        failure_detail: Option<(&'static str, &'static str)>,
-    ) {
-        self.record_outcome_with_safe_details_typed(
-            ToolOutcome::new(scope, tool, started, outcome),
-            failure_detail,
-        );
     }
 
     /// Typed replacement for source-defined diagnostic details.

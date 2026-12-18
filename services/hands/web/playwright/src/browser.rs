@@ -1655,13 +1655,12 @@ impl Browser {
             .is_some_and(|attached| attached.same_connection(client))
     }
 
+    // Foreground operations, not this reaper, own CDP attachment and recovery.
     pub async fn cleanup_idle(&self) -> Result<usize> {
         let policy = self.0.policy.snapshot()?;
         if !policy.tab_policy.idle_close_enabled {
             return Ok(0);
         }
-        // The background reaper only cleans an existing connection. Foreground
-        // browser operations own CDP attachment and transport recovery.
         let Some(client) = self.0.lifecycle.attached() else {
             return Ok(0);
         };
@@ -1671,10 +1670,11 @@ impl Browser {
         self.observe_idle_targets(&client, &policy).await?;
         let _lock = self.0.tab_changes.lock().await;
         // A lifecycle restart may replace the observed transport.
-        if !self.same_idle_transport(&client) {
-            return Ok(0);
+        if self.same_idle_transport(&client) {
+            self.close_idle_targets(&client, &policy).await
+        } else {
+            Ok(0)
         }
-        self.close_idle_targets(&client, &policy).await
     }
     pub async fn set_theme(&self, scheme: ColorScheme) -> Result<Value> {
         self.0.policy.update(|p| p.color_scheme = scheme)?;

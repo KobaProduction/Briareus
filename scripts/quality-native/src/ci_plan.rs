@@ -22,34 +22,39 @@ struct Area {
 }
 
 fn discovery(root: &Path) -> Result<Vec<Area>> {
-    let mut areas = Vec::new();
-    for file in owner_paths(&root.join("services"))? {
-        let directory = file.parent().context("Compose source has no parent")?;
-        let relative = directory
-            .strip_prefix(root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let model = read(&file)?;
-        let services = model["services"]
-            .as_object()
-            .context("Compose missing services")?;
-        ensure!(!services.is_empty(), "Empty Compose owner");
-        let name = if services.len() == 1 {
-            let key = services.keys().next().expect("checked non-empty");
-            key.strip_suffix("-mcp-hand").unwrap_or(key).to_owned()
-        } else {
-            directory
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        };
-        areas.push(Area {
-            name,
-            prefix: format!("{relative}/"),
-        });
+    owner_paths(&root.join("services"))?
+        .iter()
+        .map(|file| owner_area(root, file))
+        .collect()
+}
+
+fn owner_area(root: &Path, file: &Path) -> Result<Area> {
+    let directory = file.parent().context("Compose source has no parent")?;
+    let relative = directory
+        .strip_prefix(root)?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let model = read(file)?;
+    Ok(Area {
+        name: owner_name(directory, &model)?,
+        prefix: format!("{relative}/"),
+    })
+}
+
+fn owner_name(directory: &Path, model: &Value) -> Result<String> {
+    let services = model["services"]
+        .as_object()
+        .context("Compose missing services")?;
+    ensure!(!services.is_empty(), "Empty Compose owner");
+    if services.len() == 1 {
+        let key = services.keys().next().expect("checked non-empty");
+        return Ok(key.strip_suffix("-mcp-hand").unwrap_or(key).to_owned());
     }
-    Ok(areas)
+    Ok(directory
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned())
 }
 
 fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -94,92 +99,120 @@ fn area_for<'a>(path: &str, areas: &'a [Area]) -> Option<&'a Area> {
     areas.iter().find(|a| matches(path, &a.prefix))
 }
 
-pub fn plan(root: &Path, changed: &[String], force_full: bool) -> Result<Value> {
-    let areas = discovery(root)?;
-    let paths: Vec<String> = changed
+const NATIVE_EXEMPT: &[&str] = &[
+    "shared/hand-core/",
+    "shared/mcp-runtime/",
+    "shared/service-discovery/",
+    "shared/oidc-verifier/",
+];
+
+fn normalize_paths(changed: &[String]) -> Vec<String> {
+    changed
         .iter()
-        .filter_map(|s| {
-            let trimmed = s.trim().trim_start_matches("./");
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        })
-        .collect();
+        .map(|path| path.trim().trim_start_matches("./"))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn choose_areas(root: &Path, paths: &[String], areas: &[Area]) -> Result<Vec<String>> {
     let mut chosen = Vec::new();
-    let native_exempt = [
-        "shared/hand-core/",
-        "shared/mcp-runtime/",
-        "shared/service-discovery/",
-        "shared/oidc-verifier/",
-    ];
-    for path in &paths {
-        if let Some(owner) = area_for(path, &areas) {
+    for path in paths {
+        if let Some(owner) = area_for(path, areas) {
             if !path.contains("/tests/") {
                 chosen.push(owner.name.clone());
             }
-        } else if (path.starts_with("shared/") || path.starts_with("deploy/templates/"))
-            && !native_exempt.iter().any(|prefix| path.starts_with(prefix))
-        {
-            chosen.extend(shared_consumers(root, path, &areas)?);
+        } else if selects_shared_consumers(path) {
+            chosen.extend(shared_consumers(root, path, areas)?);
         }
     }
-    let chosen = unique(chosen);
-    let global = paths
+    Ok(unique(chosen))
+}
+
+fn selects_shared_consumers(path: &str) -> bool {
+    (path.starts_with("shared/") || path.starts_with("deploy/templates/"))
+        && !NATIVE_EXEMPT.iter().any(|prefix| path.starts_with(prefix))
+}
+
+fn needs_full(paths: &[String], force_full: bool) -> bool {
+    force_full
+        || paths.is_empty()
+        || paths.iter().any(|path| {
+            path.ends_with(".py") || FULL_TRIGGERS.iter().any(|trigger| matches(path, trigger))
+        })
+}
+
+fn needs_postgres(paths: &[String], chosen: &[String]) -> bool {
+    chosen
         .iter()
-        .any(|p| FULL_TRIGGERS.iter().any(|trigger| matches(p, trigger)));
+        .any(|s| ["control-panel-api", "skills-manager"].contains(&s.as_str()))
+        || paths
+            .iter()
+            .any(|p| p.starts_with("services/control-panel/api/tests/"))
+}
+
+pub fn plan(root: &Path, changed: &[String], force_full: bool) -> Result<Value> {
+    let areas = discovery(root)?;
+    let paths = normalize_paths(changed);
+    let chosen = choose_areas(root, &paths, &areas)?;
     // A reintroduced Python source must select the complete native guard.
-    if force_full || paths.is_empty() || paths.iter().any(|path| path.ends_with(".py")) || global {
+    if needs_full(&paths, force_full) {
         return Ok(json!({
             "postgres": true, "full": true, "compose": true,
             "areas": ["full"],
         }));
     }
-    let deployment = paths.iter().any(|p| deployment_changed(p));
-    let postgres = chosen
-        .iter()
-        .any(|s| ["control-panel-api", "skills-manager"].contains(&s.as_str()))
-        || paths
-            .iter()
-            .any(|p| p.starts_with("services/control-panel/api/tests/"));
     Ok(json!({
-        "postgres": postgres, "full": false, "compose": deployment,
+        "postgres": needs_postgres(&paths, &chosen),
+        "full": false,
+        "compose": paths.iter().any(|p| deployment_changed(p)),
         "areas": if chosen.is_empty() { vec!["non-code".to_owned()] } else { chosen },
     }))
 }
 
-pub fn emit(root: &Path, args: &[String]) -> Result<()> {
-    let mut changed = Vec::new();
-    let mut force = false;
-    let mut github: Option<&Path> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
+#[derive(Default)]
+struct PlanOptions<'a> {
+    changed: Vec<String>,
+    force: bool,
+    github: Option<&'a Path>,
+}
+
+fn parse_options(args: &[String]) -> Result<PlanOptions<'_>> {
+    let mut options = PlanOptions::default();
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
         match a.as_str() {
-            "--force-full" => force = true,
+            "--force-full" => options.force = true,
             "--github-output" => {
-                i += 1;
-                github = Some(Path::new(
-                    args.get(i).context("--github-output requires path")?,
+                options.github = Some(Path::new(
+                    args.next().context("--github-output requires path")?,
                 ));
             }
             _ if a.starts_with('-') => bail!("Unknown CI plan option {a}"),
-            _ => changed.push(a.clone()),
+            _ => options.changed.push(a.clone()),
         }
-        i += 1;
     }
-    let result = plan(root, &changed, force)?;
-    if let Some(path) = github {
-        let mut file = fs::File::create(path)?;
-        for (key, value) in result.as_object().context("CI plan must be object")? {
-            let rendered = if let Some(b) = value.as_bool() {
-                b.to_string()
-            } else {
-                serde_json::to_string(value)?
-            };
-            writeln!(file, "{key}={rendered}")?;
-        }
+    Ok(options)
+}
+
+fn write_github_output(path: &Path, result: &Value) -> Result<()> {
+    let mut file = fs::File::create(path)?;
+    for (key, value) in result.as_object().context("CI plan must be object")? {
+        let rendered = if let Some(b) = value.as_bool() {
+            b.to_string()
+        } else {
+            serde_json::to_string(value)?
+        };
+        writeln!(file, "{key}={rendered}")?;
+    }
+    Ok(())
+}
+
+pub fn emit(root: &Path, args: &[String]) -> Result<()> {
+    let options = parse_options(args)?;
+    let result = plan(root, &options.changed, options.force)?;
+    if let Some(path) = options.github {
+        write_github_output(path, &result)?;
     }
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

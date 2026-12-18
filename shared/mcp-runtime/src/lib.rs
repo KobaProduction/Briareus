@@ -19,21 +19,22 @@ pub struct PrivateMcpSettings {
     pub allowed_origins: Vec<String>,
 }
 
+fn split(value: Option<&str>, defaults: &[&str]) -> Vec<String> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_else(|| defaults.iter().map(|value| (*value).to_owned()).collect())
+}
+
 impl PrivateMcpSettings {
     pub fn from_csv(hosts: Option<&str>, origins: Option<&str>) -> Self {
-        fn split(value: Option<&str>, defaults: &[&str]) -> Vec<String> {
-            value
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| {
-                    value
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|part| !part.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_else(|| defaults.iter().map(|value| (*value).to_owned()).collect())
-        }
         Self {
             allowed_hosts: split(hosts, &["localhost:*", "127.0.0.1:*", "[::1]:*"]),
             allowed_origins: split(
@@ -70,19 +71,18 @@ where
     );
     Router::new()
         .route("/health", get(|| async { "ok" }))
-        .route(
-            "/health/discovery",
-            get(move || {
-                let identity = identity.clone();
-                let environment = environment.clone();
-                async move {
-                    axum::Json(
-                        json!({"service": identity, "environment": environment, "ready": true}),
-                    )
-                }
-            }),
-        )
+        .route("/health/discovery", discovery(identity, environment))
         .nest_service("/mcp", transport)
+}
+
+fn discovery(identity: ServiceIdentity, environment: String) -> axum::routing::MethodRouter {
+    get(move || {
+        let identity = identity.clone();
+        let environment = environment.clone();
+        async move {
+            axum::Json(json!({"service": identity, "environment": environment, "ready": true}))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -99,6 +99,21 @@ mod tests {
         }
     }
 
+    async fn discover(router: Router) -> axum::response::Response {
+        let request = axum::http::Request::builder()
+            .uri("/health/discovery")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        router.oneshot(request).await.unwrap()
+    }
+
+    async fn response_json(response: axum::response::Response) -> serde_json::Value {
+        let content = axum::body::to_bytes(response.into_body(), 2048)
+            .await
+            .unwrap();
+        serde_json::from_slice(&content).unwrap()
+    }
+
     #[tokio::test]
     async fn discovery_is_derived_from_identity_not_hardcoded() {
         let router = private_mcp_router(
@@ -107,17 +122,10 @@ mod tests {
             "test".into(),
             PrivateMcpSettings::from_csv(None, None),
         );
-        let request = axum::http::Request::builder()
-            .uri("/health/discovery")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = router.oneshot(request).await.unwrap();
+        let response = discover(router).await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
-        let content = axum::body::to_bytes(response.into_body(), 2048)
-            .await
-            .unwrap();
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&content).unwrap(),
+            response_json(response).await,
             json!({
                 "service": {"id":"github", "name":"GitHub", "group":"svc"},
                 "environment": "test", "ready": true,

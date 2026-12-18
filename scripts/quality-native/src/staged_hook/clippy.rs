@@ -1,0 +1,216 @@
+use super::{coverage, owners::Plan, snapshot::Snapshot};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const LINT: &str = "clippy::cognitive_complexity";
+
+fn target(snapshot: &Snapshot) -> Result<PathBuf> {
+    let absolute = PathBuf::from(
+        std::env::var_os("CARGO_TARGET_DIR")
+            .context("Set CARGO_TARGET_DIR to an external build cache")?,
+    );
+    ensure!(
+        absolute.is_absolute(),
+        "Staged lint requires an absolute target directory"
+    );
+    ensure!(
+        !absolute.starts_with(&snapshot.view),
+        "Cargo cache must be outside staged sources"
+    );
+    Ok(absolute)
+}
+
+const CARGO_FLAGS: &[&str] = &[
+    "clippy",
+    "--locked",
+    "--offline",
+    "--all-targets",
+    "--message-format=json",
+    "--manifest-path",
+];
+const GIT_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+];
+
+pub(super) fn policy(source: &str) -> Result<()> {
+    let mut entries = source
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty());
+    ensure!(
+        entries.next() == Some("cognitive-complexity-threshold = 15") && entries.next().is_none(),
+        "Expected staged Clippy cognitive-complexity-threshold = 15 and no overrides"
+    );
+    Ok(())
+}
+
+pub(super) fn cargo(snapshot: &Snapshot) -> Result<Command> {
+    let mut cmd = Command::new("cargo");
+    let conf = snapshot.view.join(".githooks");
+    policy(&std::fs::read_to_string(conf.join("clippy.toml"))?)?;
+    cmd.current_dir(&snapshot.view).env("CLIPPY_CONF_DIR", conf);
+    for key in GIT_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.env("CARGO_TARGET_DIR", target(snapshot)?);
+    Ok(cmd)
+}
+
+fn invocation(snapshot: &Snapshot, plan: &Plan) -> Result<std::process::Output> {
+    let mut cmd = cargo(snapshot)?;
+    cmd.args(CARGO_FLAGS);
+    let workspace = plan.configure(snapshot, &mut cmd)?;
+    let output = cmd
+        .args(["--", "--force-warn=clippy::cognitive_complexity"])
+        .output()
+        .context("Run actual cargo clippy")?;
+    if let Some(view) = workspace {
+        view.finish()?;
+    }
+    Ok(output)
+}
+
+fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value[field]
+        .as_str()
+        .with_context(|| format!("Clippy diagnostic without {field}"))
+}
+
+fn diagnostic_files(
+    roots: coverage::Roots<'_>,
+    event: &Value,
+    message: &Value,
+) -> Result<BTreeSet<String>> {
+    let manifest = Path::new(required(event, "manifest_path")?);
+    let owner = manifest.parent().context("Invalid manifest path")?;
+    let spans = message["spans"]
+        .as_array()
+        .context("Clippy diagnostic without spans")?;
+    let mut paths = BTreeSet::new();
+    for span in spans.iter().filter(|s| s["is_primary"] == true) {
+        let name = required(span, "file_name")?;
+        if let Some(path) = coverage::locate(roots, owner, Path::new(name))? {
+            paths.insert(path);
+        }
+    }
+    ensure!(
+        !paths.is_empty(),
+        "Cannot map a real Clippy warning to staged sources: {manifest:?}"
+    );
+    Ok(paths)
+}
+
+#[derive(Default)]
+struct Report {
+    errors: Vec<String>,
+    outside: usize,
+    finished: bool,
+    covered: coverage::Coverage,
+}
+
+impl Report {
+    fn event(
+        &mut self,
+        roots: coverage::Roots<'_>,
+        primary: &Path,
+        staged: &BTreeSet<String>,
+        event: &Value,
+    ) -> Result<()> {
+        match event["reason"].as_str() {
+            Some("compiler-artifact")
+                if event["manifest_path"].as_str().map(Path::new) == Some(primary) =>
+            {
+                self.covered.artifact(roots, event, staged)?
+            }
+            Some("compiler-message") => self.diagnostic(roots, staged, event)?,
+            Some("build-finished") => self.finished = event["success"] == true,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn diagnostic(
+        &mut self,
+        roots: coverage::Roots<'_>,
+        staged: &BTreeSet<String>,
+        event: &Value,
+    ) -> Result<()> {
+        let msg = &event["message"];
+        if msg["level"] == "error" {
+            self.errors.push(msg["message"].to_string());
+        }
+        if msg["code"]["code"] != LINT {
+            return Ok(());
+        }
+        let paths = diagnostic_files(roots, event, msg)?;
+        let matched: Vec<_> = paths.intersection(staged).cloned().collect();
+        if matched.is_empty() {
+            self.outside += 1;
+        } else {
+            self.errors
+                .push(format!("{}: {}", matched.join(", "), msg["message"]));
+        }
+        Ok(())
+    }
+}
+
+pub fn check(snapshot: &Snapshot, plan: &Plan, staged: &BTreeSet<String>) -> Result<()> {
+    if staged.contains(super::owner_build::SOURCE) {
+        super::owner_build::lock(snapshot, &plan.primary)?;
+    }
+    let output = invocation(snapshot, plan)?;
+    let primary = snapshot.view.join(&plan.primary);
+    let roots = plan.roots(&snapshot.view)?;
+    let report = messages(roots, &primary, staged, &output.stdout)?;
+    let detail = report.errors.join("\n");
+    command_status(&output, &plan.manifest, &detail)?;
+    ensure!(
+        report.finished,
+        "No successful Cargo build-finished message"
+    );
+    ensure!(report.errors.is_empty(), "Strict staged Clippy:\n{detail}");
+    report.covered.require(staged)?;
+    passed(&plan.manifest, staged.len(), report.outside);
+    Ok(())
+}
+
+fn command_status(output: &std::process::Output, manifest: &Path, detail: &str) -> Result<()> {
+    if !output.status.success() {
+        bail!(
+            "Clippy failed for {}: {}\n{detail}",
+            manifest.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}
+
+fn passed(manifest: &Path, count: usize, outside: usize) {
+    println!(
+        "Clippy {}: {count} staged files compiled; {outside} non-staged complexity diagnostics",
+        manifest.display()
+    );
+}
+
+fn messages(
+    roots: coverage::Roots<'_>,
+    primary: &Path,
+    staged: &BTreeSet<String>,
+    bytes: &[u8],
+) -> Result<Report> {
+    let mut report = Report::default();
+    for line in std::str::from_utf8(bytes)?
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let event: Value = serde_json::from_str(line).context("Invalid Cargo JSON diagnostic")?;
+        report.event(roots, primary, staged, &event)?;
+    }
+    Ok(report)
+}

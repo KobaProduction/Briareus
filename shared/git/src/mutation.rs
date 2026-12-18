@@ -289,125 +289,159 @@ pub enum MutationOperation {
     GitLabCommitActions(GitLabCommitActions),
     GitLabRebaseMergeRequest(GitLabRebaseMergeRequest),
 }
-impl MutationOperation {
-    pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
-        fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
-            serde_json::from_value(args)
-                .map_err(|_| HandError::Invalid("invalid mutation arguments".into()))
-        }
-        Ok(match (provider, name) {
-            (_, "create_branch") => Self::CreateBranch(parse(args)?),
-            (_, "delete_branch") => Self::DeleteBranch(parse(args)?),
-            (_, "create_tag") => Self::CreateTag(parse(args)?),
-            (_, "delete_tag") => Self::DeleteTag(parse(args)?),
-            (Provider::GitHub, "put_file") => Self::GitHubPutFile(parse(args)?),
-            (Provider::GitHub, "delete_file") => Self::GitHubDeleteFile(parse(args)?),
-            (Provider::GitHub, "fast_forward") => Self::GitHubFastForward(parse(args)?),
-            (Provider::GitHub, "rename_branch") => Self::GitHubRenameBranch(parse(args)?),
-            (Provider::GitHub, "reset_branch") => Self::GitHubResetBranch(parse(args)?),
-            (Provider::GitHub, "merge_branch") => Self::GitHubMergeBranch(parse(args)?),
-            (Provider::GitHub, "commit_files") => Self::GitHubCommitFiles(parse(args)?),
-            (Provider::GitHub, "copy_files") => Self::GitHubCopyFiles(parse(args)?),
-            (Provider::GitHub, "rewrite_branch_identity") => {
-                Self::RewriteBranchIdentity(parse(args)?)
-            }
-            (Provider::GitHub, "rewrite_branch_identity_graph") => {
-                Self::RewriteBranchIdentityGraph(parse(args)?)
-            }
-            (Provider::GitHub, "repoint_reserved_branch") => {
-                Self::RepointReservedBranch(parse(args)?)
-            }
-            (Provider::GitHub, "update_pull_branch") => Self::GitHubUpdatePullBranch(parse(args)?),
-            (Provider::GitLab, "put_file") => Self::GitLabPutFile(parse(args)?),
-            (Provider::GitLab, "delete_file") => Self::GitLabDeleteFile(parse(args)?),
-            (Provider::GitLab, "commit_actions") => Self::GitLabCommitActions(parse(args)?),
-            (Provider::GitLab, "rebase_merge_request") => {
-                Self::GitLabRebaseMergeRequest(parse(args)?)
-            }
-            _ => return Err(HandError::Invalid("unknown source mutation".into())),
-        })
-    }
-    pub fn tools(provider: Provider) -> &'static [&'static str] {
-        match provider {
-            Provider::GitHub => &[
-                "create_branch",
-                "delete_branch",
-                "create_tag",
-                "delete_tag",
-                "put_file",
-                "delete_file",
-                "fast_forward",
-                "rename_branch",
-                "reset_branch",
-                "merge_branch",
-                "commit_files",
-                "copy_files",
-                "rewrite_branch_identity",
-                "rewrite_branch_identity_graph",
-                "repoint_reserved_branch",
-                "update_pull_branch",
-            ],
-            Provider::GitLab => &[
-                "create_branch",
-                "delete_branch",
-                "create_tag",
-                "delete_tag",
-                "put_file",
-                "delete_file",
-                "commit_actions",
-                "rebase_merge_request",
-            ],
-        }
-    }
-    pub fn account_id(&self) -> &str {
-        match self {
-            Self::CreateBranch(x) => &x.account_id,
-            Self::DeleteBranch(x) => &x.account_id,
-            Self::CreateTag(x) => &x.account_id,
-            Self::DeleteTag(x) => &x.account_id,
-            Self::GitHubPutFile(x) => &x.account_id,
-            Self::GitHubDeleteFile(x) => &x.account_id,
-            Self::GitHubFastForward(x) => &x.account_id,
-            Self::GitHubRenameBranch(x) => &x.account_id,
-            Self::GitHubResetBranch(x) => &x.account_id,
-            Self::GitHubMergeBranch(x) => &x.account_id,
-            Self::GitHubCommitFiles(x) => &x.account_id,
-            Self::GitHubCopyFiles(x) => &x.account_id,
-            Self::RewriteBranchIdentity(x) => &x.account_id,
-            Self::RewriteBranchIdentityGraph(x) => &x.account_id,
-            Self::RepointReservedBranch(x) => &x.account_id,
-            Self::GitHubUpdatePullBranch(x) => &x.account_id,
-            Self::GitLabPutFile(x) => &x.account_id,
-            Self::GitLabDeleteFile(x) => &x.account_id,
-            Self::GitLabCommitActions(x) => &x.account_id,
-            Self::GitLabRebaseMergeRequest(x) => &x.account_id,
-        }
-    }
-    pub fn repository(&self) -> &str {
-        match self {
-            Self::CreateBranch(x) => &x.repository,
-            Self::DeleteBranch(x) => &x.repository,
-            Self::CreateTag(x) => &x.repository,
-            Self::DeleteTag(x) => &x.repository,
-            Self::GitHubPutFile(x) => &x.repository,
-            Self::GitHubDeleteFile(x) => &x.repository,
-            Self::GitHubFastForward(x) => &x.repository,
-            Self::GitHubRenameBranch(x) => &x.repository,
-            Self::GitHubResetBranch(x) => &x.repository,
-            Self::GitHubMergeBranch(x) => &x.repository,
-            Self::GitHubCommitFiles(x) => &x.repository,
-            Self::GitHubCopyFiles(x) => &x.repository,
-            Self::RewriteBranchIdentity(x) => &x.repository,
-            Self::RewriteBranchIdentityGraph(x) => &x.repository,
-            Self::RepointReservedBranch(x) => &x.repository,
-            Self::GitHubUpdatePullBranch(x) => &x.repository,
-            Self::GitLabPutFile(x) => &x.project,
-            Self::GitLabDeleteFile(x) => &x.project,
-            Self::GitLabCommitActions(x) => &x.project,
-            Self::GitLabRebaseMergeRequest(x) => &x.project,
+fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
+    serde_json::from_value(args)
+        .map_err(|_| HandError::Invalid("invalid mutation arguments".into()))
+}
+
+fn unknown_operation() -> HandError {
+    HandError::Invalid("unknown source mutation".into())
+}
+
+const GITHUB_TOOLS: &[&str] = &[
+    "create_branch",
+    "delete_branch",
+    "create_tag",
+    "delete_tag",
+    "put_file",
+    "delete_file",
+    "fast_forward",
+    "rename_branch",
+    "reset_branch",
+    "merge_branch",
+    "commit_files",
+    "copy_files",
+    "rewrite_branch_identity",
+    "rewrite_branch_identity_graph",
+    "repoint_reserved_branch",
+    "update_pull_branch",
+];
+const GITLAB_TOOLS: &[&str] = &[
+    "create_branch",
+    "delete_branch",
+    "create_tag",
+    "delete_tag",
+    "put_file",
+    "delete_file",
+    "commit_actions",
+    "rebase_merge_request",
+];
+
+struct Target<'a> {
+    account_id: &'a str,
+    repository: &'a str,
+}
+
+impl<'a> Target<'a> {
+    fn new(account_id: &'a str, repository: &'a str) -> Self {
+        Self {
+            account_id,
+            repository,
         }
     }
 }
+
+impl MutationOperation {
+    pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "create_branch" => parse_args(args).map(Self::CreateBranch),
+            "delete_branch" => parse_args(args).map(Self::DeleteBranch),
+            "create_tag" => parse_args(args).map(Self::CreateTag),
+            "delete_tag" => parse_args(args).map(Self::DeleteTag),
+            _ => match provider {
+                Provider::GitHub => Self::parse_github(name, args),
+                Provider::GitLab => Self::parse_gitlab(name, args),
+            },
+        }
+    }
+
+    fn parse_github(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "put_file" => parse_args(args).map(Self::GitHubPutFile),
+            "delete_file" => parse_args(args).map(Self::GitHubDeleteFile),
+            "fast_forward" => parse_args(args).map(Self::GitHubFastForward),
+            "rename_branch" => parse_args(args).map(Self::GitHubRenameBranch),
+            "reset_branch" => parse_args(args).map(Self::GitHubResetBranch),
+            "merge_branch" => parse_args(args).map(Self::GitHubMergeBranch),
+            "commit_files" => parse_args(args).map(Self::GitHubCommitFiles),
+            "copy_files" => parse_args(args).map(Self::GitHubCopyFiles),
+            "rewrite_branch_identity" => parse_args(args).map(Self::RewriteBranchIdentity),
+            "rewrite_branch_identity_graph" => {
+                parse_args(args).map(Self::RewriteBranchIdentityGraph)
+            }
+            "repoint_reserved_branch" => parse_args(args).map(Self::RepointReservedBranch),
+            "update_pull_branch" => parse_args(args).map(Self::GitHubUpdatePullBranch),
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    fn parse_gitlab(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "put_file" => parse_args(args).map(Self::GitLabPutFile),
+            "delete_file" => parse_args(args).map(Self::GitLabDeleteFile),
+            "commit_actions" => parse_args(args).map(Self::GitLabCommitActions),
+            "rebase_merge_request" => parse_args(args).map(Self::GitLabRebaseMergeRequest),
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    pub fn tools(provider: Provider) -> &'static [&'static str] {
+        match provider {
+            Provider::GitHub => GITHUB_TOOLS,
+            Provider::GitLab => GITLAB_TOOLS,
+        }
+    }
+
+    pub fn account_id(&self) -> &str {
+        self.target().account_id
+    }
+
+    pub fn repository(&self) -> &str {
+        self.target().repository
+    }
+
+    fn target(&self) -> Target<'_> {
+        match self {
+            Self::CreateBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::DeleteBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::CreateTag(x) => Target::new(&x.account_id, &x.repository),
+            Self::DeleteTag(x) => Target::new(&x.account_id, &x.repository),
+            _ => self
+                .github_target()
+                .or_else(|| self.gitlab_target())
+                .expect("every supported mutation operation projects its target"),
+        }
+    }
+
+    fn github_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitHubPutFile(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubDeleteFile(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubFastForward(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubRenameBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubResetBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubMergeBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubCommitFiles(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubCopyFiles(x) => Target::new(&x.account_id, &x.repository),
+            Self::RewriteBranchIdentity(x) => Target::new(&x.account_id, &x.repository),
+            Self::RewriteBranchIdentityGraph(x) => Target::new(&x.account_id, &x.repository),
+            Self::RepointReservedBranch(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubUpdatePullBranch(x) => Target::new(&x.account_id, &x.repository),
+            _ => return None,
+        })
+    }
+
+    fn gitlab_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitLabPutFile(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabDeleteFile(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabCommitActions(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabRebaseMergeRequest(x) => Target::new(&x.account_id, &x.project),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum UpdateMethod {
@@ -455,34 +489,31 @@ pub struct AtomicChange {
 impl AtomicChange {
     pub fn validate(&self) -> Result<(), HandError> {
         file_path(&self.path)?;
-        match self.operation {
-            AtomicOperation::Delete
-                if self.content.is_none()
-                    && self.content_base64.is_none()
-                    && self.source_path.is_none()
-                    && self.source_ref.is_none() =>
-            {
-                Ok(())
-            }
-            AtomicOperation::Copy
-                if self.content.is_none()
-                    && self.content_base64.is_none()
-                    && self.source_path.as_ref().is_some_and(|s| !s.is_empty())
-                    && self.source_ref.as_ref().is_some_and(|s| !s.is_empty()) =>
-            {
-                Ok(())
-            }
-            AtomicOperation::Upsert | AtomicOperation::Create | AtomicOperation::Update
-                if self.content.is_some() != self.content_base64.is_some()
-                    && self.source_path.is_none()
-                    && self.source_ref.is_none() =>
-            {
-                Ok(())
-            }
-            _ => Err(HandError::Invalid("invalid atomic change fields".into())),
+        if self.valid_fields() {
+            Ok(())
+        } else {
+            Err(HandError::Invalid("invalid atomic change fields".into()))
         }
     }
+
+    fn valid_fields(&self) -> bool {
+        let no_content = self.content.is_none() && self.content_base64.is_none();
+        let no_source = self.source_path.is_none() && self.source_ref.is_none();
+        match self.operation {
+            AtomicOperation::Delete => no_content && no_source,
+            AtomicOperation::Copy => no_content && self.has_copy_source(),
+            AtomicOperation::Upsert | AtomicOperation::Create | AtomicOperation::Update => {
+                (self.content.is_some() != self.content_base64.is_some()) && no_source
+            }
+        }
+    }
+
+    fn has_copy_source(&self) -> bool {
+        self.source_path.as_ref().is_some_and(|s| !s.is_empty())
+            && self.source_ref.as_ref().is_some_and(|s| !s.is_empty())
+    }
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CopySpec {
@@ -490,6 +521,37 @@ pub struct CopySpec {
     pub destination_path: String,
     #[serde(default)]
     pub mode: Option<String>,
+}
+
+#[cfg(test)]
+mod atomic_contract {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn atomic_change_keeps_operation_specific_field_requirements() {
+        assert!(valid(json!({"path":"docs/readme","content":"hello"})));
+        assert!(!valid(
+            json!({"path":"docs/readme","content":"x","content_base64":"eA=="})
+        ));
+        assert!(valid(json!({"path":"docs/readme","operation":"delete"})));
+        assert!(!valid(
+            json!({"path":"docs/readme","operation":"delete","content":"hello"})
+        ));
+        assert!(valid(json!({
+            "path":"docs/readme","operation":"copy","source_path":"docs/source","source_ref":"main"
+        })));
+        assert!(!valid(json!({
+            "path":"docs/readme","operation":"copy","source_path":"docs/source","source_ref":""
+        })));
+    }
+
+    fn valid(value: Value) -> bool {
+        serde_json::from_value::<AtomicChange>(value)
+            .unwrap()
+            .validate()
+            .is_ok()
+    }
 }
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -64,106 +64,172 @@ fn every_owned_entrypoint_is_current_and_round_trips() {
     }
 }
 
+type SharedVolumeNames = BTreeMap<String, BTreeSet<String>>;
+type WorkspaceMount = (String, String, String, bool);
+
+const SHARED_VOLUMES: [&str; 3] = ["workspace", "browser-profile", "browser-transfers"];
+
 #[test]
 fn volume_names_workspace_paths_and_external_ownership() {
-    let mut shared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut shared = SharedVolumeNames::new();
     let mut consumers = BTreeSet::new();
     for path in owners() {
         let generic = resolve(&root(), &path).unwrap();
         let model = read(&path.with_file_name("docker-compose.coolify.yaml")).unwrap();
-        let original = mapping_or_empty(&generic["volumes"]);
-        let deployed = mapping_or_empty(&model["volumes"]);
-        assert_eq!(
-            original.keys().collect::<Vec<_>>(),
-            deployed.keys().collect::<Vec<_>>()
-        );
-        for (name, volume) in deployed {
-            let physical = volume["name"].as_str().unwrap();
-            if path.parent().unwrap().ends_with("ghidra")
-                && ["ghidra-projects", "ghidra-control"].contains(&name.as_str())
-            {
-                assert_eq!(volume["external"], true);
-                assert_eq!(
-                    physical,
-                    if name == "ghidra-projects" {
-                        "${GHIDRA_PROJECTS_VOLUME}"
-                    } else {
-                        "${GHIDRA_DATA_VOLUME}"
-                    }
-                );
-                assert_eq!(volume, original[&name]);
-                continue;
-            }
-            if path.parent().unwrap().ends_with("serena") && name == "serena-state" {
-                assert_eq!(volume["external"], true);
-                assert_eq!(physical, "${SERENA_STATE_VOLUME}");
-                assert_eq!(volume, original[&name]);
-                continue;
-            }
-            let suffix = physical
-                .strip_prefix("briareus-v1-${DEPLOYMENT_ENVIRONMENT}-")
-                .expect("canonical volume name");
-            assert!(
-                !suffix.is_empty()
-                    && suffix
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            );
-            let mut expected = original[&name].clone();
-            expected["name"] = json!(
-                expected["name"]
-                    .as_str()
-                    .unwrap()
-                    .replace("${DEPLOYMENT_ENVIRONMENT:?}", "${DEPLOYMENT_ENVIRONMENT}")
-            );
-            if ["workspace", "browser-profile", "browser-transfers"].contains(&name.as_str()) {
-                assert_eq!(volume["external"], true);
-                assert!(!physical.contains("local"));
-                shared.entry(name).or_default().insert(physical.into());
-                expected["external"] = json!(true);
-            } else {
-                assert!(!volume["external"].as_bool().unwrap_or(false));
-            }
-            assert_eq!(volume, expected);
+        assert_owner_volumes(&path, &generic, &model, &mut shared);
+        assert_owner_workspace_mounts(&generic, &model, &mut consumers);
+    }
+    assert_shared_volume_names(&shared);
+    assert_workspace_consumers(consumers);
+}
+
+fn assert_owner_volumes(
+    path: &Path,
+    generic: &Value,
+    model: &Value,
+    shared: &mut SharedVolumeNames,
+) {
+    let original = mapping_or_empty(&generic["volumes"]);
+    let deployed = mapping_or_empty(&model["volumes"]);
+    assert_eq!(
+        original.keys().collect::<Vec<_>>(),
+        deployed.keys().collect::<Vec<_>>()
+    );
+    for (name, volume) in deployed {
+        assert_owner_volume(path, &name, &volume, &original[&name], shared);
+    }
+}
+
+fn assert_owner_volume(
+    path: &Path,
+    name: &str,
+    volume: &Value,
+    original: &Value,
+    shared: &mut SharedVolumeNames,
+) {
+    let physical = volume["name"].as_str().unwrap();
+    if let Some(provider_name) = provider_volume_name(path, name) {
+        assert_eq!(volume["external"], true);
+        assert_eq!(physical, provider_name);
+        assert_eq!(volume, original);
+        return;
+    }
+    assert_canonical_volume_name(physical);
+    let mut expected = normalized_generic_volume(original);
+    if SHARED_VOLUMES.contains(&name) {
+        record_shared_volume(shared, name, physical, volume);
+        expected["external"] = json!(true);
+    } else {
+        assert!(!volume["external"].as_bool().unwrap_or(false));
+    }
+    assert_eq!(volume, &expected);
+}
+
+fn record_shared_volume(
+    shared: &mut SharedVolumeNames,
+    name: &str,
+    physical: &str,
+    volume: &Value,
+) {
+    assert_eq!(volume["external"], true);
+    assert!(!physical.contains("local"));
+    shared
+        .entry(name.into())
+        .or_default()
+        .insert(physical.into());
+}
+
+fn provider_volume_name(path: &Path, name: &str) -> Option<&'static str> {
+    let owner = path.parent().unwrap();
+    if owner.ends_with("ghidra") {
+        match name {
+            "ghidra-projects" => Some("${GHIDRA_PROJECTS_VOLUME}"),
+            "ghidra-control" => Some("${GHIDRA_DATA_VOLUME}"),
+            _ => None,
         }
-        for (name, service) in object(&model["services"]).unwrap() {
-            let expected: Vec<_> = mounts(&generic["services"][name])
-                .into_iter()
-                .map(|mut m| {
-                    if m.0 == "workspace" && m.1 == "${SERVER_MOUNT_PATH:-/workspace}" {
-                        m.1 = "/workspace".into();
-                    }
-                    m
-                })
-                .collect();
-            assert_eq!(mounts(service), expected, "{name}");
-            assert_eq!(
-                service["environment"]["DEPLOYMENT_ENVIRONMENT"],
-                "${DEPLOYMENT_ENVIRONMENT:?}"
-            );
-            if expected
-                .iter()
-                .any(|m| m.0 == "workspace" && m.1 == "/workspace" && m.2 == "volume" && !m.3)
-            {
-                consumers.insert(name.as_str().to_owned());
-                assert_eq!(service["environment"]["SERVER_MOUNT_PATH"], "/workspace");
-                if service["environment"]
-                    .get("BROWSER_DOWNLOADS_PATH")
-                    .is_some()
-                {
-                    assert_eq!(
-                        service["environment"]["BROWSER_DOWNLOADS_PATH"],
-                        "/workspace/browser/downloads"
-                    );
-                }
-            }
+    } else if owner.ends_with("serena") && name == "serena-state" {
+        Some("${SERENA_STATE_VOLUME}")
+    } else {
+        None
+    }
+}
+
+fn assert_canonical_volume_name(physical: &str) {
+    let suffix = physical
+        .strip_prefix("briareus-v1-${DEPLOYMENT_ENVIRONMENT}-")
+        .expect("canonical volume name");
+    assert!(
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    );
+}
+
+fn normalized_generic_volume(original: &Value) -> Value {
+    let mut expected = original.clone();
+    expected["name"] = json!(
+        expected["name"]
+            .as_str()
+            .unwrap()
+            .replace("${DEPLOYMENT_ENVIRONMENT:?}", "${DEPLOYMENT_ENVIRONMENT}")
+    );
+    expected
+}
+
+fn assert_owner_workspace_mounts(generic: &Value, model: &Value, consumers: &mut BTreeSet<String>) {
+    for (name, service) in object(&model["services"]).unwrap() {
+        let expected = expected_workspace_mounts(&generic["services"][name]);
+        assert_eq!(mounts(service), expected, "{name}");
+        assert_eq!(
+            service["environment"]["DEPLOYMENT_ENVIRONMENT"],
+            "${DEPLOYMENT_ENVIRONMENT:?}"
+        );
+        if expected.iter().any(is_writable_workspace) {
+            consumers.insert(name.as_str().to_owned());
+            assert_workspace_environment(service);
         }
     }
+}
+
+fn expected_workspace_mounts(service: &Value) -> Vec<WorkspaceMount> {
+    mounts(service)
+        .into_iter()
+        .map(|mut mount| {
+            if mount.0 == "workspace" && mount.1 == "${SERVER_MOUNT_PATH:-/workspace}" {
+                mount.1 = "/workspace".into();
+            }
+            mount
+        })
+        .collect()
+}
+
+fn is_writable_workspace(mount: &WorkspaceMount) -> bool {
+    mount.0 == "workspace" && mount.1 == "/workspace" && mount.2 == "volume" && !mount.3
+}
+
+fn assert_workspace_environment(service: &Value) {
+    assert_eq!(service["environment"]["SERVER_MOUNT_PATH"], "/workspace");
+    if service["environment"]
+        .get("BROWSER_DOWNLOADS_PATH")
+        .is_some()
+    {
+        assert_eq!(
+            service["environment"]["BROWSER_DOWNLOADS_PATH"],
+            "/workspace/browser/downloads"
+        );
+    }
+}
+
+fn assert_shared_volume_names(shared: &SharedVolumeNames) {
     assert_eq!(
         shared.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        BTreeSet::from(["workspace", "browser-profile", "browser-transfers"])
+        BTreeSet::from(SHARED_VOLUMES)
     );
     assert!(shared.values().all(|names| names.len() == 1));
+}
+
+fn assert_workspace_consumers(consumers: BTreeSet<String>) {
     assert_eq!(
         consumers,
         BTreeSet::from(
@@ -186,30 +252,7 @@ fn destination_and_public_route_are_not_duplicated() {
     let mut routes = vec![];
     for path in owners() {
         let model = read(&path.with_file_name("docker-compose.coolify.yaml")).unwrap();
-        assert!(model.get("secrets").is_none());
-        assert!(model["networks"].get("briareus-private").is_none());
-        for (name, service) in object(&model["services"]).unwrap() {
-            assert!(service.get("ports").is_none() && service.get("secrets").is_none());
-            for key in object(&service["environment"]).unwrap().keys() {
-                assert!(!key.ends_with("_FILE"));
-                if key.starts_with("SERVICE_URL_") && key != "SERVICE_URL_GATEWAY" {
-                    routes.push((name.clone(), key.clone()));
-                }
-            }
-            if let Some(build) = service.get("build").and_then(Value::as_object) {
-                assert!(
-                    build
-                        .get("args")
-                        .and_then(|a| a.get("BRIAREUS_RUNTIME_BASE"))
-                        .is_none()
-                );
-                let text = serde_json::to_string(build).unwrap();
-                assert!(
-                    !text.contains("BRIAREUS_GHIDRA_SOURCE_DIR")
-                        && !text.contains("BRIAREUS_SOURCE_DIR")
-                );
-            }
-        }
+        assert_portable_destination(&model, &mut routes);
     }
     assert_eq!(
         routes,
@@ -222,11 +265,50 @@ fn destination_and_public_route_are_not_duplicated() {
         ]
     );
 }
+
+fn assert_portable_destination(model: &Value, routes: &mut Vec<(String, String)>) {
+    assert!(model.get("secrets").is_none());
+    assert!(model["networks"].get("briareus-private").is_none());
+    for (name, service) in object(&model["services"]).unwrap() {
+        assert!(service.get("ports").is_none() && service.get("secrets").is_none());
+        collect_service_routes(name, service, routes);
+        assert_portable_build_arguments(service);
+    }
+}
+
+fn collect_service_routes(name: &str, service: &Value, routes: &mut Vec<(String, String)>) {
+    for key in object(&service["environment"]).unwrap().keys() {
+        assert!(!key.ends_with("_FILE"));
+        if key.starts_with("SERVICE_URL_") && key != "SERVICE_URL_GATEWAY" {
+            routes.push((name.into(), key.clone()));
+        }
+    }
+}
+
+fn assert_portable_build_arguments(service: &Value) {
+    let Some(build) = service.get("build").and_then(Value::as_object) else {
+        return;
+    };
+    assert!(
+        build
+            .get("args")
+            .and_then(|a| a.get("BRIAREUS_RUNTIME_BASE"))
+            .is_none()
+    );
+    let text = serde_json::to_string(build).unwrap();
+    assert!(!text.contains("BRIAREUS_GHIDRA_SOURCE_DIR") && !text.contains("BRIAREUS_SOURCE_DIR"));
+}
 #[test]
 fn identity_inputs_remain_owned_by_gateway() {
     let root = root();
     let api = read(&root.join("services/control-panel/api/docker-compose.coolify.yaml")).unwrap();
-    let env = object(&api["services"]["control-panel-api"]["environment"]).unwrap();
+    assert_panel_identity_inputs(&api);
+    let gateway = read(&root.join("services/gateway/docker-compose.coolify.yaml")).unwrap();
+    assert_gateway_identity_inputs(&gateway);
+}
+
+fn assert_panel_identity_inputs(model: &Value) {
+    let env = object(&model["services"]["control-panel-api"]["environment"]).unwrap();
     assert_eq!(env["BRIAREUS_SERVICE_TOKEN"], "${BRIAREUS_SERVICE_TOKEN:?}");
     assert!(!env.keys().any(|k| {
         ["OIDC_", "MCP_OAUTH_", "ZITADEL_", "MACHINE_OAUTH_"]
@@ -241,8 +323,10 @@ fn identity_inputs_remain_owned_by_gateway() {
     ] {
         assert!(!env.contains_key(k));
     }
-    let gateway = read(&root.join("services/gateway/docker-compose.coolify.yaml")).unwrap();
-    let env = object(&gateway["services"]["gateway"]["environment"]).unwrap();
+}
+
+fn assert_gateway_identity_inputs(model: &Value) {
+    let env = object(&model["services"]["gateway"]["environment"]).unwrap();
     assert_eq!(env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}");
     assert_eq!(env["OIDC_ISSUER_URL"], "${OIDC_ISSUER_URL:?}");
     for k in [
@@ -270,52 +354,67 @@ fn appium_hand_has_no_control_panel_runtime_environment_or_dependency() {
         ("resolved", expanded),
         ("coolify", deployed),
     ] {
-        let service = &model["services"]["appium-mcp-hand"];
-        let env = object(&service["environment"]).unwrap();
-        // A shared service credential authenticates inbound Panel-to-Hand
-        // management traffic. It is not a dependency on Panel availability.
-        assert_eq!(
-            env.get("BRIAREUS_SERVICE_TOKEN"),
-            Some(&json!("${BRIAREUS_SERVICE_TOKEN:?}"))
-        );
-        for forbidden in [
-            "CONTROL_PANEL_URL",
-            "CONTROL_PANEL_UI_URL",
-            "APPIUM_MANAGEMENT_TOKEN",
-            "PANEL_API_URL",
-        ] {
-            assert!(
-                !env.contains_key(forbidden),
-                "{stage}: Appium must not receive {forbidden}"
-            );
-        }
+        assert_standalone_appium(&model["services"]["appium-mcp-hand"], stage);
+    }
+}
+
+fn assert_standalone_appium(service: &Value, stage: &str) {
+    let env = object(&service["environment"]).unwrap();
+    assert_appium_service_environment(env, stage);
+    assert!(
+        service.get("depends_on").is_none(),
+        "{stage}: independent startup"
+    );
+    assert!(
+        service.get("extends").is_none(),
+        "{stage}: no inherited panel inputs"
+    );
+    assert_appium_discovery_environment(env, stage);
+    assert_appium_lifecycle(service, stage);
+}
+
+fn assert_appium_service_environment(env: &briareus_compose::Object, stage: &str) {
+    // A shared service credential authenticates inbound Panel-to-Hand
+    // management traffic. It is not a dependency on Panel availability.
+    assert_eq!(
+        env.get("BRIAREUS_SERVICE_TOKEN"),
+        Some(&json!("${BRIAREUS_SERVICE_TOKEN:?}"))
+    );
+    for forbidden in [
+        "CONTROL_PANEL_URL",
+        "CONTROL_PANEL_UI_URL",
+        "APPIUM_MANAGEMENT_TOKEN",
+        "PANEL_API_URL",
+    ] {
         assert!(
-            service.get("depends_on").is_none(),
-            "{stage}: independent startup"
-        );
-        assert!(
-            service.get("extends").is_none(),
-            "{stage}: no inherited panel inputs"
-        );
-        assert_eq!(
-            env.get("RUST_MCP_DISCOVERY_ENABLED"),
-            Some(&json!("true")),
-            "{stage}: keep independent service discovery"
-        );
-        assert_eq!(
-            env.get("VALKEY_URL"),
-            Some(&json!("redis://valkey:6379/0")),
-            "{stage}: retain private discovery"
-        );
-        assert_eq!(
-            service["restart"], "unless-stopped",
-            "{stage}: keep standalone lifecycle"
-        );
-        assert!(
-            service["healthcheck"]["test"].is_array(),
-            "{stage}: retain standalone healthcheck"
+            !env.contains_key(forbidden),
+            "{stage}: Appium must not receive {forbidden}"
         );
     }
+}
+
+fn assert_appium_discovery_environment(env: &briareus_compose::Object, stage: &str) {
+    assert_eq!(
+        env.get("RUST_MCP_DISCOVERY_ENABLED"),
+        Some(&json!("true")),
+        "{stage}: keep independent service discovery"
+    );
+    assert_eq!(
+        env.get("VALKEY_URL"),
+        Some(&json!("redis://valkey:6379/0")),
+        "{stage}: retain private discovery"
+    );
+}
+
+fn assert_appium_lifecycle(service: &Value, stage: &str) {
+    assert_eq!(
+        service["restart"], "unless-stopped",
+        "{stage}: keep standalone lifecycle"
+    );
+    assert!(
+        service["healthcheck"]["test"].is_array(),
+        "{stage}: retain standalone healthcheck"
+    );
 }
 
 fn assert_appium_compose_without_seed(model: &Value) {
@@ -351,34 +450,46 @@ fn valkey_is_ram_only_and_retains_previous_disk_volume() {
     let models = [generic.clone(), coolify_model(generic).unwrap()];
     for model in models {
         let valkey = &model["services"]["valkey"];
-        let command = valkey["command"][2].as_str().unwrap();
-        assert!(command.contains(r#"exec valkey-server --appendonly no --save "" --dir /run/valkey --aclfile /tmp/briareus-valkey.acl"#));
-        assert_eq!(
-            valkey["tmpfs"],
-            json!(["/run/valkey:rw,noexec,nosuid,nodev,size=16m,mode=1777"])
-        );
-        assert_eq!(
-            mounts(valkey),
-            vec![("valkey-data".into(), "/data".into(), "volume".into(), true)]
-        );
-        assert!(
-            model["volumes"]["valkey-data"]["name"]
-                .as_str()
-                .unwrap()
-                .ends_with("-valkey")
-        );
-        assert_eq!(valkey["user"], "valkey");
-        assert!(valkey.get("ports").is_none());
-        assert_eq!(
-            model["services"]["postgres"]["volumes"],
-            json!(["postgres-data:/var/lib/postgresql/data"])
-        );
-        assert!(
-            mounts(&model["services"]["chromium"])
-                .iter()
-                .any(|m| m.0 == "browser-profile" && m.1 == "/browser")
-        );
+        assert_valkey_ram_storage(valkey);
+        assert_valkey_volume_and_identity(&model, valkey);
+        assert_other_dependency_storage(&model);
     }
+}
+
+fn assert_valkey_ram_storage(valkey: &Value) {
+    let command = valkey["command"][2].as_str().unwrap();
+    assert!(command.contains(r#"exec valkey-server --appendonly no --save "" --dir /run/valkey --aclfile /tmp/briareus-valkey.acl"#));
+    assert_eq!(
+        valkey["tmpfs"],
+        json!(["/run/valkey:rw,noexec,nosuid,nodev,size=16m,mode=1777"])
+    );
+    assert_eq!(
+        mounts(valkey),
+        vec![("valkey-data".into(), "/data".into(), "volume".into(), true)]
+    );
+}
+
+fn assert_valkey_volume_and_identity(model: &Value, valkey: &Value) {
+    assert!(
+        model["volumes"]["valkey-data"]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("-valkey")
+    );
+    assert_eq!(valkey["user"], "valkey");
+    assert!(valkey.get("ports").is_none());
+}
+
+fn assert_other_dependency_storage(model: &Value) {
+    assert_eq!(
+        model["services"]["postgres"]["volumes"],
+        json!(["postgres-data:/var/lib/postgresql/data"])
+    );
+    assert!(
+        mounts(&model["services"]["chromium"])
+            .iter()
+            .any(|m| m.0 == "browser-profile" && m.1 == "/browser")
+    );
 }
 
 #[test]
@@ -411,8 +522,12 @@ fn flattened_github_keeps_build_paths_and_required_inputs() {
     )
     .unwrap();
     let service = &model["services"]["github-mcp-hand"];
-    let env = &service["environment"];
     assert!(model.get("name").is_none() && service.get("extends").is_none());
+    assert_github_environment(&service["environment"]);
+    assert_github_build_paths(service);
+}
+
+fn assert_github_environment(env: &Value) {
     for key in [
         "BRIAREUS_SERVICE_TOKEN",
         "VALKEY_PASSWORD",
@@ -421,6 +536,9 @@ fn flattened_github_keeps_build_paths_and_required_inputs() {
         assert_eq!(env[key], format!("${{{key}:?}}"));
     }
     assert_eq!(env["SERVER_MOUNT_PATH"], "/workspace");
+}
+
+fn assert_github_build_paths(service: &Value) {
     assert_eq!(service["build"]["context"], "../../../..");
     assert_eq!(
         service["build"]["dockerfile"],
@@ -450,20 +568,28 @@ impl Drop for Fixture {
 #[test]
 fn template_resolution_ignores_env_files_and_preserves_interpolation() {
     let fixture = Fixture::new();
-    fs::write(
-        fixture.0.join(".env"),
-        "UNTERMINATED=\"not-a-valid-env-file\n",
-    )
-    .unwrap();
-    let path = fixture.0.join("docker-compose.yaml");
-    fs::write(&path,format!("services:\n  provider:\n    extends:\n      file: {}\n      service: mcp-service\n    image: example.test/provider:test\n    environment:\n      TZ: UTC\nnetworks:\n  briareus-private:\n    external: true\n",root().join("deploy/templates/mcp-service.yaml").display())).unwrap();
-    let model = coolify_model(resolve(&root(), &path).unwrap()).unwrap();
+    let model = resolve_template_fixture(&fixture.0);
     assert_eq!(model["services"]["provider"]["restart"], "unless-stopped");
     assert_eq!(model["services"]["provider"]["environment"]["TZ"], "UTC");
     assert_eq!(
         model["services"]["provider"]["environment"]["VALKEY_PASSWORD"],
         "${VALKEY_PASSWORD:?}"
     );
+    assert_list_environment_is_explicit();
+}
+
+fn resolve_template_fixture(directory: &Path) -> Value {
+    fs::write(
+        directory.join(".env"),
+        "UNTERMINATED=\"not-a-valid-env-file\n",
+    )
+    .unwrap();
+    let path = directory.join("docker-compose.yaml");
+    fs::write(&path,format!("services:\n  provider:\n    extends:\n      file: {}\n      service: mcp-service\n    image: example.test/provider:test\n    environment:\n      TZ: UTC\nnetworks:\n  briareus-private:\n    external: true\n",root().join("deploy/templates/mcp-service.yaml").display())).unwrap();
+    coolify_model(resolve(&root(), &path).unwrap()).unwrap()
+}
+
+fn assert_list_environment_is_explicit() {
     // Exercise a list environment too; unset entries must not be inherited.
     let model =
         coolify_model(parse("services:\n  a:\n    environment: [A=value]\n").unwrap()).unwrap();
@@ -474,42 +600,58 @@ fn template_resolution_ignores_env_files_and_preserves_interpolation() {
 fn bad_sources_and_stale_outputs_fail_closed() {
     let fixture = Fixture::new();
     let path = fixture.0.join("docker-compose.yaml");
+    assert_bad_template_sources(&fixture.0, &path);
+    assert_bad_compose_models();
+    assert_stale_generated_output(&fixture.0);
+}
+
+fn assert_bad_template_sources(directory: &Path, path: &Path) {
     for content in [
         "services: {}\n",
         "services:\n  a:\n    extends:\n      file: missing.yaml\n      service: base\n",
         "services:\n  a:\n    extends: string\n",
     ] {
-        fs::write(&path, content).unwrap();
-        assert!(resolve(&fixture.0, &path).is_err());
+        fs::write(path, content).unwrap();
+        assert!(resolve(directory, path).is_err());
     }
+    assert_nested_extends_is_rejected(directory, path);
+}
+
+fn assert_nested_extends_is_rejected(directory: &Path, path: &Path) {
     fs::write(
-        fixture.0.join("base.yaml"),
+        directory.join("base.yaml"),
         "services:\n  base:\n    extends:\n      file: other.yaml\n      service: other\n",
     )
     .unwrap();
     fs::write(
-        &path,
+        path,
         "services:\n  a:\n    extends:\n      file: base.yaml\n      service: base\n",
     )
     .unwrap();
-    assert!(resolve(&fixture.0, &path).is_err());
+    assert!(resolve(directory, path).is_err());
+}
+
+fn assert_bad_compose_models() {
     assert!(parse("services: {}\n---\nservices: {}\n").is_err());
     assert!(parse("1: value\n").is_err());
     assert!(
         coolify_model(parse("services: {a: {}}\nvolumes: {workspace: {}}\n").unwrap()).is_err()
     );
-    let owner = fixture.0.join("services/a");
+}
+
+fn assert_stale_generated_output(directory: &Path) {
+    let owner = directory.join("services/a");
     fs::create_dir_all(&owner).unwrap();
     fs::write(
         owner.join("docker-compose.yaml"),
         "services:\n  a:\n    image: example.test/a\n",
     )
     .unwrap();
-    assert!(materialize(&fixture.0, true).is_err());
-    assert_eq!(materialize(&fixture.0, false).unwrap(), 1);
-    assert_eq!(materialize(&fixture.0, true).unwrap(), 1);
+    assert!(materialize(directory, true).is_err());
+    assert_eq!(materialize(directory, false).unwrap(), 1);
+    assert_eq!(materialize(directory, true).unwrap(), 1);
     fs::write(owner.join("docker-compose.coolify.yaml"), "stale: true\n").unwrap();
-    assert!(materialize(&fixture.0, true).is_err());
+    assert!(materialize(directory, true).is_err());
 }
 
 #[test]
@@ -519,13 +661,20 @@ fn portable_validation_covers_all_owned_and_fixture_models_without_docker() {
     let paths = compose_paths(&root).unwrap();
     let expected =
         1 + owners().len() * 2 + owner_paths(&root.join("tests/fixtures")).unwrap().len();
+    assert_portable_entrypoints(&root, &paths, expected);
+    assert_eq!(validate(&root).unwrap(), expected);
+    assert_portable_cli_without_tools(&root, expected);
+}
+
+fn assert_portable_entrypoints(root: &Path, paths: &[PathBuf], expected: usize) {
     assert_eq!(paths.len(), expected);
     assert_eq!(paths.iter().collect::<BTreeSet<_>>().len(), expected);
     assert!(paths.contains(&root.join("docker-compose.yaml")));
     assert!(paths.contains(&root.join("tests/fixtures/zitadel/docker-compose.yaml")));
-    assert_eq!(validate(&root).unwrap(), expected);
-    // Launch the real CLI with no Docker (or other executable) on PATH.
-    let binary = option_env!("CARGO_BIN_EXE_briareus-compose")
+}
+
+fn compose_cli_binary() -> PathBuf {
+    option_env!("CARGO_BIN_EXE_briareus-compose")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             std::env::current_exe()
@@ -535,9 +684,14 @@ fn portable_validation_covers_all_owned_and_fixture_models_without_docker() {
                 .parent()
                 .unwrap()
                 .join(format!("briareus-compose{}", std::env::consts::EXE_SUFFIX))
-        });
+        })
+}
+
+fn assert_portable_cli_without_tools(root: &Path, expected: usize) {
+    // Launch the real CLI with no Docker (or other executable) on PATH.
+    let binary = compose_cli_binary();
     let output = std::process::Command::new(binary)
-        .current_dir(&root)
+        .current_dir(root)
         .env_clear()
         .env("PATH", "")
         .arg("--validate")
@@ -553,27 +707,30 @@ fn portable_validation_covers_all_owned_and_fixture_models_without_docker() {
 
 #[test]
 fn explicit_docker_conformance_is_config_only_for_every_entrypoint() {
-    use briareus_compose::{compose_paths, docker_config_command};
     let root = root();
-    for path in compose_paths(&root).unwrap() {
-        let cmd = docker_config_command(&root, &path);
-        assert_eq!(cmd.get_program(), "docker");
-        assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
-        let args: Vec<_> = cmd.get_args().collect();
-        assert_eq!(args[0], "compose");
-        assert_eq!(args[1], "--file");
-        assert_eq!(args[2], path.as_os_str());
-        assert_eq!(
-            args[3..],
-            [
-                "config",
-                "--no-interpolate",
-                "--no-env-resolution",
-                "--no-path-resolution",
-                "--quiet"
-            ]
-        );
+    for path in briareus_compose::compose_paths(&root).unwrap() {
+        assert_docker_config_command(&root, &path);
     }
+}
+
+fn assert_docker_config_command(root: &Path, path: &Path) {
+    let cmd = briareus_compose::docker_config_command(root, path);
+    assert_eq!(cmd.get_program(), "docker");
+    assert_eq!(cmd.get_current_dir(), Some(root));
+    let args: Vec<_> = cmd.get_args().collect();
+    assert_eq!(args[0], "compose");
+    assert_eq!(args[1], "--file");
+    assert_eq!(args[2], path.as_os_str());
+    assert_eq!(
+        args[3..],
+        [
+            "config",
+            "--no-interpolate",
+            "--no-env-resolution",
+            "--no-path-resolution",
+            "--quiet"
+        ]
+    );
 }
 
 #[test]
@@ -591,8 +748,12 @@ fn actual_reference_outside_owned_scope_is_rejected() {
         ),
     )
     .unwrap();
+    assert_outside_reference_rejected(&fixture.0, &path);
+}
+
+fn assert_outside_reference_rejected(directory: &Path, path: &Path) {
     assert!(
-        resolve(&fixture.0, &path)
+        resolve(directory, path)
             .unwrap_err()
             .to_string()
             .contains("escapes repository")
@@ -602,51 +763,59 @@ fn actual_reference_outside_owned_scope_is_rejected() {
 #[cfg(unix)]
 #[test]
 fn docker_mode_invokes_only_config_and_propagates_failure() {
-    use briareus_compose::compose_paths;
-    use std::os::unix::fs::PermissionsExt;
     let root = root();
     let fixture = Fixture::new();
     let docker = fixture.0.join("docker");
     let log = fixture.0.join("calls");
+    write_docker_mock(&docker);
+    let binary = compose_cli_binary();
+    let run = |status| run_mock_docker(&binary, &root, &fixture.0, &log, status);
+    assert!(run("0").status.success());
+    assert_docker_calls(&root, &log);
+    fs::write(&log, "").unwrap();
+    assert!(!run("1").status.success());
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[cfg(unix)]
+fn write_docker_mock(docker: &Path) {
+    use std::os::unix::fs::PermissionsExt;
     fs::write(
-        &docker,
+        docker,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALL_LOG\"\nexit \"${MOCK_STATUS:-0}\"\n",
     )
     .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
-    let binary = option_env!("CARGO_BIN_EXE_briareus-compose")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join(format!("briareus-compose{}", std::env::consts::EXE_SUFFIX))
-        });
-    let run = |status: &str| {
-        std::process::Command::new(&binary)
-            .current_dir(&root)
-            .env_clear()
-            .env("PATH", &fixture.0)
-            .env("CALL_LOG", &log)
-            .env("MOCK_STATUS", status)
-            .arg("--validate-docker")
-            .output()
-            .unwrap()
-    };
-    assert!(run("0").status.success());
-    let paths = compose_paths(&root).unwrap();
+    fs::set_permissions(docker, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn run_mock_docker(
+    binary: &Path,
+    root: &Path,
+    directory: &Path,
+    log: &Path,
+    status: &str,
+) -> std::process::Output {
+    std::process::Command::new(binary)
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", directory)
+        .env("CALL_LOG", log)
+        .env("MOCK_STATUS", status)
+        .arg("--validate-docker")
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn assert_docker_calls(root: &Path, log: &Path) {
+    let paths = briareus_compose::compose_paths(root).unwrap();
     let expected = paths.iter().map(|path| format!("compose --file {} config --no-interpolate --no-env-resolution --no-path-resolution --quiet", path.display())).collect::<Vec<_>>();
-    let actual = fs::read_to_string(&log).unwrap();
+    let actual = fs::read_to_string(log).unwrap();
     assert_eq!(
         actual.lines().collect::<Vec<_>>(),
         expected.iter().map(String::as_str).collect::<Vec<_>>()
     );
-    fs::write(&log, "").unwrap();
-    assert!(!run("1").status.success());
-    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
 }
 
 #[test]

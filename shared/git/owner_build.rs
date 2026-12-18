@@ -4,6 +4,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const SHARED_INPUTS: &[&str] = &[
+    "git/src",
+    "git/Cargo.toml",
+    "git/owner_build.rs",
+    "hand-core/src",
+    "hand-core/Cargo.toml",
+    "mcp-runtime/src",
+    "mcp-runtime/Cargo.toml",
+    "service-discovery/src",
+    "service-discovery/Cargo.toml",
+    "telemetry/src",
+    "telemetry/Cargo.toml",
+    "services/catalog/src",
+    "services/catalog/Cargo.toml",
+];
+
 fn files(root: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(root).expect("owned source directory") {
         let entry = entry.expect("owned source entry");
@@ -18,6 +34,19 @@ fn files(root: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+fn digest_file(hash: &mut Sha256, root: &Path, path: &Path) {
+    hash.update(
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .as_bytes(),
+    );
+    hash.update([0]);
+    hash.update(fs::read(path).expect("owned source file"));
+    hash.update([0]);
+}
+
 fn digest_root(hash: &mut Sha256, root: &Path) {
     println!("cargo:rerun-if-changed={}", root.display());
     let mut paths = Vec::new();
@@ -28,17 +57,10 @@ fn digest_root(hash: &mut Sha256, root: &Path) {
     }
     paths.sort();
     for path in paths {
-        hash.update(
-            path.strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .as_bytes(),
-        );
-        hash.update([0]);
-        hash.update(fs::read(&path).expect("owned source file"));
-        hash.update([0]);
+        digest_file(hash, root, &path);
     }
 }
+
 fn main() {
     let owner = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let shared = owner.join("../../../../shared");
@@ -46,16 +68,20 @@ fn main() {
     for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs"] {
         digest_root(&mut hash, &owner.join(path));
     }
-    for path in [
-        "git/src", "git/Cargo.toml", "git/owner_build.rs",
-        "hand-core/src", "hand-core/Cargo.toml",
-        "mcp-runtime/src", "mcp-runtime/Cargo.toml",
-        "service-discovery/src", "service-discovery/Cargo.toml",
-        "telemetry/src", "telemetry/Cargo.toml",
-        "services/catalog/src", "services/catalog/Cargo.toml",
-    ] {
+    for path in SHARED_INPUTS {
         digest_root(&mut hash, &shared.join(path));
     }
-    let value = hash.finalize().iter().map(|v| format!("{v:02x}")).collect::<String>();
-    println!("cargo:rustc-env=BRIAREUS_SOURCE_VERSION=src-{}", &value[..12]);
+    print_digest(hash);
+}
+
+fn print_digest(hash: Sha256) {
+    let value = hash
+        .finalize()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>();
+    println!(
+        "cargo:rustc-env=BRIAREUS_SOURCE_VERSION=src-{}",
+        &value[..12]
+    );
 }

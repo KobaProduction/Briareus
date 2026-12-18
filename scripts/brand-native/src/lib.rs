@@ -82,39 +82,56 @@ fn validate_references(root: &Element) -> Result<()> {
             !["script", "foreignobject", "image"].contains(&lower.as_str()),
             "SVG must use vector elements, not {lower}"
         );
-        let mut content = element
-            .attributes
-            .values()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ");
-        for (key, value) in &element.attributes {
-            if key.rsplit(':').next() == Some("href") {
-                ensure!(
-                    value.starts_with('#'),
-                    "SVG references must be local fragments"
-                );
-            }
-        }
+        let mut content = attribute_content(element);
+        validate_local_hrefs(element)?;
         if lower == "style" {
-            for node in &element.children {
-                match node {
-                    XMLNode::Text(s) | XMLNode::CData(s) => content.push_str(s),
-                    _ => {}
-                }
-            }
+            append_style_content(element, &mut content);
         }
-        ensure!(
-            !content.to_ascii_lowercase().contains("@import"),
-            "SVG must be self-contained"
-        );
-        for match_ in regex.captures_iter(&content) {
-            let resource = match_[1].trim().trim_matches(['"', '\'']);
+        validate_svg_resources(&content, &regex)?;
+    }
+    Ok(())
+}
+
+fn attribute_content(element: &Element) -> String {
+    element
+        .attributes
+        .values()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn validate_local_hrefs(element: &Element) -> Result<()> {
+    for (key, value) in &element.attributes {
+        if key.rsplit(':').next() == Some("href") {
             ensure!(
-                resource.starts_with('#'),
-                "SVG external resources are unsupported"
+                value.starts_with('#'),
+                "SVG references must be local fragments"
             );
         }
+    }
+    Ok(())
+}
+
+fn append_style_content(element: &Element, content: &mut String) {
+    for node in &element.children {
+        if let XMLNode::Text(text) | XMLNode::CData(text) = node {
+            content.push_str(text);
+        }
+    }
+}
+
+fn validate_svg_resources(content: &str, regex: &Regex) -> Result<()> {
+    ensure!(
+        !content.to_ascii_lowercase().contains("@import"),
+        "SVG must be self-contained"
+    );
+    for matched in regex.captures_iter(content) {
+        let resource = matched[1].trim().trim_matches(['"', '\'']);
+        ensure!(
+            resource.starts_with('#'),
+            "SVG external resources are unsupported"
+        );
     }
     Ok(())
 }
@@ -127,6 +144,14 @@ pub fn view_box(root: &Element) -> Result<String> {
             attr(root, "height").unwrap_or("").trim_end_matches("px")
         )
     });
+    Ok(parse_view_box(&raw)?
+        .iter()
+        .map(|n| format!("{n}"))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
+fn parse_view_box(raw: &str) -> Result<Vec<f64>> {
     let numbers: Vec<f64> = raw
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -141,11 +166,7 @@ pub fn view_box(root: &Element) -> Result<String> {
         numbers[2] > 0.0 && numbers[3] > 0.0,
         "SVG viewBox width and height must be positive"
     );
-    Ok(numbers
-        .iter()
-        .map(|n| format!("{n}"))
-        .collect::<Vec<_>>()
-        .join(" "))
+    Ok(numbers)
 }
 
 fn rewrite_ref(value: &str, old: &str, new: &str) -> String {
@@ -155,11 +176,7 @@ fn rewrite_ref(value: &str, old: &str, new: &str) -> String {
     while let Some(pos) = remaining.find(&needle) {
         output.push_str(&remaining[..pos]);
         let after = &remaining[pos + needle.len()..];
-        let boundary = after
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && !['_', '.', '-'].contains(&c));
-        if boundary {
+        if is_fragment_boundary(after) {
             output.push('#');
             output.push_str(new);
         } else {
@@ -171,98 +188,121 @@ fn rewrite_ref(value: &str, old: &str, new: &str) -> String {
     output
 }
 
+fn is_fragment_boundary(rest: &str) -> bool {
+    rest.chars()
+        .next()
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && !['_', '.', '-'].contains(&c))
+}
+
 fn namespace_ids(root: &mut Element, prefix: &str) -> Result<()> {
     let mut ids = BTreeMap::<String, String>::new();
-    for element in all_svg_elements(root) {
-        if let Some(id) = attr(element, "id") {
-            ensure!(!ids.contains_key(id), "SVG contains duplicate id: {id}");
-            ids.insert(id.to_owned(), format!("{prefix}-{id}"));
-        }
+    for id in all_svg_elements(root)
+        .into_iter()
+        .filter_map(|element| attr(element, "id"))
+    {
+        ensure!(!ids.contains_key(id), "SVG contains duplicate id: {id}");
+        ids.insert(id.to_owned(), format!("{prefix}-{id}"));
     }
-    each_mut(root, &mut |element| {
-        for (key, value) in &mut element.attributes {
-            if key == "id" {
-                if let Some(new) = ids.get(value) {
-                    *value = new.clone();
-                }
-            } else if key == "aria-labelledby" || key == "aria-describedby" {
-                *value = value
-                    .split_whitespace()
-                    .map(|token| ids.get(token).map_or(token, String::as_str))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-            } else {
-                for (old, new) in &ids {
-                    *value = rewrite_ref(value, old, new);
-                }
-            }
-        }
-        if element.name == "style" {
-            for node in &mut element.children {
-                if let XMLNode::Text(text) | XMLNode::CData(text) = node {
-                    for (old, new) in &ids {
-                        *text = rewrite_ref(text, old, new);
-                    }
-                }
-            }
-        }
-    });
+    each_mut(root, &mut |element| apply_namespace(element, &ids));
     Ok(())
 }
 
+fn apply_namespace(element: &mut Element, ids: &BTreeMap<String, String>) {
+    for (key, value) in &mut element.attributes {
+        rewrite_attribute(key, value, ids);
+    }
+    if element.name != "style" {
+        return;
+    }
+    for node in &mut element.children {
+        if let XMLNode::Text(text) | XMLNode::CData(text) = node {
+            rewrite_fragments(text, ids);
+        }
+    }
+}
+
+fn rewrite_attribute(key: &str, value: &mut String, ids: &BTreeMap<String, String>) {
+    match key {
+        "id" => {
+            if let Some(new) = ids.get(value) {
+                *value = new.clone();
+            }
+        }
+        "aria-labelledby" | "aria-describedby" => {
+            *value = value
+                .split_whitespace()
+                .map(|token| ids.get(token).map_or(token, String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        _ => rewrite_fragments(value, ids),
+    }
+}
+
+fn rewrite_fragments(value: &mut String, ids: &BTreeMap<String, String>) {
+    for (old, new) in ids {
+        *value = rewrite_ref(value, old, new);
+    }
+}
+
 fn recolor(root: &mut Element, theme: &str, structure: &[usize]) -> Result<()> {
-    let (background, foreground) = match theme {
-        "marble" => ("#E8E5DD", "#171A1D"),
-        "bronze" => ("#E87516", "#0A1928"),
-        _ => bail!("Unknown palette {theme}"),
+    let (background, foreground) = palette_colors(theme)?;
+    let stone = if structure.is_empty() {
+        background
+    } else {
+        foreground
     };
     each_mut(root, &mut |element| match attr(element, "id") {
-        Some("marble" | "stone-background") => set(
-            element,
-            "fill",
-            if structure.is_empty() {
-                background
-            } else {
-                foreground
-            },
-        ),
+        Some("marble" | "stone-background") => set(element, "fill", stone),
         Some("emblem") => set(element, "fill", foreground),
         _ => {}
     });
     if !structure.is_empty() {
-        let group = root
-            .children
-            .iter_mut()
-            .filter_map(XMLNode::as_mut_element)
-            .find(|elem| elem.name == "g")
-            .context("Expected the master geometry group")?;
-        let source = group
-            .children
-            .iter()
-            .filter_map(XMLNode::as_element)
-            .find(|elem| elem.name == "path" && attr(elem, "id") == Some("emblem"))
-            .context("Expected the master emblem path")?;
-        let path = attr(source, "d").unwrap_or("");
-        let contours = path
-            .split("M ")
-            .filter(|s| !s.trim().is_empty())
-            .enumerate()
-            .filter_map(|(i, part)| {
-                if structure.contains(&i) {
-                    None
-                } else {
-                    Some(format!("M {part}"))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut body = Element::new("path");
-        set(&mut body, "id", "body-color");
-        set(&mut body, "fill", background);
-        set(&mut body, "d", contours);
-        group.children.push(XMLNode::Element(body));
+        add_body_color(root, structure, background)?;
     }
     Ok(())
+}
+
+fn palette_colors(theme: &str) -> Result<(&'static str, &'static str)> {
+    match theme {
+        "marble" => Ok(("#E8E5DD", "#171A1D")),
+        "bronze" => Ok(("#E87516", "#0A1928")),
+        _ => bail!("Unknown palette {theme}"),
+    }
+}
+
+fn add_body_color(root: &mut Element, structure: &[usize], background: &str) -> Result<()> {
+    let group = root
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+        .find(|elem| elem.name == "g")
+        .context("Expected the master geometry group")?;
+    let contours = emblem_body_contours(group, structure)?;
+    let mut body = Element::new("path");
+    set(&mut body, "id", "body-color");
+    set(&mut body, "fill", background);
+    set(&mut body, "d", contours);
+    group.children.push(XMLNode::Element(body));
+    Ok(())
+}
+
+fn emblem_body_contours(group: &Element, structure: &[usize]) -> Result<String> {
+    let source = group
+        .children
+        .iter()
+        .filter_map(XMLNode::as_element)
+        .find(|elem| elem.name == "path" && attr(elem, "id") == Some("emblem"))
+        .context("Expected the master emblem path")?;
+    Ok(attr(source, "d")
+        .unwrap_or("")
+        .split("M ")
+        .filter(|s| !s.trim().is_empty())
+        .enumerate()
+        .filter(|(i, _)| !structure.contains(i))
+        .map(|(_, part)| format!("M {part}"))
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 fn write_svg(root: &Element, output: &Path) -> Result<()> {
@@ -329,15 +369,7 @@ fn place_frame_foreground_last(root: &mut Element) -> Result<()> {
     let XMLNode::Element(mut frame) = root.children.remove(index) else {
         unreachable!("Frame group lookup returned a non-element");
     };
-    let background_index = frame
-        .children
-        .iter()
-        .position(|node| {
-            matches!(node, XMLNode::Element(e)
-            if attr(e, "id") == Some("frame-stone-background"))
-        })
-        .context("Missing Briareus background path")?;
-    let background_path = frame.children.remove(background_index);
+    let background_path = take_frame_background(&mut frame)?;
     let mut background = frame.clone();
     background.children = vec![background_path];
     set(&mut frame, "id", "frame-foreground");
@@ -346,35 +378,62 @@ fn place_frame_foreground_last(root: &mut Element) -> Result<()> {
     Ok(())
 }
 
+fn take_frame_background(frame: &mut Element) -> Result<XMLNode> {
+    let index = frame
+        .children
+        .iter()
+        .position(|node| {
+            matches!(node, XMLNode::Element(e)
+            if attr(e, "id") == Some("frame-stone-background"))
+        })
+        .context("Missing Briareus background path")?;
+    Ok(frame.children.remove(index))
+}
+
 pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Result<()> {
-    let ComposeOptions {
-        theme,
-        scale,
-        frame_path,
-        slot,
-        color,
-        prepared,
-    } = options;
     ensure!(
-        scale.is_finite() && scale > 0.0 && scale <= 1.25,
+        options.scale.is_finite() && options.scale > 0.0 && options.scale <= 1.25,
         "Scale must be greater than zero and no greater than 1.25"
     );
-    let frame = frame_path.map(Path::to_path_buf).unwrap_or_else(|| {
-        brand().join(if theme == "marble" {
-            "base/frame-marble.svg"
-        } else {
-            "base/frame.svg"
+    let frame = compose_frame(&options);
+    ensure_distinct_svg(icon, &frame, output)?;
+    let mut root = read_svg(&frame)?;
+    let mut symbol = compose_symbol(icon, options.prepared, options.color)?;
+    namespace_ids(&mut root, "frame")?;
+    namespace_ids(&mut symbol, "service")?;
+    place_symbol(&mut symbol, options.slot.unwrap_or(SLOT), options.scale)?;
+    update_title(&mut root, icon);
+    root.children.push(XMLNode::Element(symbol));
+    place_frame_foreground_last(&mut root)?;
+    write_svg(&root, output)
+}
+
+fn compose_frame(options: &ComposeOptions<'_>) -> PathBuf {
+    options
+        .frame_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| {
+            brand().join(if options.theme == "marble" {
+                "base/frame-marble.svg"
+            } else {
+                "base/frame.svg"
+            })
         })
-    });
+}
+
+fn ensure_distinct_svg(icon: &Path, frame: &Path, output: &Path) -> Result<()> {
     let icon_absolute = fs::canonicalize(icon).context("Source icon is unavailable")?;
-    let frame_absolute = fs::canonicalize(&frame).context("Frame icon is unavailable")?;
+    let frame_absolute = fs::canonicalize(frame).context("Frame icon is unavailable")?;
     if let Ok(existing) = fs::canonicalize(output) {
         ensure!(
             existing != icon_absolute && existing != frame_absolute,
             "Output must not overwrite the input icon or frame"
         );
     }
-    let mut root = read_svg(&frame)?;
+    Ok(())
+}
+
+fn compose_symbol(icon: &Path, prepared: Option<Element>, color: Option<&str>) -> Result<Element> {
     let mut symbol = if let Some(symbol) = prepared {
         symbol
     } else {
@@ -385,45 +444,39 @@ pub fn compose(icon: &Path, output: &Path, options: ComposeOptions<'_>) -> Resul
     }
     let box_value = view_box(&symbol)?;
     set(&mut symbol, "viewBox", box_value);
-    namespace_ids(&mut root, "frame")?;
-    namespace_ids(&mut symbol, "service")?;
-    let [x, y, width, height] = slot.unwrap_or(SLOT);
+    Ok(symbol)
+}
+
+fn place_symbol(symbol: &mut Element, slot: [f64; 4], scale: f64) -> Result<()> {
+    let [x, y, width, height] = slot;
     ensure!(
-        [x, y, width, height].iter().all(|v| v.is_finite()) && width > 0.0 && height > 0.0,
+        slot.iter().all(|v| v.is_finite()) && width > 0.0 && height > 0.0,
         "Invalid finite frame slot"
     );
-    set(
-        &mut symbol,
-        "x",
-        format!("{}", x + width * (1.0 - scale) / 2.0),
-    );
-    set(
-        &mut symbol,
-        "y",
-        format!("{}", y + height * (1.0 - scale) / 2.0),
-    );
-    set(&mut symbol, "width", format!("{}", width * scale));
-    set(&mut symbol, "height", format!("{}", height * scale));
-    set(&mut symbol, "preserveAspectRatio", "xMidYMid meet");
-    set(&mut symbol, "overflow", "hidden");
-    if attr(&symbol, "id").is_none() {
-        set(&mut symbol, "id", "service-icon");
+    set(symbol, "x", format!("{}", x + width * (1.0 - scale) / 2.0));
+    set(symbol, "y", format!("{}", y + height * (1.0 - scale) / 2.0));
+    set(symbol, "width", format!("{}", width * scale));
+    set(symbol, "height", format!("{}", height * scale));
+    set(symbol, "preserveAspectRatio", "xMidYMid meet");
+    set(symbol, "overflow", "hidden");
+    if attr(symbol, "id").is_none() {
+        set(symbol, "id", "service-icon");
     }
-    for node in &mut root.children {
-        if let XMLNode::Element(element) = node
-            && element.name == "title"
-        {
-            element.children = vec![XMLNode::Text(format!(
-                "{} / Briareus",
-                icon.file_stem().unwrap_or_default().to_string_lossy()
-            ))];
-            break;
-        }
-    }
-    root.children.push(XMLNode::Element(symbol));
-    place_frame_foreground_last(&mut root)?;
-    write_svg(&root, output)?;
     Ok(())
+}
+
+fn update_title(root: &mut Element, icon: &Path) {
+    if let Some(title) = root
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+        .find(|elem| elem.name == "title")
+    {
+        title.children = vec![XMLNode::Text(format!(
+            "{} / Briareus",
+            icon.file_stem().unwrap_or_default().to_string_lossy()
+        ))];
+    }
 }
 
 fn config(path: &Path) -> Result<(PathBuf, Value)> {
@@ -434,56 +487,16 @@ fn config(path: &Path) -> Result<(PathBuf, Value)> {
 }
 
 pub fn sync_frontend_services(config_path: &Path, check: bool) -> Result<usize> {
-    let (base, config) = config(config_path)?;
-    let dest_name = config["frontendServices"]
-        .as_str()
-        .context("Missing frontendServices")?;
-    let source_name = config["output"]
-        .as_str()
-        .context("Missing brand output path")?;
-    let dest = base.join(dest_name);
-    let source = base.join(source_name);
-    let names = config["services"]
-        .as_object()
-        .context("Missing brand services")?;
-    let expected: BTreeSet<String> = names.keys().map(|name| format!("{name}.svg")).collect();
+    let (base, data) = config(config_path)?;
+    let (source, dest, expected) = frontend_services(&base, &data)?;
     if !check {
         fs::create_dir_all(&dest)?;
     }
     for name in &expected {
-        let source = source.join(name);
-        let target = dest.join(name);
-        read_svg(&source)?;
-        if check {
-            ensure!(
-                target.is_file() && fs::read(&source)? == fs::read(&target)?,
-                "Stale frontend service logo: {name}"
-            );
-        } else {
-            ensure!(
-                !target.is_symlink(),
-                "Frontend destination cannot be a symlink"
-            );
-            fs::copy(source, target)?;
-        }
+        sync_service(&source, &dest, name, check)?;
     }
-    let actual = if dest.is_dir() {
-        fs::read_dir(&dest)?
-            .filter_map(|entry| {
-                entry.ok().and_then(|e| {
-                    if e.path().extension().is_some_and(|ext| ext == "svg") {
-                        Some(e.file_name().to_string_lossy().to_string())
-                    } else {
-                        None
-                    }
-                })
-            })
-            .collect::<BTreeSet<_>>()
-    } else {
-        BTreeSet::new()
-    };
     ensure!(
-        expected == actual,
+        expected == svg_inventory(&dest)?,
         "Unexpected frontend service logo inventory"
     );
     println!(
@@ -494,31 +507,77 @@ pub fn sync_frontend_services(config_path: &Path, check: bool) -> Result<usize> 
     Ok(expected.len())
 }
 
-fn overlay(source: &Path, settings: &Value, base: &Path, target: &mut Element) -> Result<()> {
+fn frontend_services(base: &Path, config: &Value) -> Result<(PathBuf, PathBuf, BTreeSet<String>)> {
+    let dest = base.join(
+        config["frontendServices"]
+            .as_str()
+            .context("Missing frontendServices")?,
+    );
+    let source = base.join(
+        config["output"]
+            .as_str()
+            .context("Missing brand output path")?,
+    );
+    let names = brand_section(config, "services", "Missing brand services")?;
+    let expected = names.keys().map(|name| format!("{name}.svg")).collect();
+    Ok((source, dest, expected))
+}
+
+fn sync_service(source: &Path, dest: &Path, name: &str, check: bool) -> Result<()> {
+    let source = source.join(name);
+    let target = dest.join(name);
+    read_svg(&source)?;
+    if check {
+        ensure!(
+            target.is_file() && fs::read(&source)? == fs::read(&target)?,
+            "Stale frontend service logo: {name}"
+        );
+    } else {
+        ensure!(
+            !target.is_symlink(),
+            "Frontend destination cannot be a symlink"
+        );
+        fs::copy(source, target)?;
+    }
+    Ok(())
+}
+
+fn svg_inventory(directory: &Path) -> Result<BTreeSet<String>> {
+    if !directory.is_dir() {
+        return Ok(BTreeSet::new());
+    }
+    Ok(fs::read_dir(directory)?
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "svg"))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect())
+}
+
+fn overlay(settings: &Value, base: &Path, target: &mut Element) -> Result<()> {
     let badge_path = settings["source"]
         .as_str()
         .context("Overlay source missing")?;
     let mut badge = read_svg(&base.join(badge_path))?;
     namespace_ids(&mut badge, "badge")?;
+    set_badge_coordinates(&mut badge, settings)?;
+    let insert_at = target
+        .children
+        .iter()
+        .position(
+            |node| matches!(node, XMLNode::Element(e) if attr(e, "id") == Some("frame-foreground")),
+        )
+        .unwrap_or(target.children.len());
+    target.children.insert(insert_at, XMLNode::Element(badge));
+    Ok(())
+}
+
+fn set_badge_coordinates(badge: &mut Element, settings: &Value) -> Result<()> {
     for key in ["x", "y", "width", "height"] {
-        set(
-            &mut badge,
-            key,
-            settings[key]
-                .as_f64()
-                .context("Overlay coordinate missing")?
-                .to_string(),
-        );
+        let coordinate = settings[key]
+            .as_f64()
+            .context("Overlay coordinate missing")?;
+        set(badge, key, coordinate.to_string());
     }
-    let insert_at = target.children.iter().position(
-        |node| matches!(node, XMLNode::Element(e) if attr(e, "id") == Some("frame-foreground")),
-    );
-    if let Some(index) = insert_at {
-        target.children.insert(index, XMLNode::Element(badge));
-    } else {
-        target.children.push(XMLNode::Element(badge));
-    }
-    let _ = source;
     Ok(())
 }
 
@@ -527,50 +586,50 @@ fn adjust(root: &mut Element, settings: &Value) -> Result<()> {
         set(root, "viewBox", box_value);
         view_box(root)?;
     }
-    fn visit(element: &mut Element, service: &Value) {
-        if service["removeFilters"] == true {
-            element.attributes.remove("filter");
-        }
-        if let Some(fill) = attr(element, "fill").map(str::to_owned)
-            && let Some(replacement) = service["fills"][&fill].as_str()
-        {
-            set(element, "fill", replacement);
-        }
-        element.children.retain(|child| {
-            let XMLNode::Element(child) = child else {
-                return true;
-            };
-            if service["removeTags"].as_array().is_some_and(|tags| {
-                tags.iter()
-                    .any(|tag| tag.as_str() == Some(child.name.as_str()))
-            }) {
-                return false;
-            }
-            if service["removeClasses"].as_array().is_some_and(|classes| {
-                attr(child, "class")
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .any(|class| classes.iter().any(|value| value.as_str() == Some(class)))
-            }) {
-                return false;
-            }
-            if child.name == "path"
-                && service["removePaths"]
-                    .as_array()
-                    .is_some_and(|paths| paths.iter().any(|p| p.as_str() == attr(child, "d")))
-            {
-                return false;
-            }
-            true
-        });
-        for child in &mut element.children {
-            if let XMLNode::Element(child) = child {
-                visit(child, service);
-            }
-        }
-    }
-    visit(root, settings);
+    apply_symbol_settings(root, settings);
     Ok(())
+}
+
+fn apply_symbol_settings(element: &mut Element, settings: &Value) {
+    apply_symbol_attributes(element, settings);
+    element.children.retain(|child| {
+        child
+            .as_element()
+            .is_none_or(|child| !is_removed(child, settings))
+    });
+    for child in element
+        .children
+        .iter_mut()
+        .filter_map(XMLNode::as_mut_element)
+    {
+        apply_symbol_settings(child, settings);
+    }
+}
+
+fn apply_symbol_attributes(element: &mut Element, settings: &Value) {
+    if settings["removeFilters"] == true {
+        element.attributes.remove("filter");
+    }
+    if let Some(fill) = attr(element, "fill")
+        && let Some(replacement) = settings["fills"][fill].as_str()
+    {
+        set(element, "fill", replacement);
+    }
+}
+
+fn is_removed(child: &Element, settings: &Value) -> bool {
+    listed(&settings["removeTags"], Some(child.name.as_str()))
+        || attr(child, "class")
+            .unwrap_or("")
+            .split_whitespace()
+            .any(|class| listed(&settings["removeClasses"], Some(class)))
+        || (child.name == "path" && listed(&settings["removePaths"], attr(child, "d")))
+}
+
+fn listed(values: &Value, candidate: Option<&str>) -> bool {
+    values
+        .as_array()
+        .is_some_and(|values| values.iter().any(|value| value.as_str() == candidate))
 }
 
 fn slot_from(value: &Value) -> Result<[f64; 4]> {
@@ -619,34 +678,32 @@ fn write_frontend_logo(base: &Path, config: &Value) -> Result<()> {
 }
 
 fn write_frontend_favicon(base: &Path, config: &Value) -> Result<()> {
-    if let Some(favicon) = config["frontendFavicon"].as_object() {
-        let output = base.join(
-            favicon["output"]
-                .as_str()
-                .context("Missing favicon output")?,
-        );
-        let mut source = read_svg(&base.join("base/briareus.svg"))?;
-        set(
-            &mut source,
-            "viewBox",
-            favicon["viewBox"]
-                .as_str()
-                .context("Missing favicon viewBox")?,
-        );
-        set(&mut source, "width", "32");
-        set(&mut source, "height", "32");
-        write_svg(&source, &output)?;
-        println!("Frontend favicon: {}", output.display());
-    }
+    let Some(favicon) = config["frontendFavicon"].as_object() else {
+        return Ok(());
+    };
+    let output = base.join(
+        favicon["output"]
+            .as_str()
+            .context("Missing favicon output")?,
+    );
+    let mut source = read_svg(&base.join("base/briareus.svg"))?;
+    let view_box = favicon["viewBox"]
+        .as_str()
+        .context("Missing favicon viewBox")?;
+    set(&mut source, "viewBox", view_box);
+    set(&mut source, "width", "32");
+    set(&mut source, "height", "32");
+    write_svg(&source, &output)?;
+    println!("Frontend favicon: {}", output.display());
     Ok(())
 }
 
-fn apply_frame_overlay(source: &Path, target: &Path, service: &Value, base: &Path) -> Result<()> {
+fn apply_frame_overlay(target: &Path, service: &Value, base: &Path) -> Result<()> {
     if let Some(settings) = service.get("overlay")
         && settings["coordinateSpace"].as_str() == Some("frame")
     {
         let mut built = read_svg(target)?;
-        overlay(source, settings, base, &mut built)?;
+        overlay(settings, base, &mut built)?;
         write_svg(&built, target)?;
     }
     Ok(())
@@ -654,68 +711,113 @@ fn apply_frame_overlay(source: &Path, target: &Path, service: &Value, base: &Pat
 
 pub fn build_all(config_path: &Path) -> Result<()> {
     let (base, config) = config(config_path)?;
-    let root = root();
-    let services = config["services"]
-        .as_object()
-        .context("Missing brand services")?;
-    let themes = config["themes"]
-        .as_object()
-        .context("Missing brand themes")?;
-    let output_dir = base.join(config["output"].as_str().context("Missing brand output")?);
-    fs::create_dir_all(&output_dir)?;
-    let mut jobs = Vec::new();
-    for (name, service) in services {
-        for (theme, palette) in themes {
-            let source = if let Some(source) = service["source"].as_str() {
-                source
-            } else {
-                service["source"][theme]
-                    .as_str()
-                    .context("Missing per-theme source")?
-            };
-            let source = base.join(source);
-            let mut symbol = read_svg(&source)?;
-            adjust(&mut symbol, service)?;
-            if let Some(settings) = service.get("overlay")
-                && settings["coordinateSpace"].as_str().unwrap_or("source") == "source"
-            {
-                overlay(&source, settings, &base, &mut symbol)?;
-            }
-            let target = output_dir.join(format!("{name}.svg"));
-            let slot = if let Some(value) = service.get("slot") {
-                slot_from(value)?
-            } else {
-                slot_from(&config["slot"])?
-            };
-            compose(
-                &source,
-                &target,
-                ComposeOptions {
-                    theme,
-                    scale: service["scale"].as_f64().unwrap_or(1.0),
-                    frame_path: Some(
-                        &base.join(palette["frame"].as_str().context("Missing theme frame")?),
-                    ),
-                    slot: Some(slot),
-                    color: if service["currentColor"] == true {
-                        palette["symbolColor"].as_str()
-                    } else {
-                        None
-                    },
-                    prepared: Some(symbol),
-                },
-            )?;
-            apply_frame_overlay(&source, &target, service, &base)?;
-            jobs.push(json!({"svg":target,"png":target.with_extension("png")}));
-        }
-    }
-    render_upload_pngs(&root, &config, &base, jobs)?;
+    let jobs = build_svg_assets(&base, &config)?;
+    render_upload_pngs(&root(), &config, &base, jobs)?;
     if config.get("frontendServices").is_some() {
         sync_frontend_services(config_path, false)?;
     }
     write_frontend_logo(&base, &config)?;
-    write_frontend_favicon(&base, &config)?;
-    Ok(())
+    write_frontend_favicon(&base, &config)
+}
+
+fn build_svg_assets(base: &Path, config: &Value) -> Result<Vec<Value>> {
+    let services = brand_section(config, "services", "Missing brand services")?;
+    let themes = brand_section(config, "themes", "Missing brand themes")?;
+    let output = base.join(config["output"].as_str().context("Missing brand output")?);
+    fs::create_dir_all(&output)?;
+    let build = BrandBuild {
+        base,
+        default_slot: &config["slot"],
+        output,
+    };
+    let mut jobs = Vec::new();
+    for (name, service) in services {
+        for (theme, palette) in themes {
+            jobs.push(build.make_icon(name, service, theme, palette)?);
+        }
+    }
+    Ok(jobs)
+}
+
+fn brand_section<'a>(
+    config: &'a Value,
+    key: &str,
+    error: &'static str,
+) -> Result<&'a serde_json::Map<String, Value>> {
+    config[key].as_object().context(error)
+}
+
+struct BrandBuild<'a> {
+    base: &'a Path,
+    default_slot: &'a Value,
+    output: PathBuf,
+}
+
+impl BrandBuild<'_> {
+    fn make_icon(
+        &self,
+        name: &str,
+        service: &Value,
+        theme: &str,
+        palette: &Value,
+    ) -> Result<Value> {
+        let source = self.base.join(svg_source(service, theme)?);
+        let symbol = load_symbol(&source, service, self.base)?;
+        let target = self.output.join(format!("{name}.svg"));
+        let slot = slot_from(service.get("slot").unwrap_or(self.default_slot))?;
+        let frame = self
+            .base
+            .join(palette["frame"].as_str().context("Missing theme frame")?);
+        let options = ComposeOptions {
+            frame_path: Some(&frame),
+            ..theme_options(service, theme, palette, slot, symbol)
+        };
+        compose(&source, &target, options)?;
+        apply_frame_overlay(&target, service, self.base)?;
+        Ok(json!({"svg":target,"png":target.with_extension("png")}))
+    }
+}
+
+fn theme_options<'a>(
+    service: &Value,
+    theme: &'a str,
+    palette: &'a Value,
+    slot: [f64; 4],
+    symbol: Element,
+) -> ComposeOptions<'a> {
+    let color = if service["currentColor"] == true {
+        palette["symbolColor"].as_str()
+    } else {
+        None
+    };
+    ComposeOptions {
+        theme,
+        scale: service["scale"].as_f64().unwrap_or(1.0),
+        frame_path: None,
+        slot: Some(slot),
+        color,
+        prepared: Some(symbol),
+    }
+}
+
+fn svg_source<'a>(service: &'a Value, theme: &str) -> Result<&'a str> {
+    if let Some(source) = service["source"].as_str() {
+        return Ok(source);
+    }
+    service["source"][theme]
+        .as_str()
+        .context("Missing per-theme source")
+}
+
+fn load_symbol(source: &Path, service: &Value, base: &Path) -> Result<Element> {
+    let mut symbol = read_svg(source)?;
+    adjust(&mut symbol, service)?;
+    if let Some(settings) = service.get("overlay")
+        && settings["coordinateSpace"].as_str().unwrap_or("source") == "source"
+    {
+        overlay(settings, base, &mut symbol)?;
+    }
+    Ok(symbol)
 }
 
 #[cfg(test)]
@@ -731,10 +833,15 @@ mod tests {
     }
     #[test]
     fn frontend_assets_match_canonical_brand_without_writes() {
-        let count = sync_frontend_services(&brand().join("build.json"), true).unwrap();
+        let config_path = brand().join("build.json");
+        let count = sync_frontend_services(&config_path, true).unwrap();
         assert_eq!(count, 14);
-        let data: Value =
-            serde_json::from_slice(&fs::read(brand().join("build.json")).unwrap()).unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
+        assert_brand_catalog(&data);
+        assert_upload_icons(&data);
+    }
+
+    fn assert_brand_catalog(data: &Value) {
         let catalog: Vec<Value> = serde_json::from_slice(
             &fs::read(
                 root().join("shared/services/catalog/src/briareus_service_catalog/catalog.json"),
@@ -753,24 +860,62 @@ mod tests {
             .map(|v| v["id"].as_str().unwrap().to_string())
             .collect::<BTreeSet<_>>();
         assert_eq!(expected, names);
+    }
+
+    fn assert_upload_icons(data: &Value) {
         let icons = brand().join(data["output"].as_str().unwrap());
         for entry in fs::read_dir(&icons).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "png") {
-                let bytes = fs::read(&path).unwrap();
-                assert!(bytes.len() as u64 <= data["png"]["maxBytes"].as_u64().unwrap());
-                assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-                let size = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-                assert_eq!(size, u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
-                assert_eq!(size, 256, "MCP upload icons must be full-resolution");
-                assert!(
-                    data["png"]["sizes"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!(size))
-                );
+                assert_upload_png(&path, &data["png"]);
             }
         }
+    }
+
+    fn assert_upload_png(path: &Path, png: &Value) {
+        let bytes = fs::read(path).unwrap();
+        assert!(bytes.len() as u64 <= png["maxBytes"].as_u64().unwrap());
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let size = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        assert_eq!(size, u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
+        assert_eq!(size, 256, "MCP upload icons must be full-resolution");
+        assert!(png["sizes"].as_array().unwrap().contains(&json!(size)));
+    }
+
+    #[test]
+    fn configured_svg_build_keeps_badge_above_the_symbol_and_under_the_frame() {
+        let dest = TempDir::new().unwrap();
+        let mut config: Value =
+            serde_json::from_slice(&fs::read(brand().join("build.json")).unwrap()).unwrap();
+        config["services"] = json!({"analysis-g": config["services"]["analysis-g"].clone()});
+        config["output"] = json!(dest.path());
+        let target = dest.path().join("analysis-g.svg");
+        let jobs = build_svg_assets(&brand(), &config).unwrap();
+        assert_eq!(
+            jobs,
+            vec![json!({"svg":target,"png":target.with_extension("png")})]
+        );
+        let built = read_svg(&target).unwrap();
+        assert_service_frame(&built, "analysis-g");
+        assert_rendered_badge(&built);
+    }
+
+    fn assert_rendered_badge(built: &Element) {
+        let children = built
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .collect::<Vec<_>>();
+        let badge = children[children.len() - 2];
+        assert_eq!(attr(badge, "x"), Some("630"));
+        assert_eq!(attr(badge, "y"), Some("655"));
+        assert_eq!(attr(badge, "width"), Some("204"));
+        assert_eq!(attr(badge, "height"), Some("153"));
+        assert!(
+            !elements(built)
+                .iter()
+                .any(|e| e.name == "circle" && attr(e, "class") == Some("cls-28"))
+        );
     }
 
     fn assert_colored_service(name: &str, data: &Value, provenance: &Value) {
@@ -803,6 +948,11 @@ mod tests {
         for name in ["server", "skills-manager"] {
             assert_colored_service(name, &data, &provenance);
         }
+        assert_bronze_frame(&data);
+        assert!(source_colors("server").is_disjoint(&source_colors("skills-manager")));
+    }
+
+    fn assert_bronze_frame(data: &Value) {
         assert_eq!(data["themes"]["bronze"]["frame"], "base/frame.svg");
         let source = read_svg(&brand().join("base/frame.svg")).unwrap();
         let built = read_svg(&brand().join("services/server.svg")).unwrap();
@@ -810,17 +960,17 @@ mod tests {
         assert!(data["themes"]["bronze"].get("viewBox").is_none());
         assert_eq!(data["png"]["background"], "#0A1928");
         assert!(!brand().join("sources/frame-compact.svg").exists());
-        let colors = |name: &str| {
-            let root = read_svg(&brand().join(format!("sources/{name}.svg"))).unwrap();
-            elements(&root)
-                .into_iter()
-                .flat_map(|node| [attr(node, "fill"), attr(node, "stroke")])
-                .flatten()
-                .filter(|value| value.starts_with('#'))
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>()
-        };
-        assert!(colors("server").is_disjoint(&colors("skills-manager")));
+    }
+
+    fn source_colors(name: &str) -> BTreeSet<String> {
+        let root = read_svg(&brand().join(format!("sources/{name}.svg"))).unwrap();
+        elements(&root)
+            .into_iter()
+            .flat_map(|node| [attr(node, "fill"), attr(node, "stroke")])
+            .flatten()
+            .filter(|value| value.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
     }
 
     #[test]
@@ -829,49 +979,10 @@ mod tests {
             serde_json::from_slice(&fs::read(brand().join("build.json")).unwrap()).unwrap();
         for name in config["services"].as_object().unwrap().keys() {
             let built = read_svg(&brand().join(format!("services/{name}.svg"))).unwrap();
-            let children = built
-                .children
-                .iter()
-                .filter_map(XMLNode::as_element)
-                .collect::<Vec<_>>();
-            let background = children
-                .iter()
-                .position(|element| {
-                    element
-                        .children
-                        .iter()
-                        .filter_map(XMLNode::as_element)
-                        .any(|path| attr(path, "id") == Some("frame-stone-background"))
-                })
-                .unwrap();
-            let symbol = children
-                .iter()
-                .position(|element| {
-                    element.name == "svg"
-                        && attr(element, "id").is_some_and(|id| id.starts_with("service-"))
-                })
-                .unwrap();
-            let frame = children.last().unwrap();
-            assert!(
-                background < symbol,
-                "{name}: background must be below symbol"
-            );
-            assert!(
-                symbol < children.len() - 1,
-                "{name}: symbol must be under frame"
-            );
-            assert_eq!(attr(frame, "id"), Some("frame-foreground"), "{name}");
-            assert!(
-                frame
-                    .children
-                    .iter()
-                    .filter_map(XMLNode::as_element)
-                    .any(|path| { attr(path, "id") == Some("frame-body-color") }),
-                "{name}: copper ornaments missing"
-            );
+            assert_service_frame(&built, name);
             if name == "ghidra" || name == "analysis-g" {
                 assert!(
-                    !all_svg_elements(&built).iter().any(|element| {
+                    !elements(&built).iter().any(|element| {
                         element.name == "circle" && attr(element, "class") == Some("cls-28")
                     }),
                     "{name}: charcoal outer circle reappeared"
@@ -880,8 +991,72 @@ mod tests {
         }
     }
 
+    fn assert_service_frame(built: &Element, name: &str) {
+        let children = built
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .collect::<Vec<_>>();
+        assert_symbol_between_frame_layers(&children, name);
+        assert_foreground_frame(children.last().unwrap(), name);
+    }
+
+    fn assert_symbol_between_frame_layers(children: &[&Element], name: &str) {
+        let background = children
+            .iter()
+            .position(|element| has_child_id(element, "frame-stone-background"))
+            .unwrap();
+        let symbol = children
+            .iter()
+            .position(|element| is_service_symbol(element))
+            .unwrap();
+        assert!(
+            background < symbol,
+            "{name}: background must be below symbol"
+        );
+        assert!(
+            symbol < children.len() - 1,
+            "{name}: symbol must be under frame"
+        );
+    }
+
+    fn assert_foreground_frame(frame: &Element, name: &str) {
+        assert_eq!(attr(frame, "id"), Some("frame-foreground"), "{name}");
+        assert!(
+            has_child_id(frame, "frame-body-color"),
+            "{name}: copper ornaments missing"
+        );
+    }
+
+    fn is_service_symbol(element: &Element) -> bool {
+        element.name == "svg" && attr(element, "id").is_some_and(|id| id.starts_with("service-"))
+    }
+
+    fn has_child_id(element: &Element, id: &str) -> bool {
+        element
+            .children
+            .iter()
+            .filter_map(XMLNode::as_element)
+            .any(|child| attr(child, "id") == Some(id))
+    }
+
     #[test]
     fn namespace_and_geometry_are_preserved_by_composition() {
+        let root = composed_badge();
+        let nested = elements(&root)
+            .into_iter()
+            .find(|e| e.name == "svg" && attr(e, "id") == Some("service-badge"))
+            .unwrap();
+        assert_eq!(attr(nested, "viewBox"), Some("10 20 200 100"));
+        assert_eq!(attr(nested, "preserveAspectRatio"), Some("xMidYMid meet"));
+        assert_eq!(
+            (attr(nested, "x"), attr(nested, "width")),
+            (Some("387"), Some("250"))
+        );
+        assert_namespaced_references(&root);
+    }
+
+    fn composed_badge() -> Element {
         let dir = TempDir::new().unwrap();
         let source = dir.path().join("symbol.svg");
         let target = dir.path().join("output.svg");
@@ -896,18 +1071,11 @@ mod tests {
             },
         )
         .unwrap();
-        let root = read_svg(&target).unwrap();
-        let nested = elements(&root)
-            .into_iter()
-            .find(|e| e.name == "svg" && attr(e, "id") == Some("service-badge"))
-            .unwrap();
-        assert_eq!(attr(nested, "viewBox"), Some("10 20 200 100"));
-        assert_eq!(attr(nested, "preserveAspectRatio"), Some("xMidYMid meet"));
-        assert_eq!(
-            (attr(nested, "x"), attr(nested, "width")),
-            (Some("387"), Some("250"))
-        );
-        let ids = elements(&root)
+        read_svg(&target).unwrap()
+    }
+
+    fn assert_unique_ids(root: &Element) {
+        let ids = elements(root)
             .into_iter()
             .filter_map(|e| attr(e, "id"))
             .collect::<Vec<_>>();
@@ -916,12 +1084,16 @@ mod tests {
             ids.iter().copied().collect::<BTreeSet<_>>().len()
         );
         assert!(ids.contains(&"service-shape"));
-        let use_ = elements(&root)
+    }
+
+    fn assert_namespaced_references(root: &Element) {
+        assert_unique_ids(root);
+        let use_ = elements(root)
             .into_iter()
             .find(|e| e.name == "use")
             .unwrap();
         assert_eq!(attr(use_, "href"), Some("#service-shape"));
-        let group = elements(&root)
+        let group = elements(root)
             .into_iter()
             .find(|e| e.name == "g" && attr(e, "id") == Some("service-icon"))
             .unwrap();
@@ -931,46 +1103,37 @@ mod tests {
     #[test]
     fn palettes_keep_emblem_geometry_and_add_body_fill() {
         for name in ["briareus", "frame"] {
-            let original = read_svg(&brand().join(format!("base/{name}-marble.svg"))).unwrap();
-            let rendered = read_svg(&brand().join(format!("base/{name}.svg"))).unwrap();
-            let a = elements(&original)
-                .into_iter()
-                .find(|e| attr(e, "id") == Some("emblem"))
-                .unwrap();
-            let b = elements(&rendered)
-                .into_iter()
-                .find(|e| attr(e, "id") == Some("emblem"))
-                .unwrap();
-            assert_eq!(attr(a, "d"), attr(b, "d"));
-            let fills = elements(&rendered)
-                .into_iter()
-                .filter_map(|e| attr(e, "fill"))
-                .collect::<BTreeSet<_>>();
-            assert!(fills.contains("#E87516") && fills.contains("#0A1928"));
-            assert!(!elements(&rendered).iter().any(|e| e.name == "image"));
+            assert_palette_geometry(name);
         }
         let root = read_svg(&brand().join("base/briareus.svg")).unwrap();
-        let elements = elements(&root);
-        assert_eq!(
-            attr(
-                elements
-                    .iter()
-                    .find(|e| attr(e, "id") == Some("body-color"))
-                    .unwrap(),
-                "fill"
-            ),
-            Some("#E87516")
-        );
-        assert_eq!(
-            attr(
-                elements
-                    .iter()
-                    .find(|e| attr(e, "id") == Some("stone-background"))
-                    .unwrap(),
-                "fill"
-            ),
-            Some("#0A1928")
-        );
+        let by_id = |id| {
+            elements(&root)
+                .into_iter()
+                .find(|e| attr(e, "id") == Some(id))
+                .unwrap()
+        };
+        assert_eq!(attr(by_id("body-color"), "fill"), Some("#E87516"));
+        assert_eq!(attr(by_id("stone-background"), "fill"), Some("#0A1928"));
+    }
+
+    fn assert_palette_geometry(name: &str) {
+        let original = read_svg(&brand().join(format!("base/{name}-marble.svg"))).unwrap();
+        let rendered = read_svg(&brand().join(format!("base/{name}.svg"))).unwrap();
+        let a = elements(&original)
+            .into_iter()
+            .find(|e| attr(e, "id") == Some("emblem"))
+            .unwrap();
+        let b = elements(&rendered)
+            .into_iter()
+            .find(|e| attr(e, "id") == Some("emblem"))
+            .unwrap();
+        assert_eq!(attr(a, "d"), attr(b, "d"));
+        let fills = elements(&rendered)
+            .into_iter()
+            .filter_map(|e| attr(e, "fill"))
+            .collect::<BTreeSet<_>>();
+        assert!(fills.contains("#E87516") && fills.contains("#0A1928"));
+        assert!(!elements(&rendered).iter().any(|e| e.name == "image"));
     }
 
     #[test]
@@ -978,7 +1141,20 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let icon = dir.path().join("icon.svg");
         let output = dir.path().join("result.svg");
-        let invalid = [
+        for source in invalid_symbols() {
+            fs::write(&icon, source).unwrap();
+            assert!(compose(&icon, &output, ComposeOptions::default()).is_err());
+            assert!(!output.exists());
+        }
+        fs::write(&icon, SYMBOL).unwrap();
+        assert!(compose(&icon, &icon, ComposeOptions::default()).is_err());
+        assert_invalid_scales(&icon, &output);
+        assert_px_dimensions_form_view_box();
+        assert_eq!(fs::read_to_string(&icon).unwrap(), SYMBOL);
+    }
+
+    fn invalid_symbols() -> [String; 6] {
+        [
             format!(r#"<svg xmlns="{SVG}" viewBox="0 0 0 10"/>"#),
             format!(r#"<svg xmlns="{SVG}" viewBox="0 0 nan 10"/>"#),
             format!(r#"<svg xmlns="{SVG}" viewBox="0 0 10 10"><image href="icon.png"/></svg>"#),
@@ -987,19 +1163,15 @@ mod tests {
             format!(
                 r#"<svg xmlns="{SVG}" viewBox="0 0 10 10"><style>@import url(https://attacker)</style></svg>"#
             ),
-        ];
-        for source in invalid {
-            fs::write(&icon, source).unwrap();
-            assert!(compose(&icon, &output, ComposeOptions::default()).is_err());
-            assert!(!output.exists());
-        }
-        fs::write(&icon, SYMBOL).unwrap();
-        assert!(compose(&icon, &icon, ComposeOptions::default()).is_err());
+        ]
+    }
+
+    fn assert_invalid_scales(icon: &Path, output: &Path) {
         for scale in [0.0, -1.0, 2.0, f64::NAN] {
             assert!(
                 compose(
-                    &icon,
-                    &output,
+                    icon,
+                    output,
                     ComposeOptions {
                         scale,
                         ..Default::default()
@@ -1009,11 +1181,13 @@ mod tests {
             );
             assert!(!output.exists());
         }
+    }
+
+    fn assert_px_dimensions_form_view_box() {
         let x = Element::parse(
             format!(r#"<svg xmlns="{SVG}" width="240px" height="120px"/>"#).as_bytes(),
         )
         .unwrap();
         assert_eq!(view_box(&x).unwrap(), "0 0 240 120");
-        assert_eq!(fs::read_to_string(&icon).unwrap(), SYMBOL);
     }
 }

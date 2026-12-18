@@ -57,33 +57,38 @@ pub fn prompts() -> Vec<Prompt> {
 }
 pub fn read(provider: Provider, own_text: &str, uri: &str) -> Option<ResourceContents> {
     // Exact allowlist, not a filesystem or arbitrary URI resolver.
-    for name in skills(provider) {
+    skills(provider).into_iter().find_map(|name| {
         let content = if name == own(provider) {
             own_text
         } else {
             SHARED
         };
-        let (mime, body) = if uri == format!("skill://{name}/SKILL.md") {
-            ("text/markdown", content.to_owned())
-        } else if uri == format!("skill://{name}/_manifest") {
-            let hash = Sha256::digest(content.as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            (
-                "application/json",
-                format!(
-                    "{{\n  \"skill\": \"{name}\",\n  \"files\": [\n    {{\n      \"path\": \"SKILL.md\",\n      \"size\": {},\n      \"hash\": \"sha256:{hash}\"\n    }}\n  ]\n}}",
-                    content.len()
-                ),
-            )
-        } else {
-            continue;
-        };
-        return Some(typed(json!({"uri":uri,"mimeType":mime,"text":body})));
-    }
-    None
+        read_skill(name, content, uri)
+    })
 }
+
+fn read_skill(name: &str, content: &str, uri: &str) -> Option<ResourceContents> {
+    let (mime, body) = if uri == format!("skill://{name}/SKILL.md") {
+        ("text/markdown", content.to_owned())
+    } else if uri == format!("skill://{name}/_manifest") {
+        ("application/json", skill_manifest(name, content))
+    } else {
+        return None;
+    };
+    Some(typed(json!({"uri":uri,"mimeType":mime,"text":body})))
+}
+
+fn skill_manifest(name: &str, content: &str) -> String {
+    let hash = Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    format!(
+        "{{\n  \"skill\": \"{name}\",\n  \"files\": [\n    {{\n      \"path\": \"SKILL.md\",\n      \"size\": {},\n      \"hash\": \"sha256:{hash}\"\n    }}\n  ]\n}}",
+        content.len()
+    )
+}
+
 pub fn version(fingerprint: &str) -> String {
     let revision = std::env::var("SOURCE_COMMIT").unwrap_or_default();
     let revision = revision.trim();
@@ -94,4 +99,24 @@ pub fn version(fingerprint: &str) -> String {
         );
     }
     fingerprint.to_owned()
+}
+
+#[cfg(test)]
+mod resource_contract {
+    use super::*;
+
+    #[test]
+    fn manifest_counts_bytes_of_the_exact_packaged_text() {
+        let manifest = read(
+            Provider::GitHub,
+            "é",
+            "skill://github-repository-workflow/_manifest",
+        )
+        .unwrap();
+        let resource = serde_json::to_value(manifest).unwrap();
+        let listing: Value = serde_json::from_str(resource["text"].as_str().unwrap()).unwrap();
+        assert_eq!(listing["files"][0]["path"], "SKILL.md");
+        assert_eq!(listing["files"][0]["size"], 2);
+        assert!(read(Provider::GitHub, "é", "skill://unlisted/SKILL.md").is_none());
+    }
 }

@@ -799,19 +799,26 @@ impl SourceControlProvider for GitHub {
             return Err(HandError::AccountUnavailable);
         }
         let result = self.submit_fork(&account, &target).await?;
-        let fork = AcceptedFork::new(
-            &target,
-            &account.id,
-            result.full_name,
-            result.id,
-            result.html_url,
-            false,
-            "Fork accepted; verify destination and Git object readiness before checkout.",
-        )?;
+        let acceptance = github_fork_acceptance(result.full_name, result.id, result.html_url);
+        let fork = AcceptedFork::new(&target, &account.id, acceptance)?;
         Ok(ForkResult::GitHub {
             fork,
             private: result.private,
         })
+    }
+}
+
+fn github_fork_acceptance(
+    repository: String,
+    id: u64,
+    url: Option<String>,
+) -> briareus_git::domain::ForkAcceptance {
+    briareus_git::domain::ForkAcceptance {
+        repository: repository,
+        id: id,
+        url: url,
+        ready: false,
+        message: "Fork accepted; verify destination and Git object readiness before checkout.",
     }
 }
 

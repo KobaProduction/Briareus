@@ -35,6 +35,16 @@ impl FixtureDirectory {
     }
 }
 
+fn fixture_auth_type(selector: &str) -> &'static str {
+    if selector.starts_with("job") {
+        "job_token"
+    } else if selector == "bearer" {
+        "bearer"
+    } else {
+        "private_token"
+    }
+}
+
 impl AccountDirectory for FixtureDirectory {
     fn provider(&self) -> &str {
         "gitlab"
@@ -49,22 +59,11 @@ impl AccountDirectory for FixtureDirectory {
             return Err(HandError::Unauthorized);
         }
         self.resolves.fetch_add(1, Ordering::Relaxed);
-        let auth = if selector.starts_with("job") {
-            "job_token"
-        } else if selector == "bearer" {
-            "bearer"
+        let auth = fixture_auth_type(selector);
+        let (id, token) = if selector == "fixture" {
+            ("fixture-id", "fixture-token")
         } else {
-            "private_token"
-        };
-        let id = if selector == "fixture" {
-            "fixture-id"
-        } else {
-            selector
-        };
-        let token = if selector == "fixture" {
-            "fixture-token"
-        } else {
-            selector
+            (selector, selector)
         };
         serde_json::from_value(json!({
             "id":id,"alias":selector,"provider":"gitlab","auth_type":auth,

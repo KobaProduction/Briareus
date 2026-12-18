@@ -292,154 +292,202 @@ pub enum CiOperation {
     DownloadJobArtifacts(DownloadJobArtifacts),
     ListCommitStatuses(ListCommitStatuses),
 }
-impl CiOperation {
-    pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
-        fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
-            serde_json::from_value(args)
-                .map_err(|_| HandError::Invalid("invalid CI arguments".into()))
+fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
+    serde_json::from_value(args).map_err(|_| HandError::Invalid("invalid CI arguments".into()))
+}
+
+fn unknown_operation() -> HandError {
+    HandError::Invalid("unknown CI operation".into())
+}
+
+const GITHUB_TOOLS: &[&str] = &[
+    "check_runs",
+    "workflow_runs",
+    "workflow_jobs",
+    "workflow_files",
+    "workflow_job_log",
+    "download_workflow_file",
+    "enable_workflow",
+    "dispatch_workflow",
+    "rerun_workflow_job",
+    "rerun_failed_workflow_jobs",
+    "rerun_workflow_run",
+    "cancel_workflow_run",
+];
+const GITLAB_TOOLS: &[&str] = &[
+    "list_pipelines",
+    "list_pipeline_jobs",
+    "get_pipeline",
+    "get_job",
+    "control_job",
+    "job_trace",
+    "retry_pipeline",
+    "cancel_pipeline",
+    "create_pipeline",
+    "download_job_artifacts",
+    "list_commit_statuses",
+];
+
+struct Target<'a> {
+    account_id: &'a str,
+    repository: &'a str,
+}
+
+impl<'a> Target<'a> {
+    fn new(account_id: &'a str, repository: &'a str) -> Self {
+        Self {
+            account_id,
+            repository,
         }
-        Ok(match (provider, name) {
-            (Provider::GitHub, "check_runs") => Self::CheckRuns(parse(args)?),
-            (Provider::GitHub, "workflow_runs") => Self::WorkflowRuns(parse(args)?),
-            (Provider::GitHub, "workflow_jobs") => Self::WorkflowJobs(parse(args)?),
-            (Provider::GitHub, "workflow_files") => Self::WorkflowFiles(parse(args)?),
-            (Provider::GitHub, "workflow_job_log") => Self::WorkflowJobLog(parse(args)?),
-            (Provider::GitHub, "download_workflow_file") => {
-                Self::DownloadWorkflowFile(parse(args)?)
-            }
-            (Provider::GitHub, "enable_workflow") => Self::EnableWorkflow(parse(args)?),
-            (Provider::GitHub, "dispatch_workflow") => Self::DispatchWorkflow(parse(args)?),
-            (Provider::GitHub, "rerun_workflow_job") => Self::RerunWorkflowJob(parse(args)?),
-            (Provider::GitHub, "rerun_failed_workflow_jobs") => {
-                Self::RerunFailedWorkflowJobs(parse(args)?)
-            }
-            (Provider::GitHub, "rerun_workflow_run") => Self::RerunWorkflowRun(parse(args)?),
-            (Provider::GitHub, "cancel_workflow_run") => Self::CancelWorkflowRun(parse(args)?),
-            (Provider::GitLab, "list_pipelines") => Self::ListPipelines(parse(args)?),
-            (Provider::GitLab, "list_pipeline_jobs") => Self::ListPipelineJobs(parse(args)?),
-            (Provider::GitLab, "get_pipeline") => Self::GetPipeline(parse(args)?),
-            (Provider::GitLab, "get_job") => Self::GetJob(parse(args)?),
-            (Provider::GitLab, "control_job") => Self::ControlJob(parse(args)?),
-            (Provider::GitLab, "job_trace") => Self::JobTrace(parse(args)?),
-            (Provider::GitLab, "retry_pipeline") => Self::RetryPipeline(parse(args)?),
-            (Provider::GitLab, "cancel_pipeline") => Self::CancelPipeline(parse(args)?),
-            (Provider::GitLab, "create_pipeline") => Self::CreatePipeline(parse(args)?),
-            (Provider::GitLab, "download_job_artifacts") => {
-                Self::DownloadJobArtifacts(parse(args)?)
-            }
-            (Provider::GitLab, "list_commit_statuses") => Self::ListCommitStatuses(parse(args)?),
-            _ => return Err(HandError::Invalid("unknown CI operation".into())),
-        })
-    }
-    pub fn tools(provider: Provider) -> &'static [&'static str] {
-        match provider {
-            Provider::GitHub => &[
-                "check_runs",
-                "workflow_runs",
-                "workflow_jobs",
-                "workflow_files",
-                "workflow_job_log",
-                "download_workflow_file",
-                "enable_workflow",
-                "dispatch_workflow",
-                "rerun_workflow_job",
-                "rerun_failed_workflow_jobs",
-                "rerun_workflow_run",
-                "cancel_workflow_run",
-            ],
-            Provider::GitLab => &[
-                "list_pipelines",
-                "list_pipeline_jobs",
-                "get_pipeline",
-                "get_job",
-                "control_job",
-                "job_trace",
-                "retry_pipeline",
-                "cancel_pipeline",
-                "create_pipeline",
-                "download_job_artifacts",
-                "list_commit_statuses",
-            ],
-        }
-    }
-    pub fn account_id(&self) -> &str {
-        match self {
-            Self::CheckRuns(x) => &x.account_id,
-            Self::WorkflowRuns(x) => &x.account_id,
-            Self::WorkflowJobs(x) => &x.account_id,
-            Self::WorkflowFiles(x) => &x.account_id,
-            Self::WorkflowJobLog(x) => &x.account_id,
-            Self::DownloadWorkflowFile(x) => &x.account_id,
-            Self::EnableWorkflow(x) => &x.account_id,
-            Self::DispatchWorkflow(x) => &x.account_id,
-            Self::RerunWorkflowJob(x) => &x.account_id,
-            Self::RerunFailedWorkflowJobs(x) => &x.account_id,
-            Self::RerunWorkflowRun(x) => &x.account_id,
-            Self::CancelWorkflowRun(x) => &x.account_id,
-            Self::ListPipelines(x) => &x.account_id,
-            Self::ListPipelineJobs(x) => &x.account_id,
-            Self::GetPipeline(x) => &x.account_id,
-            Self::GetJob(x) => &x.account_id,
-            Self::ControlJob(x) => &x.account_id,
-            Self::JobTrace(x) => &x.account_id,
-            Self::RetryPipeline(x) => &x.account_id,
-            Self::CancelPipeline(x) => &x.account_id,
-            Self::CreatePipeline(x) => &x.account_id,
-            Self::DownloadJobArtifacts(x) => &x.account_id,
-            Self::ListCommitStatuses(x) => &x.account_id,
-        }
-    }
-    pub fn repository(&self) -> &str {
-        match self {
-            Self::CheckRuns(x) => &x.repository,
-            Self::WorkflowRuns(x) => &x.repository,
-            Self::WorkflowJobs(x) => &x.repository,
-            Self::WorkflowFiles(x) => &x.repository,
-            Self::WorkflowJobLog(x) => &x.repository,
-            Self::DownloadWorkflowFile(x) => &x.repository,
-            Self::EnableWorkflow(x) => &x.repository,
-            Self::DispatchWorkflow(x) => &x.repository,
-            Self::RerunWorkflowJob(x) => &x.repository,
-            Self::RerunFailedWorkflowJobs(x) => &x.repository,
-            Self::RerunWorkflowRun(x) => &x.repository,
-            Self::CancelWorkflowRun(x) => &x.repository,
-            Self::ListPipelines(x) => &x.project,
-            Self::ListPipelineJobs(x) => &x.project,
-            Self::GetPipeline(x) => &x.project,
-            Self::GetJob(x) => &x.project,
-            Self::ControlJob(x) => &x.project,
-            Self::JobTrace(x) => &x.repository,
-            Self::RetryPipeline(x) => &x.repository,
-            Self::CancelPipeline(x) => &x.repository,
-            Self::CreatePipeline(x) => &x.project,
-            Self::DownloadJobArtifacts(x) => &x.project,
-            Self::ListCommitStatuses(x) => &x.project,
-        }
-    }
-    pub fn is_read(&self) -> bool {
-        matches!(
-            self,
-            Self::CheckRuns(_)
-                | Self::WorkflowRuns(_)
-                | Self::WorkflowJobs(_)
-                | Self::WorkflowFiles(_)
-                | Self::WorkflowJobLog(_)
-                | Self::DownloadWorkflowFile(_)
-                | Self::ListPipelines(_)
-                | Self::ListPipelineJobs(_)
-                | Self::GetPipeline(_)
-                | Self::GetJob(_)
-                | Self::JobTrace(_)
-                | Self::DownloadJobArtifacts(_)
-                | Self::ListCommitStatuses(_)
-        )
     }
 }
+
+impl CiOperation {
+    pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
+        match provider {
+            Provider::GitHub => Self::parse_github(name, args),
+            Provider::GitLab => Self::parse_gitlab(name, args),
+        }
+    }
+
+    fn parse_github(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "check_runs" => parse_args(args).map(Self::CheckRuns),
+            "workflow_runs" => parse_args(args).map(Self::WorkflowRuns),
+            "workflow_jobs" => parse_args(args).map(Self::WorkflowJobs),
+            "workflow_files" => parse_args(args).map(Self::WorkflowFiles),
+            "workflow_job_log" => parse_args(args).map(Self::WorkflowJobLog),
+            "download_workflow_file" => parse_args(args).map(Self::DownloadWorkflowFile),
+            "enable_workflow" => parse_args(args).map(Self::EnableWorkflow),
+            "dispatch_workflow" => parse_args(args).map(Self::DispatchWorkflow),
+            "rerun_workflow_job" => parse_args(args).map(Self::RerunWorkflowJob),
+            "rerun_failed_workflow_jobs" => parse_args(args).map(Self::RerunFailedWorkflowJobs),
+            "rerun_workflow_run" => parse_args(args).map(Self::RerunWorkflowRun),
+            "cancel_workflow_run" => parse_args(args).map(Self::CancelWorkflowRun),
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    fn parse_gitlab(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_pipelines" => parse_args(args).map(Self::ListPipelines),
+            "list_pipeline_jobs" => parse_args(args).map(Self::ListPipelineJobs),
+            "get_pipeline" => parse_args(args).map(Self::GetPipeline),
+            "get_job" => parse_args(args).map(Self::GetJob),
+            "control_job" => parse_args(args).map(Self::ControlJob),
+            "job_trace" => parse_args(args).map(Self::JobTrace),
+            "retry_pipeline" => parse_args(args).map(Self::RetryPipeline),
+            "cancel_pipeline" => parse_args(args).map(Self::CancelPipeline),
+            "create_pipeline" => parse_args(args).map(Self::CreatePipeline),
+            "download_job_artifacts" => parse_args(args).map(Self::DownloadJobArtifacts),
+            "list_commit_statuses" => parse_args(args).map(Self::ListCommitStatuses),
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    pub fn tools(provider: Provider) -> &'static [&'static str] {
+        match provider {
+            Provider::GitHub => GITHUB_TOOLS,
+            Provider::GitLab => GITLAB_TOOLS,
+        }
+    }
+
+    pub fn account_id(&self) -> &str {
+        self.target().account_id
+    }
+
+    pub fn repository(&self) -> &str {
+        self.target().repository
+    }
+
+    fn target(&self) -> Target<'_> {
+        self.read_target()
+            .or_else(|| self.write_target())
+            .expect("every supported CI operation projects its target")
+    }
+
+    fn read_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::CheckRuns(x) => Target::new(&x.account_id, &x.repository),
+            Self::WorkflowRuns(x) => Target::new(&x.account_id, &x.repository),
+            Self::WorkflowJobs(x) => Target::new(&x.account_id, &x.repository),
+            Self::WorkflowFiles(x) => Target::new(&x.account_id, &x.repository),
+            Self::WorkflowJobLog(x) => Target::new(&x.account_id, &x.repository),
+            Self::DownloadWorkflowFile(x) => Target::new(&x.account_id, &x.repository),
+            Self::ListPipelines(x) => Target::new(&x.account_id, &x.project),
+            Self::ListPipelineJobs(x) => Target::new(&x.account_id, &x.project),
+            Self::GetPipeline(x) => Target::new(&x.account_id, &x.project),
+            Self::GetJob(x) => Target::new(&x.account_id, &x.project),
+            Self::JobTrace(x) => Target::new(&x.account_id, &x.repository),
+            Self::DownloadJobArtifacts(x) => Target::new(&x.account_id, &x.project),
+            Self::ListCommitStatuses(x) => Target::new(&x.account_id, &x.project),
+            _ => return None,
+        })
+    }
+
+    fn write_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::EnableWorkflow(x) => Target::new(&x.account_id, &x.repository),
+            Self::DispatchWorkflow(x) => Target::new(&x.account_id, &x.repository),
+            Self::RerunWorkflowJob(x) => Target::new(&x.account_id, &x.repository),
+            Self::RerunFailedWorkflowJobs(x) => Target::new(&x.account_id, &x.repository),
+            Self::RerunWorkflowRun(x) => Target::new(&x.account_id, &x.repository),
+            Self::CancelWorkflowRun(x) => Target::new(&x.account_id, &x.repository),
+            Self::ControlJob(x) => Target::new(&x.account_id, &x.project),
+            Self::RetryPipeline(x) => Target::new(&x.account_id, &x.repository),
+            Self::CancelPipeline(x) => Target::new(&x.account_id, &x.repository),
+            Self::CreatePipeline(x) => Target::new(&x.account_id, &x.project),
+            _ => return None,
+        })
+    }
+    pub fn is_read(&self) -> bool {
+        self.read_target().is_some()
+    }
+}
+
 pub fn log_tail(text: &str, max_chars: usize) -> (&str, bool) {
     if let Some((index, _)) = text.char_indices().rev().nth(max_chars) {
         let start = index + text[index..].chars().next().unwrap().len_utf8();
         (&text[start..], true)
     } else {
         (text, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn gitlab_repositories_and_projects_keep_their_existing_wire_keys() {
+        assert_target(
+            Provider::GitLab,
+            "job_trace",
+            json!({"account_id":"selected","repository":"team/repo","job_id":1}),
+            true,
+        );
+        assert_target(
+            Provider::GitLab,
+            "create_pipeline",
+            json!({"account_id":"selected","project":"team/repo","ref":"main"}),
+            false,
+        );
+    }
+
+    #[test]
+    fn github_catalog_keeps_provider_and_operation_boundaries() {
+        let args = json!({"account_id":"selected","repository":"team/repo","run_id":1});
+        assert_target(Provider::GitHub, "cancel_workflow_run", args.clone(), false);
+        assert!(CiOperation::parse(Provider::GitLab, "cancel_workflow_run", args).is_err());
+        assert!(CiOperation::tools(Provider::GitHub).contains(&"cancel_workflow_run"));
+        assert!(!CiOperation::tools(Provider::GitLab).contains(&"cancel_workflow_run"));
+    }
+
+    fn assert_target(provider: Provider, name: &str, args: Value, read_only: bool) {
+        let operation = CiOperation::parse(provider, name, args).unwrap();
+        assert_eq!(operation.account_id(), "selected");
+        assert_eq!(operation.repository(), "team/repo");
+        assert_eq!(operation.is_read(), read_only);
     }
 }

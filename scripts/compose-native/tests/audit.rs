@@ -113,31 +113,50 @@ fn shared_consumers_are_not_watchers() {
 fn multi_owner_and_range_only_matches() {
     let mut s = snapshot();
     s["histories"][HAND] = history(true, "finished");
-    let r = run(
-        s,
-        changes(
-            &[
-                "services/control-panel/api/a",
-                "external/providers/serena/a",
-            ],
-            &[
-                "services/control-panel/api/a",
-                "external/providers/serena/a",
-                "services/hands/serena/a",
-            ],
-        ),
-    );
-    assert!(includes(
-        row(&r, HAND),
-        "unverified",
-        "range_only_watch_match"
-    ));
+    let r = run(s, multi_owner_changes());
+    assert_hand_reason(&r, "unverified", "range_only_watch_match");
     assert_eq!(row(&r, HAND)["errors"], json!([]));
     assert_eq!(row(&r, API)["net_owner_change"], true);
     assert_eq!(row(&r, ENGINE)["net_owner_change"], true);
 }
+
+fn multi_owner_changes() -> Changes {
+    changes(
+        &[
+            "services/control-panel/api/a",
+            "external/providers/serena/a",
+        ],
+        &[
+            "services/control-panel/api/a",
+            "external/providers/serena/a",
+            "services/hands/serena/a",
+        ],
+    )
+}
+
+fn assert_hand_reason(report: &Value, key: &str, reason: &str) {
+    assert!(includes(row(report, HAND), key, reason), "{key}: {reason}");
+}
+
 #[test]
 fn invalid_configuration_duplicate_owner_and_external_repository() {
+    let r = run(invalid_configuration(), changes(&[], &[]));
+    assert_eq!(r["excluded_other_repositories"], 1);
+    assert_eq!(
+        row(&r, HAND)["errors"],
+        json!(["wrong_branch", "wrong_watch_paths"])
+    );
+    let second = row(&r, "second");
+    assert!(includes(second, "errors", "duplicate_owner_on_destination"));
+    assert!(includes(second, "errors", "auto_deploy_disabled"));
+    assert!(includes(
+        row(&r, ENGINE),
+        "errors",
+        "wrong_compose_location"
+    ));
+}
+
+fn invalid_configuration() -> Value {
     let mut h = app(HAND);
     h["git_branch"] = json!("other");
     h["watch_paths"] = json!("services/**");
@@ -148,31 +167,9 @@ fn invalid_configuration_duplicate_owner_and_external_repository() {
     e["docker_compose_location"] = json!("/compose.yaml");
     let mut external = app(API);
     external["git_repository"] = json!("other/project");
-    let r = run(
-        json!({"applications":[h,second,e,external]}),
-        changes(&[], &[]),
-    );
-    assert_eq!(r["excluded_other_repositories"], 1);
-    assert_eq!(
-        row(&r, HAND)["errors"],
-        json!(["wrong_branch", "wrong_watch_paths"])
-    );
-    assert!(includes(
-        row(&r, "second"),
-        "errors",
-        "duplicate_owner_on_destination"
-    ));
-    assert!(includes(
-        row(&r, "second"),
-        "errors",
-        "auto_deploy_disabled"
-    ));
-    assert!(includes(
-        row(&r, ENGINE),
-        "errors",
-        "wrong_compose_location"
-    ));
+    json!({"applications":[h,second,e,external]})
 }
+
 #[test]
 fn explicit_scope_detects_wrong_repo_and_missing_app() {
     let mut s = snapshot();
@@ -186,30 +183,22 @@ fn explicit_scope_detects_wrong_repo_and_missing_app() {
 #[test]
 fn incomplete_history_and_auto_deploy_remain_unknown() {
     let mut s = snapshot();
-    let c = || changes(&["services/hands/serena/a"], &["services/hands/serena/a"]);
     s["histories"][HAND] = json!({"complete":false,"deployments":[]});
-    let r = run(s.clone(), c());
-    assert!(includes(
-        row(&r, HAND),
-        "unverified",
-        "expected_webhook_not_verified"
-    ));
+    let r = run(s.clone(), hand_path_changes());
+    assert_hand_reason(&r, "unverified", "expected_webhook_not_verified");
     s["histories"][HAND]["complete"] = json!(true);
-    let r = run(s.clone(), c());
-    assert!(includes(
-        row(&r, HAND),
-        "errors",
-        "missing_expected_webhook"
-    ));
+    let r = run(s.clone(), hand_path_changes());
+    assert_hand_reason(&r, "errors", "missing_expected_webhook");
     s["applications"][1]["is_auto_deploy_enabled"] = Value::Null;
-    let r = run(s, c());
-    assert!(includes(
-        row(&r, HAND),
-        "unverified",
-        "auto_deploy_unverified"
-    ));
+    let r = run(s, hand_path_changes());
+    assert_hand_reason(&r, "unverified", "auto_deploy_unverified");
     assert_eq!(row(&r, HAND)["errors"], json!([]));
 }
+
+fn hand_path_changes() -> Changes {
+    changes(&["services/hands/serena/a"], &["services/hands/serena/a"])
+}
+
 #[test]
 fn unfinished_expected_deployment_not_accepted() {
     let mut s = snapshot();
@@ -236,16 +225,13 @@ fn verified_runtime_identity_and_unaffected_changes() {
     let after = json!([{"container_id":"after","image_id":"same"}]);
     s["runtimes"][HAND] = json!({"before":before,"after":after,"window_verified":true});
     let r = run(s.clone(), changes(&[], &[]));
-    assert!(includes(
-        row(&r, HAND),
-        "errors",
-        "unaffected_runtime_changed"
-    ));
-    let r = run(
-        s.clone(),
-        changes(&["services/hands/serena/a"], &["services/hands/serena/a"]),
-    );
+    assert_hand_reason(&r, "errors", "unaffected_runtime_changed");
+    let r = run(s.clone(), hand_path_changes());
     assert_eq!(row(&r, HAND)["errors"], json!([]));
+    assert_window_identity(s, before);
+}
+
+fn assert_window_identity(mut s: Value, before: Value) {
     s["runtimes"][HAND]["window_verified"] = json!(false);
     let r = run(s.clone(), changes(&[], &[]));
     assert_eq!(row(&r, HAND)["runtime_identity_match"], Value::Null);
@@ -254,6 +240,7 @@ fn verified_runtime_identity_and_unaffected_changes() {
     let r = run(s, changes(&[], &[]));
     assert_eq!(row(&r, HAND)["runtime_identity_match"], true);
 }
+
 #[test]
 fn real_catalog_contains_native_hand_but_not_independently_owned_provider() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -278,18 +265,22 @@ impl Fixture {
         ));
         fs::create_dir(&p).unwrap();
         let f = Self(p);
-        f.git(&["init", "-b", "v1"]);
-        f.git(&["config", "user.name", "Fixture"]);
-        f.git(&["config", "user.email", "fixture@example.invalid"]);
-        f.git(&["config", "commit.gpgsign", "false"]);
-        f.git(&[
-            "config",
-            "core.hooksPath",
-            f.0.join(".git/hooks").to_str().unwrap(),
-        ]);
+        f.initialize_git();
         f.write("docs/readme.md", "base");
         f.write("services/hands/serena/a", "base");
         f
+    }
+
+    fn initialize_git(&self) {
+        self.git(&["init", "-b", "v1"]);
+        self.git(&["config", "user.name", "Fixture"]);
+        self.git(&["config", "user.email", "fixture@example.invalid"]);
+        self.git(&["config", "commit.gpgsign", "false"]);
+        self.git(&[
+            "config",
+            "core.hooksPath",
+            self.0.join(".git/hooks").to_str().unwrap(),
+        ]);
     }
     fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -323,16 +314,7 @@ impl Drop for Fixture {
 #[test]
 fn merge_selects_already_published_parent_and_rename_includes_both_paths() {
     let f = Fixture::new();
-    f.commit("base");
-    f.git(&["switch", "-c", "documentation"]);
-    f.write("docs/readme.md", "docs");
-    f.commit("docs");
-    f.git(&["switch", "v1"]);
-    f.write("services/control-panel/api/a", "published");
-    let base = f.commit("published");
-    f.git(&["switch", "documentation"]);
-    f.git(&["merge", "--no-ff", "-m", "merge", "v1"]);
-    let head = f.git(&["rev-parse", "HEAD"]);
+    let (base, head) = published_merge(&f);
     let result = read_changes(&f.0, &base, &head).unwrap();
     assert_eq!(result.net, set(&["docs/readme.md"]));
     assert_eq!(result.net, result.introduced);
@@ -344,6 +326,21 @@ fn merge_selects_already_published_parent_and_rename_includes_both_paths() {
         set(&["services/hands/serena/a", "external/providers/serena/a"])
     );
 }
+
+fn published_merge(f: &Fixture) -> (String, String) {
+    f.commit("base");
+    f.git(&["switch", "-c", "documentation"]);
+    f.write("docs/readme.md", "docs");
+    f.commit("docs");
+    f.git(&["switch", "v1"]);
+    f.write("services/control-panel/api/a", "published");
+    let base = f.commit("published");
+    f.git(&["switch", "documentation"]);
+    f.git(&["merge", "--no-ff", "-m", "merge", "v1"]);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    (base, head)
+}
+
 #[test]
 fn multi_commit_revert_and_dirty_rejection() {
     let f = Fixture::new();

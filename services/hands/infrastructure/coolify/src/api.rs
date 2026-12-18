@@ -270,23 +270,15 @@ fn deploy_projection(
 }
 
 fn restart_projection(raw: &Value, resource: ResourceKind, id: &str, pull_latest: bool) -> Value {
-    let is_service = resource == ResourceKind::Service;
-    let mut projected = project(
-        raw,
-        if is_service {
-            "message"
-        } else {
-            "message deployment_uuid"
-        },
-    );
+    let (fields, operation) = match resource {
+        ResourceKind::Service => ("message", "restart_service"),
+        _ => ("message deployment_uuid", "restart"),
+    };
+    let mut projected = project(raw, fields);
     projected[resource.field()] = json!(id);
-    projected["operation"] = json!(if is_service {
-        "restart_service"
-    } else {
-        "restart"
-    });
+    projected["operation"] = json!(operation);
     projected["state"] = json!("submitted");
-    if is_service {
+    if resource == ResourceKind::Service {
         projected["pull_latest"] = json!(pull_latest);
     }
     projected

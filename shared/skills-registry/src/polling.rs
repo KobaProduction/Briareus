@@ -134,24 +134,16 @@ fn validate_polling_fields(revision: i64, interval_minutes: i64) -> Result<()> {
 }
 
 fn polling_info_from_row(source: &str, row: Option<PollRow>) -> Result<PollingInfo> {
-    let (
-        revision,
-        interval_minutes,
-        next_check_at,
-        _,
-        last_checked_at,
-        last_success_at,
-        last_status,
-    ) = polling_fields(row);
-    validate_polling_fields(revision, interval_minutes)?;
+    let (revision, minutes, next_check, _, last_check, last_success, status) = polling_fields(row);
+    validate_polling_fields(revision, minutes)?;
     Ok(PollingInfo {
         source: source.into(),
         revision,
-        interval_minutes,
-        next_check_at,
-        last_checked_at,
-        last_success_at,
-        last_status,
+        interval_minutes: minutes,
+        next_check_at: next_check,
+        last_checked_at: last_check,
+        last_success_at: last_success,
+        last_status: status,
     })
 }
 
@@ -263,6 +255,23 @@ mod tests {
         SourceSpec,
         database::{Database, DatabaseSettings},
     };
+
+    #[test]
+    fn row_projection_ignores_the_internal_lease_and_rejects_invalid_revision() {
+        let row = (2, 30, 21, 999, 22, 23, "unchanged".into());
+        let info = polling_info_from_row("catalog", Some(row)).unwrap();
+        assert_eq!(info.source, "catalog");
+        assert_eq!((info.revision, info.interval_minutes), (2, 30));
+        assert_eq!(info.next_check_at, 21);
+        assert_eq!(info.last_checked_at, 22);
+        assert_eq!(info.last_success_at, 23);
+        assert_eq!(info.last_status, "unchanged");
+        let invalid = (-1, 30, 21, 999, 22, 23, String::new());
+        assert_eq!(
+            polling_info_from_row("catalog", Some(invalid)),
+            Err(SkillError::Integrity)
+        );
+    }
 
     async fn create_polling_store() -> (Database, SkillStore, u64) {
         let db = Database::connect(DatabaseSettings::Sqlite(":memory:".into()))

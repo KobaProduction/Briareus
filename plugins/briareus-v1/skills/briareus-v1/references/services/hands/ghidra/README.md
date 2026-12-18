@@ -141,6 +141,26 @@ not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;
 startup refuses unknown jobs until recovery is confirmed and separately
 verifies the pool is idle.
 
+## Managed cross-project copies (#592; unreleased WIP)
+
+The Ghidra **Hand**, not Analyzer-G, owns the durable UUID journal for
+`start_cross_project_copy_job` with exact source and destination project IDs,
+source DomainFile path, destination folder/name, and `mode=copy|move`. Native
+GZF export and import are bounded and non-overwriting. The owner journals the
+workspace artifact hash, import receipt and independently queries both native
+project file inventories before it reports its **copy stage** complete.
+`move` is intentionally **not** a completed source move: the source is **never
+deleted** by this job. An independently verified native content-identity
+receipt and a separately authorized deletion operation are still required.
+The current native list-file API verifies path, file kind and presence, **not
+full equivalence of program bytes/types/annotations**. The result explicitly
+reports `content_identity_verified=false`, `source_deletion_performed=false`
+and `move_complete=false`; claiming an atomic cross-project move is forbidden.
+An interrupted copy keeps both project IDs fenced in the existing journal and
+is never replayed automatically; a distinct operator reconciliation contract
+must be accepted before such a fence can be released. The staged GZF is
+retained for independent inspection and no source project data is removed.
+
 ## Project-wide native analysis sweep
 
 With a compatible native catalog and durable job storage, use

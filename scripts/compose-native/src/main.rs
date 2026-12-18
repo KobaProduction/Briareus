@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 use briareus_compose::{
     coolify_model, materialize, render, resolve, validate, validate_with_docker,
 };
@@ -6,64 +6,185 @@ use std::{
     io::{self, Read},
     path::Path,
 };
+
+const USAGE: &str = "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete]";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Root<'a> {
+    Current,
+    Explicit(&'a str),
+}
+
+impl Root<'_> {
+    fn with_path<T>(self, operation: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+        match self {
+            Self::Current => operation(&std::env::current_dir()?),
+            Self::Explicit(path) => operation(Path::new(path)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Audit<'a> {
+    root: &'a str,
+    snapshot: &'a str,
+    base: &'a str,
+    head: &'a str,
+    strict: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Catalog<'a> {
+    Check(Root<'a>),
+    Export(Root<'a>, &'a str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Inspect<'a> {
+    Resolve(&'a str, &'a str),
+    Render(&'a str, &'a str),
+    Transform,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Validation {
+    Portable,
+    Docker,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Plan<'a> {
+    Audit(Audit<'a>),
+    Catalog(Catalog<'a>),
+    Inspect(Inspect<'a>),
+    Validate(Validation),
+    Materialize { root: Root<'a>, check: bool },
+}
+
+fn optional_root(operands: &[String]) -> Option<Root<'_>> {
+    match operands {
+        [] => Some(Root::Current),
+        [root] => Some(Root::Explicit(root)),
+        _ => None,
+    }
+}
+
+fn audit_plan(operands: &[String]) -> Option<Audit<'_>> {
+    let (root, snapshot, base, head, strict) = match operands {
+        [root, snapshot, base, head, flag] if flag == "--require-complete" => {
+            (root, snapshot, base, head, true)
+        }
+        [root, snapshot, base, head] => (root, snapshot, base, head, false),
+        _ => return None,
+    };
+    Some(Audit {
+        root,
+        snapshot,
+        base,
+        head,
+        strict,
+    })
+}
+
+fn catalog_plan<'a>(name: &str, operands: &'a [String]) -> Option<Catalog<'a>> {
+    match (name, operands) {
+        ("--catalog-check", operands) => optional_root(operands).map(Catalog::Check),
+        ("--catalog-export", [target]) => Some(Catalog::Export(Root::Current, target)),
+        ("--catalog-export", [root, target]) => Some(Catalog::Export(Root::Explicit(root), target)),
+        _ => None,
+    }
+}
+
+fn inspect_plan<'a>(name: &str, operands: &'a [String]) -> Option<Inspect<'a>> {
+    match (name, operands) {
+        ("resolve", [root, path]) => Some(Inspect::Resolve(root, path)),
+        ("render", [root, path]) => Some(Inspect::Render(root, path)),
+        ("transform", []) => Some(Inspect::Transform),
+        _ => None,
+    }
+}
+
+fn named_plan<'a>(name: &str, operands: &'a [String]) -> Option<Plan<'a>> {
+    match name {
+        "audit" => audit_plan(operands).map(Plan::Audit),
+        "--catalog-check" | "--catalog-export" => catalog_plan(name, operands).map(Plan::Catalog),
+        "resolve" | "render" | "transform" => inspect_plan(name, operands).map(Plan::Inspect),
+        "--validate" if operands.is_empty() => Some(Plan::Validate(Validation::Portable)),
+        "--validate-docker" if operands.is_empty() => Some(Plan::Validate(Validation::Docker)),
+        "--check" | "--write" => optional_root(operands).map(|root| Plan::Materialize {
+            root,
+            check: name == "--check",
+        }),
+        _ => None,
+    }
+}
+
+fn command_plan(args: &[String]) -> Result<Plan<'_>> {
+    args.split_first()
+        .and_then(|(name, operands)| named_plan(name, operands))
+        .context(USAGE)
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [command, root, snapshot, base, head, strict]
-            if command == "audit" && strict == "--require-complete" =>
-        {
-            run_audit(root, snapshot, base, head, true)?;
+    execute(command_plan(&args)?)
+}
+
+fn execute(plan: Plan<'_>) -> Result<()> {
+    match plan {
+        Plan::Audit(Audit {
+            root,
+            snapshot,
+            base,
+            head,
+            strict,
+        }) => run_audit(root, snapshot, base, head, strict),
+        Plan::Catalog(command) => execute_catalog(command),
+        Plan::Inspect(command) => execute_inspect(command),
+        Plan::Validate(validation) => execute_validation(validation),
+        Plan::Materialize { root, check } => execute_materialize(root, check),
+    }
+}
+
+fn execute_catalog(command: Catalog<'_>) -> Result<()> {
+    match command {
+        Catalog::Check(root) => root.with_path(briareus_compose::catalog::check).map(|_| ()),
+        Catalog::Export(root, target) => {
+            root.with_path(|root| briareus_compose::catalog::export(root, Path::new(target)))
         }
-        [command, root, snapshot, base, head] if command == "audit" => {
-            run_audit(root, snapshot, base, head, false)?;
-        }
-        [command] if command == "--catalog-check" => {
-            briareus_compose::catalog::check(&std::env::current_dir()?)?;
-        }
-        [command, root] if command == "--catalog-check" => {
-            briareus_compose::catalog::check(Path::new(root))?;
-        }
-        [command, target] if command == "--catalog-export" => {
-            briareus_compose::catalog::export(&std::env::current_dir()?, Path::new(target))?;
-        }
-        [command, root, target] if command == "--catalog-export" => {
-            briareus_compose::catalog::export(Path::new(root), Path::new(target))?;
-        }
-        [command, root, path] if command == "resolve" => {
-            println!("{}", resolve(Path::new(root), Path::new(path))?)
-        }
-        [command, root, path] if command == "render" => {
-            print!("{}", render(Path::new(root), Path::new(path))?)
-        }
-        [command] if command == "transform" => {
+    }
+}
+
+fn execute_inspect(command: Inspect<'_>) -> Result<()> {
+    match command {
+        Inspect::Resolve(root, path) => println!("{}", resolve(Path::new(root), Path::new(path))?),
+        Inspect::Render(root, path) => print!("{}", render(Path::new(root), Path::new(path))?),
+        Inspect::Transform => {
             let mut input = String::new();
             io::stdin().read_to_string(&mut input)?;
             println!("{}", coolify_model(serde_json::from_str(&input)?)?);
         }
-        [command] if command == "--validate" => {
-            println!(
-                "Portable parser validated {} Compose entrypoints (Docker not required)",
-                validate(&std::env::current_dir()?)?
-            );
-        }
-        [command] if command == "--validate-docker" => {
-            println!(
-                "Docker Compose validated {} entrypoints",
-                validate_with_docker(&std::env::current_dir()?)?
-            );
-        }
-        [command, root] if command == "--check" || command == "--write" => {
-            let count = materialize(Path::new(root), command == "--check")?;
-            println!("Verified/rendered {count} owned Coolify Compose entrypoints");
-        }
-        [command] if command == "--check" || command == "--write" => {
-            let count = materialize(&std::env::current_dir()?, command == "--check")?;
-            println!("Verified/rendered {count} owned Coolify Compose entrypoints");
-        }
-        _ => bail!(
-            "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete]"
+    }
+    Ok(())
+}
+
+fn execute_validation(validation: Validation) -> Result<()> {
+    match validation {
+        Validation::Portable => println!(
+            "Portable parser validated {} Compose entrypoints (Docker not required)",
+            validate(&std::env::current_dir()?)?
+        ),
+        Validation::Docker => println!(
+            "Docker Compose validated {} entrypoints",
+            validate_with_docker(&std::env::current_dir()?)?
         ),
     }
+    Ok(())
+}
+
+fn execute_materialize(root: Root<'_>, check: bool) -> Result<()> {
+    let count = root.with_path(|root| materialize(root, check))?;
+    println!("Verified/rendered {count} owned Coolify Compose entrypoints");
     Ok(())
 }
 
@@ -81,4 +202,125 @@ fn run_audit(root: &str, snapshot: &str, base: &str, head: &str, strict: bool) -
         std::process::exit(2);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_plan(args: &[&str], expected: Plan<'_>) {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(command_plan(&args).unwrap(), expected);
+    }
+
+    fn assert_usage(args: &[&str]) {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert_eq!(command_plan(&args).unwrap_err().to_string(), USAGE);
+    }
+
+    fn expected_audit(strict: bool) -> Plan<'static> {
+        Plan::Audit(Audit {
+            root: "my root",
+            snapshot: "source.json",
+            base: "base",
+            head: "head",
+            strict,
+        })
+    }
+
+    #[test]
+    fn audit_preserves_argv_and_exact_optional_flag() {
+        assert_plan(
+            &["audit", "my root", "source.json", "base", "head"],
+            expected_audit(false),
+        );
+        assert_plan(
+            &[
+                "audit",
+                "my root",
+                "source.json",
+                "base",
+                "head",
+                "--require-complete",
+            ],
+            expected_audit(true),
+        );
+    }
+
+    #[test]
+    fn catalog_keeps_root_optional_but_export_target_required() {
+        let check = |root| Plan::Catalog(Catalog::Check(root));
+        let export = |root| Plan::Catalog(Catalog::Export(root, "target"));
+        assert_plan(&["--catalog-check"], check(Root::Current));
+        assert_plan(&["--catalog-check", "repo"], check(Root::Explicit("repo")));
+        assert_plan(&["--catalog-export", "target"], export(Root::Current));
+        assert_plan(
+            &["--catalog-export", "repo", "target"],
+            export(Root::Explicit("repo")),
+        );
+    }
+
+    #[test]
+    fn inspect_keeps_operation_and_raw_path_arguments() {
+        assert_plan(
+            &["resolve", "a b", "--relative"],
+            Plan::Inspect(Inspect::Resolve("a b", "--relative")),
+        );
+        assert_plan(
+            &["render", "a b", "--relative"],
+            Plan::Inspect(Inspect::Render("a b", "--relative")),
+        );
+        assert_plan(&["transform"], Plan::Inspect(Inspect::Transform));
+    }
+
+    #[test]
+    fn portable_and_docker_are_distinct_argv_plans() {
+        assert_plan(&["--validate"], Plan::Validate(Validation::Portable));
+        assert_plan(&["--validate-docker"], Plan::Validate(Validation::Docker));
+    }
+
+    #[test]
+    fn check_and_write_distinguish_empty_explicit_root_from_cwd() {
+        for (name, check) in [("--check", true), ("--write", false)] {
+            assert_plan(
+                &[name],
+                Plan::Materialize {
+                    root: Root::Current,
+                    check,
+                },
+            );
+            assert_plan(
+                &[name, ""],
+                Plan::Materialize {
+                    root: Root::Explicit(""),
+                    check,
+                },
+            );
+        }
+    }
+
+    const INVALID_ARGV: &[&[&str]] = &[
+        &[],
+        &["--help"],
+        &["audit", "r", "s", "b"],
+        &["audit", "r", "s", "b", "h", "--other"],
+        &["audit", "r", "s", "b", "h", "--require-complete", "extra"],
+        &["--catalog-check", "root", "extra"],
+        &["--catalog-export"],
+        &["--catalog-export", "root", "target", "extra"],
+        &["resolve", "root"],
+        &["render", "root", "path", "extra"],
+        &["transform", "extra"],
+        &["--validate", "root"],
+        &["--validate-docker", "root"],
+        &["--check", "root", "extra"],
+        &["--write", "root", "extra"],
+    ];
+
+    #[test]
+    fn unsupported_argv_forms_keep_the_same_usage() {
+        for args in INVALID_ARGV {
+            assert_usage(args);
+        }
+    }
 }

@@ -1,24 +1,6 @@
 {
   "schema": 1,
   "exceptions": {
-    "scripts/brand-native/src/lib.rs::namespace_ids#0": {
-      "lines": 38,
-      "branch_score": 27,
-      "max_nesting": 4,
-      "args": 2
-    },
-    "scripts/brand-native/src/main.rs::run#0": {
-      "lines": 88,
-      "branch_score": 4,
-      "max_nesting": 2,
-      "args": 0
-    },
-    "scripts/local-native/src/main.rs::run#0": {
-      "lines": 84,
-      "branch_score": 7,
-      "max_nesting": 3,
-      "args": 0
-    },
     "scripts/quality-native/src/main.rs::main#0": {
       "lines": 110,
       "branch_score": 40,

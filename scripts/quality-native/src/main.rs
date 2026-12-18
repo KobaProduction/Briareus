@@ -2,70 +2,75 @@ use anyhow::{Result, bail};
 use briareus_quality::{Backend, Mode, hook_paths, native_checks, require_receipt, root, validate};
 use briareus_quality::{ci_plan, marketplace, native_validation, rust_structure};
 use std::io::Read;
+use std::path::Path;
+
+type RootCommand = fn(&Path) -> Result<()>;
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let root = root()?;
-    if let Some(first) = args.first() {
-        match first.as_str() {
-            "--ci-plan" => {
-                return ci_plan::emit(&root, &args[1..]);
-            }
-            "--marketplace" => {
-                if args.len() != 1 {
-                    bail!("--marketplace takes no arguments");
-                }
-                marketplace::update(&root, false)?;
-                return Ok(());
-            }
-            "--marketplace-check" => {
-                if args.len() != 1 {
-                    bail!("--marketplace-check takes no arguments");
-                }
-                marketplace::update(&root, true)?;
-                return Ok(());
-            }
-            "--check-docs" => {
-                if args.len() != 1 {
-                    bail!("--check-docs takes no arguments");
-                }
-                return native_validation::check_docs(&root);
-            }
-            "--validate-locks" => {
-                if args.len() != 1 {
-                    bail!("--validate-locks takes no arguments");
-                }
-                return native_validation::validate_locks(&root);
-            }
-            "--rust-structure-report" => {
-                if args.len() != 1 {
-                    bail!("--rust-structure-report takes no arguments");
-                }
-                return rust_structure::report(&root);
-            }
-            "--rust-structure-baseline" => {
-                if args.len() != 1 {
-                    bail!("--rust-structure-baseline takes no arguments");
-                }
-                return rust_structure::emit_baseline(&root);
-            }
-            "--rust-structure-check" => {
-                if args.len() != 1 {
-                    bail!("--rust-structure-check takes no arguments");
-                }
-                return rust_structure::check(&root);
-            }
-            "--native-only" => {
-                if args.len() != 2 {
-                    bail!("--native-only requires one Cargo.toml path")
-                }
-                native_checks(&root, &args[1])?;
-                println!("Native component checks passed; no aggregate release receipt issued.");
-                return Ok(());
-            }
-            _ => {}
-        }
+    if let Some(result) = special_command(&root, &args) {
+        return result;
     }
+    let (mode, tests) = quality_options(&args)?;
+    let backend = Backend::parse(
+        &std::env::var("BRIAREUS_TEST_DATABASE_BACKEND").unwrap_or_else(|_| "sqlite".into()),
+    )?;
+    if mode == Mode::All {
+        run_all(&root, backend, tests)
+    } else {
+        run_hook(&root, backend, mode, tests)
+    }
+}
+
+fn special_command(root: &Path, args: &[String]) -> Option<Result<()>> {
+    let (first, rest) = args.split_first()?;
+    let command = first.as_str();
+    let action: RootCommand = match command {
+        "--ci-plan" => return Some(ci_plan::emit(root, rest)),
+        "--native-only" => return Some(native_only(root, rest)),
+        "--marketplace" => marketplace_update,
+        "--marketplace-check" => marketplace_check,
+        "--check-docs" => native_validation::check_docs,
+        "--validate-locks" => native_validation::validate_locks,
+        "--rust-structure-report" => rust_structure::report,
+        "--rust-structure-baseline" => rust_structure::emit_baseline,
+        "--rust-structure-check" => rust_structure::check,
+        _ => return None,
+    };
+    Some(run_without_options(root, command, rest, action))
+}
+
+fn run_without_options(
+    root: &Path,
+    command: &str,
+    rest: &[String],
+    action: RootCommand,
+) -> Result<()> {
+    if !rest.is_empty() {
+        bail!("{command} takes no arguments");
+    }
+    action(root)
+}
+
+fn marketplace_update(root: &Path) -> Result<()> {
+    marketplace::update(root, false).map(|_| ())
+}
+
+fn marketplace_check(root: &Path) -> Result<()> {
+    marketplace::update(root, true).map(|_| ())
+}
+
+fn native_only(root: &Path, rest: &[String]) -> Result<()> {
+    let [manifest] = rest else {
+        bail!("--native-only requires one Cargo.toml path");
+    };
+    native_checks(root, manifest)?;
+    println!("Native component checks passed; no aggregate release receipt issued.");
+    Ok(())
+}
+
+fn quality_options(args: &[String]) -> Result<(Mode, bool)> {
     let mut mode = Mode::All;
     let mut tests = false;
     let mut iter = args.iter();
@@ -73,43 +78,47 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--all" => mode = Mode::All,
             "--tests" => tests = true,
-            "--mode" => {
-                mode = match iter.next().map(String::as_str) {
-                    Some("all") => Mode::All,
-                    Some("staged") => Mode::Staged,
-                    Some("push") => Mode::Push,
-                    _ => bail!("Invalid quality gate mode"),
-                }
-            }
+            "--mode" => mode = parse_mode(iter.next().map(String::as_str))?,
             _ => bail!("Unknown argument {arg}"),
         }
     }
-    let backend = Backend::parse(
-        &std::env::var("BRIAREUS_TEST_DATABASE_BACKEND").unwrap_or_else(|_| "sqlite".into()),
-    )?;
-    if mode == Mode::All {
-        validate(&root, backend, tests)?;
-        println!(
-            "Native quality gate: {} checks passed{}",
-            backend.name(),
-            if tests {
-                " (aggregate receipt)"
-            } else {
-                " (static only)"
-            }
-        );
-    } else {
-        if tests {
-            bail!("Run --all --tests before the Git hook")
-        }
-        let mut input = String::new();
-        if mode == Mode::Push {
-            std::io::stdin().read_to_string(&mut input)?;
-        }
-        if !hook_paths(&root, mode, &input)?.is_empty() {
-            require_receipt(&root, backend)?;
-        }
-        println!("Native Git quality gate accepted.");
+    Ok((mode, tests))
+}
+
+fn parse_mode(mode: Option<&str>) -> Result<Mode> {
+    match mode {
+        Some("all") => Ok(Mode::All),
+        Some("staged") => Ok(Mode::Staged),
+        Some("push") => Ok(Mode::Push),
+        _ => bail!("Invalid quality gate mode"),
     }
+}
+
+fn run_all(root: &Path, backend: Backend, tests: bool) -> Result<()> {
+    validate(root, backend, tests)?;
+    let scope = if tests {
+        " (aggregate receipt)"
+    } else {
+        " (static only)"
+    };
+    println!(
+        "Native quality gate: {} checks passed{scope}",
+        backend.name()
+    );
+    Ok(())
+}
+
+fn run_hook(root: &Path, backend: Backend, mode: Mode, tests: bool) -> Result<()> {
+    if tests {
+        bail!("Run --all --tests before the Git hook");
+    }
+    let mut input = String::new();
+    if mode == Mode::Push {
+        std::io::stdin().read_to_string(&mut input)?;
+    }
+    if !hook_paths(root, mode, &input)?.is_empty() {
+        require_receipt(root, backend)?;
+    }
+    println!("Native Git quality gate accepted.");
     Ok(())
 }

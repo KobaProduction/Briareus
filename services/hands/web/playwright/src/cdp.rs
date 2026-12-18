@@ -547,17 +547,22 @@ impl EventStreams {
             "Page.screencastFrame" | "Browser.downloadWillBegin" | "Browser.downloadProgress"
         ) && let Some(id) = event.session_id.as_deref()
         {
-            let mut sessions = self.session_events.lock().expect("CDP session event map");
-            if let Some(stream) = sessions.get(id) {
-                if stream.receiver_count() > 0 {
-                    let _ = stream.send(event.clone());
-                } else {
-                    sessions.remove(id);
-                }
-            }
+            self.publish_session_event(id, &event);
         }
         let _ = destination.send(event);
         true
+    }
+
+    fn publish_session_event(&self, id: &str, event: &Event) {
+        let mut sessions = self.session_events.lock().expect("CDP session event map");
+        let Some(stream) = sessions.get(id) else {
+            return;
+        };
+        if stream.receiver_count() > 0 {
+            let _ = stream.send(event.clone());
+        } else {
+            sessions.remove(id);
+        }
     }
 }
 
@@ -907,11 +912,7 @@ mod tests {
         let mut selected = session_receiver(&streams.session_events, "selected");
         let mut unrelated = session_receiver(&streams.session_events, "unrelated");
         for _ in 0..EVENT_QUEUE + 32 {
-            assert!(streams.publish(
-                "Page.lifecycleEvent",
-                &json!({"sessionId":"unrelated","params":{"name":"networkIdle"}}),
-                100,
-            ));
+            publish_idle_event(&streams, "unrelated");
         }
         assert!(matches!(
             selected.try_recv(),
@@ -921,14 +922,18 @@ mod tests {
             unrelated.try_recv(),
             Err(broadcast::error::TryRecvError::Lagged(_))
         ));
-        assert!(streams.publish(
-            "Page.lifecycleEvent",
-            &json!({"sessionId":"selected","params":{"name":"networkIdle"}}),
-            100,
-        ));
+        publish_idle_event(&streams, "selected");
         let delivered = selected.try_recv().expect("selected page event");
         assert_eq!(delivered.session_id.as_deref(), Some("selected"));
         assert_eq!(delivered.params["name"], "networkIdle");
+    }
+
+    fn publish_idle_event(streams: &EventStreams, id: &str) {
+        assert!(streams.publish(
+            "Page.lifecycleEvent",
+            &json!({"sessionId":id,"params":{"name":"networkIdle"}}),
+            100,
+        ));
     }
 
     #[test]

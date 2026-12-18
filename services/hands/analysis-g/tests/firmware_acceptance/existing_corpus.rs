@@ -61,6 +61,25 @@ fn bounded_corpus_source(source: &str) -> String {
     digest
 }
 
+fn count_mapping_skips(rows: &[Value]) -> usize {
+    rows.iter()
+        .filter(|row| {
+            row["event"] == "program_skipped"
+                && row["reason"] == "no_initialized_executable_mapping"
+        })
+        .count()
+}
+
+fn fixture_expected_repairs(mode: CorpusAcceptance) -> usize {
+    if !mode.requires_full_analysis() {
+        return 0;
+    }
+    std::env::var("ANALYZER_G_TEST_EXPECTED_REPAIRS")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 fn fixture_counts(mode: CorpusAcceptance) -> (usize, usize, usize) {
     let count: usize = std::env::var("ANALYZER_G_TEST_EXISTING_COUNT")
         .unwrap()
@@ -72,15 +91,7 @@ fn fixture_counts(mode: CorpusAcceptance) -> (usize, usize, usize) {
         .parse()
         .unwrap();
     assert!(missing <= count);
-    let repairs = if mode.requires_full_analysis() {
-        std::env::var("ANALYZER_G_TEST_EXPECTED_REPAIRS")
-            .unwrap()
-            .parse()
-            .unwrap()
-    } else {
-        0
-    };
-    (count, missing, repairs)
+    (count, missing, fixture_expected_repairs(mode))
 }
 
 fn job_budget(mode: CorpusAcceptance, missing: usize, repairs: usize, count: usize) -> Duration {
@@ -122,13 +133,7 @@ impl CorpusFixture {
     }
 
     fn job_request(&self, job_id: &str, project_id: &str, previous: Option<&str>) -> Value {
-        let mut args = json!({
-            "job_id":job_id, "project_id":project_id, "timeout_seconds":240,
-            "scope":{
-                "firmware_workspace_path":self.source, "firmware_sha256":self.digest,
-                "firmware_existing_folder":self.folder, "max_programs":self.program_count
-            }
-        });
+        let mut args = self.job_request_metadata(job_id, project_id);
         if self.mode.requires_full_analysis() {
             for stage in FULL_STAGES {
                 if *stage == "export_c" {
@@ -142,6 +147,16 @@ impl CorpusFixture {
             }
         }
         args
+    }
+
+    fn job_request_metadata(&self, job_id: &str, project_id: &str) -> Value {
+        json!({
+            "job_id":job_id, "project_id":project_id, "timeout_seconds":240,
+            "scope":{
+                "firmware_workspace_path":self.source, "firmware_sha256":self.digest,
+                "firmware_existing_folder":self.folder, "max_programs":self.program_count
+            }
+        })
     }
 }
 
@@ -187,14 +202,7 @@ impl FirmwareMcpClient {
                 json!({"operation":"list_projects","query":fixture.project}),
             )
             .await;
-        let found: Vec<_> = projects["projects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|value| value["name"] == fixture.project)
-            .collect();
-        assert_eq!(found.len(), 1);
-        let id = found[0]["project_id"].as_str().unwrap().to_owned();
+        let id = Self::exact_project_id(&projects, fixture);
         self.call(
             "project_session",
             json!({"operation":"open_project","project_id":id}),
@@ -202,6 +210,17 @@ impl FirmwareMcpClient {
         .await;
         self.assert_project_count(&id, fixture.program_count).await;
         id
+    }
+
+    fn exact_project_id(projects: &Value, fixture: &CorpusFixture) -> String {
+        let found: Vec<_> = projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|value| value["name"] == fixture.project)
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]["project_id"].as_str().unwrap().to_owned()
     }
 
     async fn assert_project_count(&self, id: &str, count: usize) {
@@ -367,6 +386,10 @@ impl CorpusAttempt<'_> {
                 .iter()
                 .all(|row| row["existing_binding"] == true && row["reused"] == true)
         );
+        self.verify_binding_identities(&bound);
+    }
+
+    fn verify_binding_identities(&self, bound: &[&Value]) {
         let identities: BTreeSet<_> = bound
             .iter()
             .map(|row| row["domain_file_id"].as_str().unwrap())
@@ -376,13 +399,7 @@ impl CorpusAttempt<'_> {
 
     fn verify_missing_mappings(&self, result: &Value, rows: &[Value]) {
         log_mapping_diagnostics(rows);
-        let missing = rows
-            .iter()
-            .filter(|row| {
-                row["event"] == "program_skipped"
-                    && row["reason"] == "no_initialized_executable_mapping"
-            })
-            .count();
+        let missing = count_mapping_skips(rows);
         let unmapped = rows
             .iter()
             .filter(|row| row["event"] == "firmware_section_verified")
@@ -439,6 +456,11 @@ impl CorpusAttempt<'_> {
         assert_eq!(progress["firmware_mapping_repaired"], repairs);
         assert_eq!(progress["export_complete"], self.fixture.program_count);
         assert_eq!(progress["export_incomplete"], 0);
+        Self::verify_no_incomplete_stages(progress);
+        self.verify_full_bool_progress(progress);
+    }
+
+    fn verify_no_incomplete_stages(progress: &Value) {
         for name in [
             "recovery_incomplete",
             "uefi_typing_incomplete",
@@ -450,7 +472,6 @@ impl CorpusAttempt<'_> {
         ] {
             assert_eq!(progress[name], 0, "Incomplete {name}: {progress}");
         }
-        self.verify_full_bool_progress(progress);
     }
 
     fn verify_full_bool_progress(&self, progress: &Value) {

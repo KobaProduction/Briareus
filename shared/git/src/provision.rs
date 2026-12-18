@@ -53,51 +53,64 @@ fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
         .map_err(|_| HandError::Invalid("invalid repository creation arguments".into()))
 }
 
+fn parse_github(args: Value) -> Result<GitHubCreate, HandError> {
+    let mut request: GitHubCreate = parse(args)?;
+    request.owner = request.owner.trim().to_owned();
+    request.name = request.name.trim().to_owned();
+    if !github_owner(&request.owner) {
+        return Err(HandError::Invalid(
+            "owner must be a valid GitHub account login".into(),
+        ));
+    }
+    if !github_name(&request.name) {
+        return Err(HandError::Invalid(
+            "name must be a valid repository name without slashes".into(),
+        ));
+    }
+    Ok(request)
+}
+
+fn parse_gitlab(args: Value) -> Result<GitLabCreate, HandError> {
+    let mut request: GitLabCreate = parse(args)?;
+    request.name = request.name.trim().to_owned();
+    request.path = if request.path.is_empty() {
+        request.name.clone()
+    } else {
+        request.path.trim().to_owned()
+    };
+    request.namespace = request.namespace.trim().trim_matches('/').to_owned();
+    validate_gitlab(&request)?;
+    Ok(request)
+}
+
+fn validate_gitlab(request: &GitLabCreate) -> Result<(), HandError> {
+    if request.name.is_empty() || request.name.chars().count() > 255 {
+        return Err(HandError::Invalid(
+            "project name must contain between 1 and 255 characters".into(),
+        ));
+    }
+    if !slug(&request.path, false) || request.path.ends_with(['.', '-']) {
+        return Err(HandError::Invalid(
+            "path must be a GitLab project slug without slashes".into(),
+        ));
+    }
+    if !supports_visibility(&request.visibility) {
+        return Err(HandError::Invalid(
+            "visibility must be private, internal, or public".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn supports_visibility(visibility: &str) -> bool {
+    matches!(visibility, "private" | "internal" | "public")
+}
+
 impl CreateOperation {
     pub fn parse(provider: Provider, args: Value) -> Result<Self, HandError> {
         match provider {
-            Provider::GitHub => {
-                let mut v: GitHubCreate = parse(args)?;
-                v.owner = v.owner.trim().to_owned();
-                v.name = v.name.trim().to_owned();
-                if !github_owner(&v.owner) {
-                    return Err(HandError::Invalid(
-                        "owner must be a valid GitHub account login".into(),
-                    ));
-                }
-                if !github_name(&v.name) {
-                    return Err(HandError::Invalid(
-                        "name must be a valid repository name without slashes".into(),
-                    ));
-                }
-                Ok(Self::GitHub(v))
-            }
-            Provider::GitLab => {
-                let mut v: GitLabCreate = parse(args)?;
-                v.name = v.name.trim().to_owned();
-                v.path = if v.path.is_empty() {
-                    v.name.clone()
-                } else {
-                    v.path.trim().to_owned()
-                };
-                v.namespace = v.namespace.trim().trim_matches('/').to_owned();
-                if v.name.is_empty() || v.name.chars().count() > 255 {
-                    return Err(HandError::Invalid(
-                        "project name must contain between 1 and 255 characters".into(),
-                    ));
-                }
-                if !slug(&v.path, false) || v.path.ends_with(['.', '-']) {
-                    return Err(HandError::Invalid(
-                        "path must be a GitLab project slug without slashes".into(),
-                    ));
-                }
-                if !matches!(v.visibility.as_str(), "private" | "internal" | "public") {
-                    return Err(HandError::Invalid(
-                        "visibility must be private, internal, or public".into(),
-                    ));
-                }
-                Ok(Self::GitLab(v))
-            }
+            Provider::GitHub => parse_github(args).map(Self::GitHub),
+            Provider::GitLab => parse_gitlab(args).map(Self::GitLab),
         }
     }
 
@@ -114,6 +127,12 @@ mod tests {
     use serde_json::json;
     #[test]
     fn exact_private_defaults_and_invalid_destinations() {
+        assert_github_defaults();
+        assert_gitlab_defaults();
+        assert_invalid_destinations();
+    }
+
+    fn assert_github_defaults() {
         let CreateOperation::GitHub(v) = CreateOperation::parse(
             Provider::GitHub,
             json!({"account_id":"a","owner":" team ","name":" repo "}),
@@ -125,6 +144,9 @@ mod tests {
             (v.owner.as_str(), v.name.as_str(), v.private, v.auto_init),
             ("team", "repo", true, false)
         );
+    }
+
+    fn assert_gitlab_defaults() {
         let CreateOperation::GitLab(v) = CreateOperation::parse(
             Provider::GitLab,
             json!({"account_id":"a","name":"copy","namespace":" /team/sub/ "}),
@@ -141,6 +163,9 @@ mod tests {
             ),
             ("copy", "copy", "team/sub", "private")
         );
+    }
+
+    fn assert_invalid_destinations() {
         for args in [
             json!({"account_id":"a","owner":"../team","name":"repo"}),
             json!({"account_id":"a","owner":"team","name":".."}),
@@ -154,5 +179,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn gitlab_preserves_explicit_path_and_visibility() {
+        let CreateOperation::GitLab(v) = CreateOperation::parse(
+            Provider::GitLab,
+            json!({"account_id":"a","name":" Display Name ","path":" real-name ","visibility":"internal"}),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (v.name.as_str(), v.path.as_str()),
+            ("Display Name", "real-name")
+        );
+        assert_eq!(v.visibility, "internal");
     }
 }

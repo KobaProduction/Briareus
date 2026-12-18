@@ -43,6 +43,10 @@ fn invalid(message: &str) -> HandError {
     HandError::Invalid(message.to_owned())
 }
 
+fn invalid_account_id() -> HandError {
+    invalid("account_id is required (max 256 characters)")
+}
+
 pub(crate) fn slug(value: &str, underscore_first: bool) -> bool {
     value
         .as_bytes()
@@ -77,35 +81,40 @@ pub(crate) fn github_name(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
+fn invalid_fork_destination() -> HandError {
+    invalid("invalid source repository or explicit fork destination")
+}
+
+fn valid_fork_destination(provider: Provider, source: &str, namespace: &str, name: &str) -> bool {
+    match provider {
+        Provider::GitHub => {
+            source
+                .split_once('/')
+                .is_some_and(|(owner, repo)| github_owner(owner) && github_name(repo))
+                && github_owner(namespace)
+                && github_name(name)
+        }
+        Provider::GitLab => {
+            let valid_source = source.parse::<u64>().is_ok_and(|id| id > 0)
+                || (source.contains('/') && source.split('/').all(|part| slug(part, true)));
+            valid_source
+                && namespace.split('/').all(|part| slug(part, true))
+                && slug(name, false)
+                && !name.ends_with(['.', '-'])
+        }
+    }
+}
+
 impl ForkTarget {
     pub fn parse(provider: Provider, input: &ForkInput) -> Result<Self, HandError> {
         if input.account_id.is_empty() || input.account_id.len() > 256 {
-            return Err(invalid("account_id is required (max 256 characters)"));
+            return Err(invalid_account_id());
         }
         let source = input.repository.trim();
         let namespace = input.namespace.trim();
         let name = input.name.trim();
-        let valid = match provider {
-            Provider::GitHub => {
-                source
-                    .split_once('/')
-                    .is_some_and(|(owner, repo)| github_owner(owner) && github_name(repo))
-                    && github_owner(namespace)
-                    && github_name(name)
-            }
-            Provider::GitLab => {
-                let valid_source = source.parse::<u64>().is_ok_and(|id| id > 0)
-                    || (source.contains('/') && source.split('/').all(|part| slug(part, true)));
-                valid_source
-                    && namespace.split('/').all(|part| slug(part, true))
-                    && slug(name, false)
-                    && !name.ends_with(['.', '-'])
-            }
-        };
-        if !valid {
-            return Err(invalid(
-                "invalid source repository or explicit fork destination",
-            ));
+        if !valid_fork_destination(provider, source, namespace, name) {
+            return Err(invalid_fork_destination());
         }
         if source.eq_ignore_ascii_case(&format!("{namespace}/{name}")) {
             return Err(invalid("fork destination must differ from source"));
@@ -144,29 +153,42 @@ pub struct AcceptedFork {
     pub message: &'static str,
 }
 
+/// Provider fields from a fork acceptance response.
+pub struct ForkAcceptance {
+    pub repository: String,
+    pub id: u64,
+    pub url: Option<String>,
+    pub ready: bool,
+    pub message: &'static str,
+}
+
 impl AcceptedFork {
     pub fn new(
         target: &ForkTarget,
         account_id: &str,
-        repository: String,
-        id: u64,
-        url: Option<String>,
-        ready: bool,
-        message: &'static str,
+        response: ForkAcceptance,
     ) -> Result<Self, HandError> {
-        if id == 0 || !repository.eq_ignore_ascii_case(&target.destination()) {
+        if response.id == 0
+            || !response
+                .repository
+                .eq_ignore_ascii_case(&target.destination())
+        {
             return Err(HandError::InvalidResponse);
         }
-        Ok(Self {
+        Ok(Self::from_response(target, account_id, response))
+    }
+
+    fn from_response(target: &ForkTarget, account_id: &str, response: ForkAcceptance) -> Self {
+        Self {
             accepted: true,
-            ready,
+            ready: response.ready,
             account_id: account_id.into(),
             source: target.source().into(),
-            repository,
-            id,
-            url,
-            message,
-        })
+            repository: response.repository,
+            id: response.id,
+            url: response.url,
+            message: response.message,
+        }
     }
 }
 

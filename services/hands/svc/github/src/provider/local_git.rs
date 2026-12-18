@@ -164,7 +164,7 @@ impl LocalContext<'_> {
         self.authorize(&v.destination, &v.remote).await?;
         match self
             .local
-            .push(&v, &account.id, self.repository, self.url, false)
+            .push(&v, self.push_selection(account, false))
             .await?
         {
             PushResult::Done(result) => Ok(result),
@@ -172,11 +172,24 @@ impl LocalContext<'_> {
         }
     }
 
+    fn push_selection<'a>(
+        &'a self,
+        account: &'a ResolvedAccount,
+        refreshed: bool,
+    ) -> briareus_git::local_git::PushSelection<'a> {
+        briareus_git::local_git::PushSelection {
+            account_id: &account.id,
+            repository: self.repository,
+            expected_url: self.url,
+            refreshed,
+        }
+    }
+
     async fn refresh_push(&self, v: &Push, account: &ResolvedAccount) -> Result<Value, HandError> {
         self.authorize(&v.destination, &v.remote).await?;
         match self
             .local
-            .push(v, &account.id, self.repository, self.url, true)
+            .push(v, self.push_selection(account, true))
             .await?
         {
             PushResult::Done(result) => Ok(result),

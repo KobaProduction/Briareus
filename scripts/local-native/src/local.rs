@@ -122,6 +122,11 @@ fn local_state(root: &Path, config: &Value) -> Result<PathBuf> {
         path.starts_with(root.join(".local")) && path != root.join(".local"),
         "Local state must remain inside ignored .local"
     );
+    require_private_ancestors(root, relative)?;
+    Ok(path)
+}
+
+fn require_private_ancestors(root: &Path, relative: &Path) -> Result<()> {
     // Reject a symlink along any pre-existing ancestor of local private state.
     let mut current = root.to_path_buf();
     for piece in relative.components() {
@@ -135,7 +140,7 @@ fn local_state(root: &Path, config: &Value) -> Result<PathBuf> {
             }
         }
     }
-    Ok(path)
+    Ok(())
 }
 fn local_configuration(root: &Path) -> Result<Value> {
     let path = root.join(".local/briareus-development.json");
@@ -195,6 +200,10 @@ fn append_missing(runtime: &Path, additions: &BTreeMap<String, String>) -> Resul
             additional.push_str(&format!("{name}={value}\n"));
         }
     }
+    append_values(runtime, &additional)
+}
+
+fn append_values(runtime: &Path, additional: &str) -> Result<()> {
     if !additional.trim().is_empty() {
         use std::io::Write;
         fs::OpenOptions::new()
@@ -246,31 +255,28 @@ pub fn ensure_dependency_environment(runtime: &Path) -> Result<()> {
 /// Never invent a second key or silently change credentials already at rest.
 fn ensure_owner_encryption_key(runtime: &Path) -> Result<()> {
     let values = validate_inputs(runtime)?;
-    match (
-        values.get("BRIAREUS_ENCRYPTION_KEY"),
-        values.get("CONTROL_PANEL_ENCRYPTION_KEY"),
-    ) {
+    let current = values.get("BRIAREUS_ENCRYPTION_KEY");
+    let legacy = values.get("CONTROL_PANEL_ENCRYPTION_KEY");
+    match (current, legacy) {
         (Some(current), Some(legacy)) => {
             ensure!(
                 !current.is_empty() && current == legacy,
                 "Local encryption key names have different values; refuse implicit rotation"
             );
         }
-        (Some(current), None) => {
-            ensure!(!current.is_empty(), "Local encryption key is empty");
-        }
-        (None, Some(legacy)) => {
-            ensure!(!legacy.is_empty(), "Legacy local encryption key is empty");
-            append_missing(
-                runtime,
-                &BTreeMap::from([("BRIAREUS_ENCRYPTION_KEY".into(), legacy.clone())]),
-            )?;
-        }
-        (None, None) => {
-            ensure!(false, "Missing local BRIAREUS_ENCRYPTION_KEY");
-        }
+        (Some(current), None) => ensure!(!current.is_empty(), "Local encryption key is empty"),
+        (None, Some(legacy)) => migrate_owner_encryption_key(runtime, legacy)?,
+        (None, None) => bail!("Missing local BRIAREUS_ENCRYPTION_KEY"),
     }
     Ok(())
+}
+
+fn migrate_owner_encryption_key(runtime: &Path, legacy: &str) -> Result<()> {
+    ensure!(!legacy.is_empty(), "Legacy local encryption key is empty");
+    append_missing(
+        runtime,
+        &BTreeMap::from([("BRIAREUS_ENCRYPTION_KEY".into(), legacy.into())]),
+    )
 }
 
 pub fn preserve_configuration(runtime: &Path, config: &Value, state: &Path) -> Result<()> {
@@ -278,35 +284,56 @@ pub fn preserve_configuration(runtime: &Path, config: &Value, state: &Path) -> R
         config.get("environment_aliases").is_none(),
         "Remove retired environment_aliases; configure canonical keys explicitly"
     );
-    let overrides = config
-        .get("volume_overrides")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let environment = config
-        .get("environment_overrides")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    ensure!(
-        environment.is_object(),
-        "Invalid local environment overrides"
-    );
-    ensure!(overrides.is_object(), "Invalid local volume configuration");
+    let values = preserved_values(config, state)?;
+    validate_inputs(runtime)?;
+    append_missing(runtime, &values)
+}
+
+fn preserved_values(config: &Value, state: &Path) -> Result<BTreeMap<String, String>> {
+    let environment = config_mapping(
+        config,
+        "environment_overrides",
+        "Invalid local environment overrides",
+    )?;
+    let overrides = config_mapping(
+        config,
+        "volume_overrides",
+        "Invalid local volume configuration",
+    )?;
     let mut values = BTreeMap::from([(
         "BRIAREUS_LOCAL_STATE_DIR".into(),
         state.display().to_string(),
     )]);
     for part in [overrides, environment] {
-        for (name, value) in part.as_object().expect("checked mapping") {
-            let text = value.as_str().context("Invalid local volume identity")?;
-            ensure!(
-                !RETIRED_KEYS.contains(&name.as_str()),
-                "Retired local environment override: {name}"
-            );
-            values.insert(name.clone(), text.to_string());
-        }
+        add_overrides(&mut values, &part)?;
     }
-    validate_inputs(runtime)?;
-    append_missing(runtime, &values)
+    Ok(values)
+}
+
+fn config_mapping(
+    config: &Value,
+    key: &str,
+    error: &'static str,
+) -> Result<serde_json::Map<String, Value>> {
+    match config.get(key) {
+        Some(value) => value.as_object().cloned().context(error),
+        None => Ok(serde_json::Map::new()),
+    }
+}
+
+fn add_overrides(
+    values: &mut BTreeMap<String, String>,
+    overrides: &serde_json::Map<String, Value>,
+) -> Result<()> {
+    for (name, value) in overrides {
+        let text = value.as_str().context("Invalid local volume identity")?;
+        ensure!(
+            !RETIRED_KEYS.contains(&name.as_str()),
+            "Retired local environment override: {name}"
+        );
+        values.insert(name.clone(), text.to_string());
+    }
+    Ok(())
 }
 
 pub fn compose_environment(runtime: &Path) -> Result<String> {
@@ -342,26 +369,7 @@ impl<R: Runner> Local<R> {
         fs::create_dir_all(self.state.join("zitadel-bootstrap"))?;
         let runtime = self.runtime();
         if !runtime.exists() {
-            let encoded = URL_SAFE.encode(identity::secure_random(32)?);
-            let values = [
-                ("BRIAREUS_LOCAL_STATE_DIR", self.state.display().to_string()),
-                ("BRIAREUS_SERVICE_TOKEN", identity::token(48)?),
-                ("BRIAREUS_ENCRYPTION_KEY", encoded),
-                ("BROWSER_CONTROL_TOKEN", identity::token(48)?),
-                ("ZITADEL_MASTERKEY", identity::hex_secret(16)?),
-                ("ZITADEL_POSTGRES_PASSWORD", identity::token(48)?),
-                ("ZITADEL_SESSION_COOKIE_SECRET", identity::hex_secret(16)?),
-                ("SERVICE_URL_GATEWAY", "http://localhost:18080".into()),
-                ("TZ", "Europe/Moscow".into()),
-            ];
-            identity::write_private(
-                &runtime,
-                values
-                    .into_iter()
-                    .map(|(key, value)| format!("{key}={value}\n"))
-                    .collect::<String>()
-                    .as_bytes(),
-            )?;
+            self.write_initial_runtime(&runtime)?;
         }
         if self.state.join("identity.env").is_file() {
             validate_inputs(&self.state.join("identity.env"))?;
@@ -371,11 +379,39 @@ impl<R: Runner> Local<R> {
         ensure_dependency_environment(&runtime)?;
         ensure_owner_encryption_key(&runtime)?;
         self.identity_routes()?;
+        self.report_initialized();
+        Ok(())
+    }
+
+    fn report_initialized(&self) {
         println!(
             "Local state ready: {}; existing credentials preserved.",
             self.state.display()
         );
-        Ok(())
+    }
+
+    fn write_initial_runtime(&self, runtime: &Path) -> Result<()> {
+        let values = self.initial_runtime_values()?;
+        let body = values
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}\n"))
+            .collect::<String>();
+        identity::write_private(runtime, body.as_bytes())
+    }
+
+    fn initial_runtime_values(&self) -> Result<[(&'static str, String); 9]> {
+        let encoded = URL_SAFE.encode(identity::secure_random(32)?);
+        Ok([
+            ("BRIAREUS_LOCAL_STATE_DIR", self.state.display().to_string()),
+            ("BRIAREUS_SERVICE_TOKEN", identity::token(48)?),
+            ("BRIAREUS_ENCRYPTION_KEY", encoded),
+            ("BROWSER_CONTROL_TOKEN", identity::token(48)?),
+            ("ZITADEL_MASTERKEY", identity::hex_secret(16)?),
+            ("ZITADEL_POSTGRES_PASSWORD", identity::token(48)?),
+            ("ZITADEL_SESSION_COOKIE_SECRET", identity::hex_secret(16)?),
+            ("SERVICE_URL_GATEWAY", "http://localhost:18080".into()),
+            ("TZ", "Europe/Moscow".into()),
+        ])
     }
 
     fn identity_routes(&self) -> Result<()> {
@@ -417,20 +453,7 @@ impl<R: Runner> Local<R> {
     }
     pub fn selected(&self, names: &[String]) -> Result<Vec<LocalService>> {
         let available = self.available()?;
-        let known: BTreeSet<_> = available.iter().map(|x| x.name.as_str()).collect();
-        let missing: BTreeSet<_> = names
-            .iter()
-            .filter(|s| !known.contains(s.as_str()))
-            .collect();
-        ensure!(
-            missing.is_empty(),
-            "Unknown services: {}",
-            missing
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        validate_selection(names, &available)?;
         Ok(available
             .into_iter()
             .filter(|s| names.is_empty() && !s.fixture || names.contains(&s.name))
@@ -444,51 +467,51 @@ impl<R: Runner> Local<R> {
             "The local launcher preserves development volumes; use generic Compose elsewhere"
         );
         let project = format!("{PROJECT_PREFIX}-{env}-{}", service.name);
-        let mut parts = args(&[
-            "docker",
-            "compose",
-            "--project-name",
-            &project,
-            "--env-file",
-        ]);
-        parts.push(self.runtime().display().to_string());
+        let mut parts = args(&["docker", "compose", "--project-name", &project]);
+        append_path_argument(&mut parts, "--env-file", &self.runtime());
         let identity = self.state.join("identity.env");
         if identity.is_file() {
-            parts.push("--env-file".into());
-            parts.push(identity.display().to_string());
+            append_path_argument(&mut parts, "--env-file", &identity);
         }
-        parts.push("--file".into());
-        parts.push(service.compose.display().to_string());
+        append_path_argument(&mut parts, "--file", &service.compose);
         let local = service.compose.with_file_name("docker-compose.local.yaml");
         if !service.fixture && local.is_file() {
-            parts.push("--file".into());
-            parts.push(local.display().to_string());
+            append_path_argument(&mut parts, "--file", &local);
         }
         Ok(parts)
     }
     pub fn compose_action(&self, service: &LocalService, argv: &[&str]) -> Result<()> {
         ensure!(!argv.is_empty(), "Missing Docker Compose action");
         if argv[0] != "stop" {
-            for path in [self.runtime(), self.state.join("identity.env")] {
-                if path.is_file() {
-                    validate_inputs(&path)?;
-                }
-            }
+            self.validate_runtime_paths()?;
         }
         let mut command = self.compose_command(service)?;
         command.extend(argv.iter().map(|s| (*s).to_string()));
         if service.name == "gateway" && argv[0] != "stop" {
-            let pat = self.state.join("zitadel-bootstrap/admin.pat");
-            ensure!(
-                pat.is_file(),
-                "Start isolated identity fixture before Gateway"
-            );
-            let token = fs::read_to_string(pat)?;
-            self.runner
-                .run(&command, &[("OIDC_PROVISIONING_TOKEN", token.trim())])
+            self.run_gateway_command(&command)
         } else {
             self.runner.run(&command, &[])
         }
+    }
+
+    fn validate_runtime_paths(&self) -> Result<()> {
+        for path in [self.runtime(), self.state.join("identity.env")] {
+            if path.is_file() {
+                validate_inputs(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_gateway_command(&self, command: &[String]) -> Result<()> {
+        let pat = self.state.join("zitadel-bootstrap/admin.pat");
+        ensure!(
+            pat.is_file(),
+            "Start isolated identity fixture before Gateway"
+        );
+        let token = fs::read_to_string(pat)?;
+        self.runner
+            .run(command, &[("OIDC_PROVISIONING_TOKEN", token.trim())])
     }
     fn check_docker_active(&self, filters: &[String]) -> Result<bool> {
         let mut cmd = args(&["docker", "ps"]);
@@ -519,58 +542,59 @@ impl<R: Runner> Local<R> {
         Ok(())
     }
     pub fn require_replaced_writers_stopped(&self, names: &[String]) -> Result<()> {
-        let projects = self
-            .config
-            .get("replaced_projects")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let services = self
-            .config
-            .get("replaced_services")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        ensure!(projects.is_object(), "Invalid local replacement projects");
-        ensure!(services.is_object(), "Invalid local replacement services");
+        let projects = config_mapping(
+            &self.config,
+            "replaced_projects",
+            "Invalid local replacement projects",
+        )?;
+        let services = config_mapping(
+            &self.config,
+            "replaced_services",
+            "Invalid local replacement services",
+        )?;
         for name in names {
             let previous = projects.get(name).cloned().unwrap_or_else(|| json!([]));
-            for item in previous
-                .as_array()
-                .context("Invalid local replacement project identities")?
-            {
-                let project = item
-                    .as_str()
-                    .context("Invalid local replacement project identities")?;
-                if self
-                    .check_docker_active(&[format!("label=com.docker.compose.project={project}")])?
-                {
-                    bail!("Stop {project} before starting replacement {name} owner");
-                }
-            }
+            self.require_previous_projects_stopped(name, &previous)?;
             let previous = services.get(name).cloned().unwrap_or_else(|| json!([]));
-            for item in previous
-                .as_array()
-                .context("Invalid previous service identities")?
-            {
-                let project = item["project"]
-                    .as_str()
-                    .filter(|x| !x.is_empty())
-                    .context("Invalid previous service identity")?;
-                let service = item["service"]
-                    .as_str()
-                    .filter(|x| !x.is_empty())
-                    .context("Invalid previous service identity")?;
-                if self.check_docker_active(&[
-                    format!("label=com.docker.compose.project={project}"),
-                    format!("label=com.docker.compose.service={service}"),
-                ])? {
-                    bail!(
-                        "Stop the previous {service} container before starting its replacement in {name}"
-                    );
-                }
+            self.require_previous_services_stopped(name, &previous)?;
+        }
+        Ok(())
+    }
+
+    fn require_previous_projects_stopped(&self, name: &str, previous: &Value) -> Result<()> {
+        for item in previous
+            .as_array()
+            .context("Invalid local replacement project identities")?
+        {
+            let project = item
+                .as_str()
+                .context("Invalid local replacement project identities")?;
+            if self.check_docker_active(&[format!("label=com.docker.compose.project={project}")])? {
+                bail!("Stop {project} before starting replacement {name} owner");
             }
         }
         Ok(())
     }
+
+    fn require_previous_services_stopped(&self, name: &str, previous: &Value) -> Result<()> {
+        for item in previous
+            .as_array()
+            .context("Invalid previous service identities")?
+        {
+            let project = previous_identity(&item["project"])?;
+            let service = previous_identity(&item["service"])?;
+            if self.check_docker_active(&[
+                format!("label=com.docker.compose.project={project}"),
+                format!("label=com.docker.compose.service={service}"),
+            ])? {
+                bail!(
+                    "Stop the previous {service} container before starting its replacement in {name}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn networks(&self) -> Result<()> {
         let env = compose_environment(&self.runtime())?;
         let name = format!("{PROJECT_PREFIX}-{env}-private");
@@ -578,22 +602,27 @@ impl<R: Runner> Local<R> {
             .runner
             .success(&args(&["docker", "network", "inspect", &name]))?
         {
-            self.runner.run(
-                &args(&[
-                    "docker",
-                    "network",
-                    "create",
-                    "--label",
-                    "briareus.version=1",
-                    "--label",
-                    &format!("deployment.environment={env}"),
-                    &name,
-                ]),
-                &[],
-            )?;
+            self.create_network(&name, &env)?;
         }
         Ok(())
     }
+
+    fn create_network(&self, name: &str, env: &str) -> Result<()> {
+        self.runner.run(
+            &args(&[
+                "docker",
+                "network",
+                "create",
+                "--label",
+                "briareus.version=1",
+                "--label",
+                &format!("deployment.environment={env}"),
+                name,
+            ]),
+            &[],
+        )
+    }
+
     pub fn bootstrap_identity(&self) -> Result<()> {
         let identity = self.state.join("identity.env");
         let issuer = if identity.is_file() {
@@ -647,18 +676,23 @@ impl<R: Runner> Local<R> {
             _ => 3,
         });
         for service in services {
-            if service.name == "server" {
-                self.prepare_local_server_home(&service)?;
-            }
-            let timeout = if service.name == "dependencies" || service.fixture {
-                "300"
-            } else {
-                "180"
-            };
-            self.compose_action(&service, &["up", "-d", "--wait", "--wait-timeout", timeout])?;
+            self.start_service(&service)?;
         }
         Ok(())
     }
+
+    fn start_service(&self, service: &LocalService) -> Result<()> {
+        if service.name == "server" {
+            self.prepare_local_server_home(service)?;
+        }
+        let timeout = if service.name == "dependencies" || service.fixture {
+            "300"
+        } else {
+            "180"
+        };
+        self.compose_action(service, &["up", "-d", "--wait", "--wait-timeout", timeout])
+    }
+
     pub fn stop(&self, names: &[String]) -> Result<()> {
         for service in self.selected(names)? {
             self.compose_action(&service, &["stop"])?;
@@ -674,19 +708,7 @@ impl<R: Runner> Local<R> {
     pub fn status(&self) -> Result<()> {
         let env = compose_environment(&self.runtime())?;
         for service in self.available()? {
-            let name = format!("{PROJECT_PREFIX}-{env}-{}", service.name);
-            self.runner.run(
-                &args(&[
-                    "docker",
-                    "ps",
-                    "-a",
-                    "--filter",
-                    &format!("label=com.docker.compose.project={name}"),
-                    "--format",
-                    "{{.Names}}\t{{.Status}}",
-                ]),
-                &[],
-            )?;
+            self.status_for(&format!("{PROJECT_PREFIX}-{env}-{}", service.name))?;
         }
         println!(
             "Dependencies are one deployment with three containers. ZITADEL is external; identity-test is an optional isolated test fixture outside the Briareus network."
@@ -694,7 +716,22 @@ impl<R: Runner> Local<R> {
         Ok(())
     }
 
-    pub fn prepare_local_server_home(&self, service: &LocalService) -> Result<()> {
+    fn status_for(&self, name: &str) -> Result<()> {
+        self.runner.run(
+            &args(&[
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                &format!("label=com.docker.compose.project={name}"),
+                "--format",
+                "{{.Names}}\t{{.Status}}",
+            ]),
+            &[],
+        )
+    }
+
+    fn home_volume_names(&self) -> Result<(String, String)> {
         let values = runtime_values(&self.runtime())?;
         let workspace = std::env::var("BRIAREUS_LOCAL_WORKSPACE_VOLUME")
             .ok()
@@ -709,6 +746,11 @@ impl<R: Runner> Local<R> {
             valid.is_match(&workspace) && valid.is_match(&legacy),
             "Invalid local workspace or legacy home volume name"
         );
+        Ok((workspace, legacy))
+    }
+
+    pub fn prepare_local_server_home(&self, service: &LocalService) -> Result<()> {
+        let (workspace, legacy) = self.home_volume_names()?;
         let volumes =
             self.runner
                 .output(&args(&["docker", "volume", "ls", "--format", "{{.Name}}"]))?;
@@ -717,41 +759,77 @@ impl<R: Runner> Local<R> {
             names.contains(workspace.as_str()),
             "Start local Dependencies to create the workspace volume first"
         );
-        let image = "briareus-v1-server:local";
-        if !self
-            .runner
-            .success(&args(&["docker", "image", "inspect", image]))?
-        {
-            self.compose_action(service, &["build"])?;
-        }
+        self.ensure_local_server_image(service)?;
         let mode = if names.contains(legacy.as_str()) {
             "legacy"
         } else {
             "fresh"
         };
-        let script = HOME_PREFLIGHT;
-        self.runner.run(
-            &args(&[
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--user",
-                "0:0",
-                "--mount",
-                &format!("type=volume,source={workspace},target=/workspace,volume-nocopy"),
-                "--entrypoint",
-                "/bin/sh",
-                image,
-                "-ec",
-                script,
-                "home-preflight",
-                mode,
-            ]),
-            &[],
-        )
+        self.runner.run(&home_preflight_args(&workspace, mode), &[])
     }
+
+    fn ensure_local_server_image(&self, service: &LocalService) -> Result<()> {
+        if !self
+            .runner
+            .success(&args(&["docker", "image", "inspect", LOCAL_SERVER_IMAGE]))?
+        {
+            self.compose_action(service, &["build"])?;
+        }
+        Ok(())
+    }
+}
+
+const LOCAL_SERVER_IMAGE: &str = "briareus-v1-server:local";
+
+fn home_preflight_args(workspace: &str, mode: &str) -> Vec<String> {
+    args(&[
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        "--mount",
+        &format!("type=volume,source={workspace},target=/workspace,volume-nocopy"),
+        "--entrypoint",
+        "/bin/sh",
+        LOCAL_SERVER_IMAGE,
+        "-ec",
+        HOME_PREFLIGHT,
+        "home-preflight",
+        mode,
+    ])
+}
+
+fn previous_identity(value: &Value) -> Result<&str> {
+    value
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .context("Invalid previous service identity")
+}
+
+fn append_path_argument(parts: &mut Vec<String>, option: &str, path: &Path) {
+    parts.push(option.into());
+    parts.push(path.display().to_string());
+}
+
+fn validate_selection(names: &[String], available: &[LocalService]) -> Result<()> {
+    let known: BTreeSet<_> = available.iter().map(|x| x.name.as_str()).collect();
+    let missing: BTreeSet<_> = names
+        .iter()
+        .filter(|s| !known.contains(s.as_str()))
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "Unknown services: {}",
+        missing
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(())
 }
 
 // This command is the same in-container filesystem preflight previously run by the
@@ -886,33 +964,36 @@ mod tests {
             "OTLP_BEARER_TOKEN",
             "ZITADEL_ISSUER_URL",
         ] {
-            fs::write(
-                &path,
-                format!("{key}=fixture\nBRIAREUS_SERVICE_TOKEN=unchanged\n"),
-            )
-            .unwrap();
-            let before = fs::read(&path).unwrap();
-            assert!(
-                ensure_deployment_environment(&path)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(key)
-            );
-            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_retired_key_unchanged(&path, key);
         }
-        fs::write(&path, "DEPLOYMENT_ENVIRONMENT=local\n").unwrap();
-        let before = fs::read(&path).unwrap();
-        assert!(ensure_deployment_environment(&path).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(
-            preserve_configuration(
-                &path,
-                &json!({"environment_aliases":{"old":"new"}}),
-                &local.state
-            )
-            .is_err()
-        );
+        assert_invalid_environment_unchanged(&path, &local.state);
     }
+
+    fn assert_invalid_environment_unchanged(path: &Path, state: &Path) {
+        fs::write(path, "DEPLOYMENT_ENVIRONMENT=local\n").unwrap();
+        let before = fs::read(path).unwrap();
+        assert!(ensure_deployment_environment(path).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+        let config = json!({"environment_aliases":{"old":"new"}});
+        assert!(preserve_configuration(path, &config, state).is_err());
+    }
+
+    fn assert_retired_key_unchanged(path: &Path, key: &str) {
+        fs::write(
+            path,
+            format!("{key}=fixture\nBRIAREUS_SERVICE_TOKEN=unchanged\n"),
+        )
+        .unwrap();
+        let before = fs::read(path).unwrap();
+        assert!(
+            ensure_deployment_environment(path)
+                .unwrap_err()
+                .to_string()
+                .contains(key)
+        );
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
     #[test]
     fn private_state_does_not_escape_ignored_local_root() {
         let (dir, _) = fixture();
@@ -945,12 +1026,7 @@ mod tests {
     #[test]
     fn initial_private_state_is_idempotent_and_does_not_replace_existing_tokens() {
         let (_dir, local) = fixture();
-        fs::create_dir_all(local.root.join("tests/fixtures/zitadel")).unwrap();
-        fs::write(
-            local.root.join("tests/fixtures/zitadel/routes.yaml"),
-            "host: auth.briareus.localhost\n",
-        )
-        .unwrap();
+        write_test_routes(&local.root);
         local.init().unwrap();
         let path = local.runtime();
         let before = fs::read(&path).unwrap();
@@ -960,7 +1036,20 @@ mod tests {
         );
         local.init().unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
-        let values = runtime_values(&path).unwrap();
+        assert_initial_credentials(&local, &path);
+    }
+
+    fn write_test_routes(root: &Path) {
+        fs::create_dir_all(root.join("tests/fixtures/zitadel")).unwrap();
+        fs::write(
+            root.join("tests/fixtures/zitadel/routes.yaml"),
+            "host: auth.briareus.localhost\n",
+        )
+        .unwrap();
+    }
+
+    fn assert_initial_credentials(local: &Local<Fake>, path: &Path) {
+        let values = runtime_values(path).unwrap();
         assert!(!values["BRIAREUS_SERVICE_TOKEN"].is_empty());
         assert!(!values["BRIAREUS_ENCRYPTION_KEY"].is_empty());
         assert!(!values.contains_key("CONTROL_PANEL_ENCRYPTION_KEY"));
@@ -971,6 +1060,7 @@ mod tests {
                 .contains("auth.briareus.localhost")
         );
     }
+
     #[test]
     fn known_previous_writer_blocks_start_without_running_new_containers() {
         let (dir, mut local) = fixture();
@@ -1027,14 +1117,18 @@ mod tests {
         );
         let command = local.compose_command(&service).unwrap();
         assert!(command.contains(&"briareus-v1-development-control-panel-api".into()));
+        assert_invalid_config_still_stops(&local, &service);
+    }
+
+    fn assert_invalid_config_still_stops(local: &Local<Fake>, service: &LocalService) {
         let before = local.runner.calls.lock().unwrap().len();
         assert!(
             local
-                .compose_action(&service, &["config", "--quiet"])
+                .compose_action(service, &["config", "--quiet"])
                 .is_err()
         );
         assert_eq!(local.runner.calls.lock().unwrap().len(), before);
-        local.compose_action(&service, &["stop"]).unwrap();
+        local.compose_action(service, &["stop"]).unwrap();
         assert!(
             local
                 .runner
@@ -1075,6 +1169,11 @@ mod tests {
         );
         local.prepare_local_server_home(&server).unwrap();
         let calls = local.runner.calls.lock().unwrap();
+        assert_legacy_preflight_command(&calls);
+        assert_home_preflight_guards();
+    }
+
+    fn assert_legacy_preflight_command(calls: &[CommandLog]) {
         assert!(calls.iter().any(|(args, _)| args.contains(
             &"type=volume,source=existing-workspace,target=/workspace,volume-nocopy".into()
         )));
@@ -1084,6 +1183,9 @@ mod tests {
                 .any(|(args, _)| args.iter().any(|p| p == "--network")
                     && args.last().is_some_and(|p| p == "legacy"))
         );
+    }
+
+    fn assert_home_preflight_guards() {
         assert!(HOME_PREFLIGHT.contains("Migrate the existing terminal-home volume"));
         assert!(HOME_PREFLIGHT.contains("Migrate the existing home/agent subpath"));
         assert!(HOME_PREFLIGHT.contains("/workspace/caches/server/data"));

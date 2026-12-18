@@ -26,10 +26,11 @@ The Server binary's native wire contract uses a **disposable real PostgreSQL**
 owner-policy fixture even when other services are tested with SQLite. Provide
 `BRIAREUS_TEST_PG_BIN_DIR` (directory containing `initdb` and `pg_ctl`) or
 an installed `pg_config` on PATH; no production DB credentials are used.
-The native gate owns source/index SHA-256 fingerprints, atomic receipts and
-both Git hooks. Receipts from the former Python gate are not accepted.
-The hooks require an exact full-suite receipt for the selected database
-backend and never bootstrap the Python environment themselves.
+The native gate owns source/index SHA-256 fingerprints and atomic receipts.
+[Pre-commit checks staged Rust](staged-rust.md) offline and does not check for
+a full-suite receipt. Pre-push still requires the exact full-suite receipt
+for the selected database backend; it does not run the suite automatically.
+Remote CI is unchanged. Receipts from the former Python gate are not accepted.
 
 For isolated Rust component development, run:
 

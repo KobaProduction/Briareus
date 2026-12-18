@@ -121,15 +121,7 @@ mod tests {
     fn redact_before_pagination() {
         let input = json!({"logs":"API_TOKEN=\"with spaces\"\nAuthorization: Bearer synthetic-value\nhttps://user:pass@example.test\nfixture-secret\nошибка 🚀"});
         let value = page(&input, "fixture-secret", Some(0), 10000).unwrap();
-        let s = value["logs"].as_str().unwrap();
-        for secret in [
-            "with spaces",
-            "synthetic-value",
-            "user:pass",
-            "fixture-secret",
-        ] {
-            assert!(!s.contains(secret));
-        }
+        assert_synthetic_secrets_redacted(value["logs"].as_str().unwrap());
         assert_eq!(
             page(&input, "fixture-secret", None, 1).unwrap()["logs"],
             "🚀"
@@ -139,5 +131,16 @@ mod tests {
             "not_returned"
         );
         assert!(page(&input, "", Some(-1), 100).is_err());
+    }
+
+    fn assert_synthetic_secrets_redacted(logs: &str) {
+        for secret in [
+            "with spaces",
+            "synthetic-value",
+            "user:pass",
+            "fixture-secret",
+        ] {
+            assert!(!logs.contains(secret));
+        }
     }
 }

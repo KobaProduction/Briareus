@@ -65,50 +65,54 @@ struct TestKey {
     public: Value,
     kid: String,
 }
+fn generate_rsa(alg: &str) -> (Signer, Value) {
+    let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+    let encoding = EncodingKey::from_rsa_der(private.to_pkcs1_der().unwrap().as_bytes());
+    let algo = match alg {
+        "RS256" => Algorithm::RS256,
+        "RS384" => Algorithm::RS384,
+        _ => Algorithm::RS512,
+    };
+    let pubkey = private.to_public_key();
+    (
+        Signer::Rsa(encoding, algo),
+        json!({
+            "kty":"RSA", "n":URL_SAFE_NO_PAD.encode(pubkey.n().to_bytes_be()),
+            "e":URL_SAFE_NO_PAD.encode(pubkey.e().to_bytes_be())
+        }),
+    )
+}
+
+fn generate_ec(alg: &'static str) -> (Signer, Value) {
+    let (curve, name, size): (&'static EcdsaSigningAlgorithm, &str, usize) = match alg {
+        "ES256" => (&ECDSA_P256_SHA256_FIXED_SIGNING, "P-256", 32),
+        "ES384" => (&ECDSA_P384_SHA384_FIXED_SIGNING, "P-384", 48),
+        _ => (&ECDSA_P521_SHA512_FIXED_SIGNING, "P-521", 66),
+    };
+    let signer = EcdsaKeyPair::generate(curve).unwrap();
+    let point = signer.public_key().as_ref();
+    assert_eq!(point.len(), 1 + 2 * size);
+    let public = json!({
+        "kty":"EC", "crv":name,
+        "x":URL_SAFE_NO_PAD.encode(&point[1..size+1]),
+        "y":URL_SAFE_NO_PAD.encode(&point[size+1..]),
+    });
+    (Signer::Ec(signer, alg), public)
+}
+
+fn generate_ed() -> (Signer, Value) {
+    let signer = Ed25519KeyPair::generate().unwrap();
+    let point = signer.public_key().as_ref();
+    let public = json!({"kty":"OKP", "crv":"Ed25519", "x":URL_SAFE_NO_PAD.encode(point)});
+    (Signer::Ed(signer), public)
+}
+
 impl TestKey {
     fn generate(alg: &'static str, kid: &str) -> Self {
         let (signer, mut public) = match alg {
-            "RS256" | "RS384" | "RS512" => {
-                let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-                let encoding =
-                    EncodingKey::from_rsa_der(private.to_pkcs1_der().unwrap().as_bytes());
-                let algo = match alg {
-                    "RS256" => Algorithm::RS256,
-                    "RS384" => Algorithm::RS384,
-                    _ => Algorithm::RS512,
-                };
-                let pubkey = private.to_public_key();
-                (
-                    Signer::Rsa(encoding, algo),
-                    json!({
-                        "kty":"RSA", "n":URL_SAFE_NO_PAD.encode(pubkey.n().to_bytes_be()),
-                        "e":URL_SAFE_NO_PAD.encode(pubkey.e().to_bytes_be())
-                    }),
-                )
-            }
-            "ES256" | "ES384" | "ES512" => {
-                let (curve, name, size): (&'static EcdsaSigningAlgorithm, &str, usize) = match alg {
-                    "ES256" => (&ECDSA_P256_SHA256_FIXED_SIGNING, "P-256", 32),
-                    "ES384" => (&ECDSA_P384_SHA384_FIXED_SIGNING, "P-384", 48),
-                    _ => (&ECDSA_P521_SHA512_FIXED_SIGNING, "P-521", 66),
-                };
-                let signer = EcdsaKeyPair::generate(curve).unwrap();
-                let point = signer.public_key().as_ref();
-                assert_eq!(point.len(), 1 + 2 * size);
-                let public = json!({
-                    "kty":"EC", "crv":name,
-                    "x":URL_SAFE_NO_PAD.encode(&point[1..size+1]),
-                    "y":URL_SAFE_NO_PAD.encode(&point[size+1..]),
-                });
-                (Signer::Ec(signer, alg), public)
-            }
-            "EdDSA" => {
-                let signer = Ed25519KeyPair::generate().unwrap();
-                let point = signer.public_key().as_ref();
-                let public =
-                    json!({"kty":"OKP", "crv":"Ed25519", "x":URL_SAFE_NO_PAD.encode(point)});
-                (Signer::Ed(signer), public)
-            }
+            "RS256" | "RS384" | "RS512" => generate_rsa(alg),
+            "ES256" | "ES384" | "ES512" => generate_ec(alg),
+            "EdDSA" => generate_ed(),
             other => panic!("unsupported synthetic algorithm: {other}"),
         };
         public["kid"] = json!(kid);
@@ -238,6 +242,82 @@ impl Drop for Hand {
     }
 }
 
+type GatewaySettings<'a> = (&'a str, &'a str, bool);
+
+fn start_gateway_process(
+    issuer: &Issuer,
+    hand: &Hand,
+    settings: GatewaySettings<'_>,
+    home: &std::path::Path,
+    port: u16,
+) -> Child {
+    let (algorithm, organization, identity) = settings;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"));
+    command.env_clear().envs(base_env(home, port));
+    command.envs(oidc_env(issuer, hand, algorithm, organization));
+    if identity {
+        command.env("BRIAREUS_SERVICE_TOKEN", SERVICE_TOKEN);
+        command.env("OIDC_CLIENT_ID", "fixture-panel-client");
+    }
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn base_env(home: &std::path::Path, port: u16) -> [(&'static str, String); 8] {
+    [
+        ("GATEWAY_TEST_MODE", "true".into()),
+        ("BIND_HOST", "127.0.0.1".into()),
+        ("PORT", port.to_string()),
+        ("BRIAREUS_NODE_ID", ROLE.into()),
+        ("DEPLOYMENT_ENVIRONMENT", "test".into()),
+        ("HOME", home.to_string_lossy().to_string()),
+        ("CONTROL_PANEL_URL", "http://127.0.0.1:1".into()),
+        ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".into()),
+    ]
+}
+
+fn oidc_env(
+    issuer: &Issuer,
+    hand: &Hand,
+    algorithm: &str,
+    organization: &str,
+) -> [(&'static str, String); 7] {
+    [
+        ("OIDC_ISSUER_URL", issuer.url().into()),
+        ("OIDC_AUDIENCE", AUDIENCE.into()),
+        ("SERVICE_URL_GATEWAY", PUBLIC_ORIGIN.into()),
+        ("OIDC_TOKEN_VERIFICATION", "jwt".into()),
+        ("OIDC_ROLES_ORGANIZATION_ID", organization.into()),
+        ("OIDC_JWT_ALGORITHMS", algorithm.into()),
+        (
+            "GATEWAY_TEST_TARGETS_JSON",
+            json!({"signoz":hand.url}).to_string(),
+        ),
+    ]
+}
+
+fn gateway_client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap()
+}
+
+async fn gateway_is_ready(gateway: &Gateway) -> bool {
+    gateway
+        .http
+        .get(format!("{}/health", gateway.url))
+        .header("host", PUBLIC_HOST)
+        .send()
+        .await
+        .is_ok_and(|response| response.status() == StatusCode::OK)
+}
+
 struct Gateway {
     proc: Child,
     home: PathBuf,
@@ -256,64 +336,27 @@ impl Gateway {
         let home =
             std::env::temp_dir().join(format!("briareus-oidc-native-{}-{p}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
-        let mut vars = vec![
-            ("GATEWAY_TEST_MODE", "true".to_owned()),
-            ("BIND_HOST", "127.0.0.1".to_owned()),
-            ("PORT", p.to_string()),
-            ("BRIAREUS_NODE_ID", ROLE.to_owned()),
-            ("DEPLOYMENT_ENVIRONMENT", "test".to_owned()),
-            ("HOME", home.to_string_lossy().to_string()),
-            ("CONTROL_PANEL_URL", "http://127.0.0.1:1".to_owned()),
-            ("CONTROL_PANEL_UI_URL", "http://127.0.0.1:1".to_owned()),
-            ("OIDC_ISSUER_URL", issuer.url().to_owned()),
-            ("OIDC_AUDIENCE", AUDIENCE.to_owned()),
-            ("SERVICE_URL_GATEWAY", PUBLIC_ORIGIN.to_owned()),
-            ("OIDC_TOKEN_VERIFICATION", "jwt".to_owned()),
-            ("OIDC_ROLES_ORGANIZATION_ID", organization.to_owned()),
-            ("OIDC_JWT_ALGORITHMS", algorithm.to_owned()),
-            (
-                "GATEWAY_TEST_TARGETS_JSON",
-                json!({"signoz":hand.url}).to_string(),
-            ),
-        ];
-        if identity {
-            vars.push(("BRIAREUS_SERVICE_TOKEN", SERVICE_TOKEN.to_owned()));
-            vars.push(("OIDC_CLIENT_ID", "fixture-panel-client".to_owned()));
-        }
-        let proc = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"))
-            .env_clear()
-            .envs(vars)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let http = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()
-            .unwrap();
+        let settings = (algorithm, organization, identity);
+        let proc = start_gateway_process(issuer, hand, settings, &home, p);
         let mut gateway = Self {
             proc,
             home,
             url: format!("http://127.0.0.1:{p}"),
-            http,
+            http: gateway_client(),
         };
+        gateway.wait_for_health().await;
+        gateway
+    }
+
+    async fn wait_for_health(&mut self) {
         let since = Instant::now();
         loop {
             assert!(
-                gateway.proc.try_wait().unwrap().is_none(),
+                self.proc.try_wait().unwrap().is_none(),
                 "Gateway exited before OIDC readiness"
             );
-            if let Ok(resp) = gateway
-                .http
-                .get(format!("{}/health", gateway.url))
-                .header("host", PUBLIC_HOST)
-                .send()
-                .await
-                && resp.status() == StatusCode::OK
-            {
-                return gateway;
+            if gateway_is_ready(self).await {
+                return;
             }
             assert!(
                 since.elapsed() < Duration::from_secs(10),
@@ -322,6 +365,7 @@ impl Gateway {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
+
     fn private(&self, path: &str) -> reqwest::RequestBuilder {
         self.http
             .post(format!("{}{path}", self.url))
@@ -381,7 +425,18 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
     let issuer = Issuer::start("RS256").await;
     let hand = Hand::start().await;
     let gateway = Gateway::start(&issuer, &hand, "RS256", "", true).await;
-    let claims = overrides(
+    let claims = private_claims(&issuer);
+    let token = issuer.token(&claims);
+    assert_private_metadata(&gateway).await;
+    assert_private_projection(&gateway, &token, &claims).await;
+    assert_browser_admission(&gateway).await;
+    assert_private_transport_denials(&gateway, &token).await;
+    assert_private_claim_denials(&gateway, &issuer, &claims).await;
+    assert_wrong_service(&gateway).await;
+}
+
+fn private_claims(issuer: &Issuer) -> Value {
+    overrides(
         &issuer.claims(),
         json!({
             "client_id":"external-client", "roles":[ROLE,"viewer"],
@@ -389,8 +444,10 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
             "scope":"openid profile","private_claim":"must-not-cross-boundary",
             "exp":now()+120,
         }),
-    );
-    let token = issuer.token(&claims);
+    )
+}
+
+async fn assert_private_metadata(gateway: &Gateway) {
     let metadata = gateway
         .http
         .get(format!("{}/internal/identity/v1/metadata", gateway.url))
@@ -406,7 +463,10 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
             "version":1,"node_id":ROLE,"public_origin":PUBLIC_ORIGIN
         })
     );
-    let proof = gateway.verify(&token).await;
+}
+
+async fn assert_private_projection(gateway: &Gateway, token: &str, claims: &Value) {
+    let proof = gateway.verify(token).await;
     assert_eq!(proof.status(), StatusCode::OK);
     assert_eq!(
         proof.json::<Value>().await.unwrap(),
@@ -417,36 +477,31 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
             "client_id":"external-client","expires_at":claims["exp"]
         })
     );
-    assert_eq!(
-        gateway
-            .http
-            .get(format!("{}/api/identity/config", gateway.url))
-            .header("host", PUBLIC_HOST)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        gateway
-            .http
-            .get(format!("{}/api/identity/session", gateway.url))
-            .header("host", PUBLIC_HOST)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let login = gateway
+}
+
+async fn identity_get(gateway: &Gateway, path: &str) -> Response {
+    gateway
         .http
-        .get(format!("{}/api/identity/login", gateway.url))
+        .get(format!("{}{path}", gateway.url))
         .header("host", PUBLIC_HOST)
         .send()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn assert_browser_admission(gateway: &Gateway) {
+    let config = identity_get(gateway, "/api/identity/config").await;
+    assert_eq!(config.status(), StatusCode::NOT_FOUND);
+    let session = identity_get(gateway, "/api/identity/session").await;
+    assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+    let login = identity_get(gateway, "/api/identity/login").await;
     assert_eq!(login.status(), StatusCode::SEE_OTHER);
+    assert_browser_redirect(&login);
+    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
+}
+
+fn assert_browser_redirect(login: &Response) {
     let location = login.headers().get("location").unwrap().to_str().unwrap();
     let url = url::Url::parse(location).unwrap();
     let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -463,31 +518,27 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
         Some("S256")
     );
     assert!(!location.contains("s3cret"));
-    let cookie = login.headers().get("set-cookie").unwrap().to_str().unwrap();
-    assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
-    let route = format!("{}/internal/identity/v1/verify", gateway.url);
+}
+
+async fn verify_without_service_auth(gateway: &Gateway, host: &str, token: &str) -> StatusCode {
+    gateway
+        .http
+        .post(format!("{}/internal/identity/v1/verify", gateway.url))
+        .header("host", host)
+        .json(&json!({"token":token}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn assert_private_transport_denials(gateway: &Gateway, token: &str) {
     assert_eq!(
-        gateway
-            .http
-            .post(&route)
-            .header("host", PUBLIC_HOST)
-            .json(&json!({"token":token}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        verify_without_service_auth(gateway, PUBLIC_HOST, token).await,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        gateway
-            .http
-            .post(&route)
-            .header("host", PRIVATE_HOST)
-            .json(&json!({"token":token}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        verify_without_service_auth(gateway, PRIVATE_HOST, token).await,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
@@ -500,6 +551,9 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
             .status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+async fn assert_private_claim_denials(gateway: &Gateway, issuer: &Issuer, claims: &Value) {
     for (patch, expected) in [
         (json!({"aud":"other"}), StatusCode::UNAUTHORIZED),
         (json!({"roles":["other"]}), StatusCode::FORBIDDEN),
@@ -507,12 +561,15 @@ async fn private_identity_authorizes_only_exact_service_boundary_and_projects_ve
     ] {
         assert_eq!(
             gateway
-                .verify(&issuer.token(&overrides(&claims, patch)))
+                .verify(&issuer.token(&overrides(claims, patch)))
                 .await
                 .status(),
             expected
         );
     }
+}
+
+async fn assert_wrong_service(gateway: &Gateway) {
     let wrong = gateway
         .http
         .get(format!("{}/internal/identity/v1/metadata", gateway.url))
@@ -530,96 +587,115 @@ async fn public_resource_metadata_and_jwt_claims_are_enforced_for_both_node_role
     let hand = Hand::start().await;
     for org in ["", "fixture-org"] {
         let gateway = Gateway::start(&issuer, &hand, "RS256", org, false).await;
-        let roles_key = "urn:zitadel:iam:org:project:fixture-project:roles";
-        let mut base = issuer.claims();
-        if !org.is_empty() {
-            base.as_object_mut().unwrap().remove("roles");
-            base[roles_key] = json!({ROLE:{org:AUDIENCE}});
-        }
-        let scopes = if org.is_empty() {
-            vec!["openid", "profile", "email", "offline_access"]
-        } else {
-            vec![
-                "openid",
-                "profile",
-                "email",
-                "offline_access",
-                "urn:zitadel:iam:org:projects:roles",
-                "urn:zitadel:iam:org:project:id:fixture-project:aud",
-            ]
-        };
-        let resource = format!("{PUBLIC_ORIGIN}{RESOURCE}");
-        let meta = gateway
-            .http
-            .get(format!(
-                "{}/.well-known/oauth-protected-resource{RESOURCE}",
-                gateway.url
-            ))
-            .header("host", PUBLIC_HOST)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(meta.status(), StatusCode::OK);
-        assert_eq!(
-            meta.json::<Value>().await.unwrap(),
-            json!({
-                "resource":resource,"authorization_servers":[issuer.url()],
-                "scopes_supported":scopes,"bearer_methods_supported":["header"],
-                "resource_name":"Briareus SigNoz"
-            })
-        );
-        let challenge = gateway
-            .http
-            .get(format!("{}{RESOURCE}", gateway.url))
-            .header("host", PUBLIC_HOST)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(challenge.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            challenge
-                .headers()
-                .get("www-authenticate")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            format!(
-                "Bearer scope=\"{}\", resource_metadata=\"{PUBLIC_ORIGIN}/.well-known/oauth-protected-resource{RESOURCE}\"",
-                scopes.join(" ")
-            )
-        );
-        let wrong_role = if org.is_empty() {
-            json!({"roles":["access"]})
-        } else {
-            json!({roles_key:{ROLE:{"other-org":AUDIENCE}}})
-        };
-        for (case, patch, accepted) in [
-            ("valid", json!({}), true),
-            ("expired", json!({"exp":now()-10}), false),
-            ("future_nbf", json!({"nbf":now()+300}), false),
-            ("future_iat", json!({"iat":now()+300}), false),
-            (
-                "wrong_issuer",
-                json!({"iss":"https://untrusted.invalid"}),
-                false,
-            ),
-            ("wrong_audience", json!({"aud":"different-project"}), false),
-            ("wrong_role", wrong_role, false),
-            ("wrong_azp", json!({"azp":"different-client"}), false),
-            ("no_client", json!({"client_id":null}), false),
-        ] {
-            let response = gateway
-                .public(Some(&issuer.token(&overrides(&base, patch))))
-                .await;
-            let expected = if case == "wrong_role" {
-                StatusCode::FORBIDDEN
-            } else if accepted {
-                StatusCode::OK
-            } else {
-                StatusCode::UNAUTHORIZED
-            };
-            assert_eq!(response.status(), expected, "{org} {case}");
-        }
+        let base = public_claims(&issuer, org);
+        let scopes = public_scopes(org);
+        assert_resource_metadata(&gateway, &issuer, &scopes).await;
+        assert_public_challenge(&gateway, &scopes).await;
+        assert_public_claims(&gateway, &issuer, &base, org).await;
+    }
+}
+
+const ROLE_CLAIM: &str = "urn:zitadel:iam:org:project:fixture-project:roles";
+
+fn public_claims(issuer: &Issuer, org: &str) -> Value {
+    let mut base = issuer.claims();
+    if !org.is_empty() {
+        base.as_object_mut().unwrap().remove("roles");
+        base[ROLE_CLAIM] = json!({ROLE:{org:AUDIENCE}});
+    }
+    base
+}
+
+fn public_scopes(org: &str) -> Vec<&'static str> {
+    if org.is_empty() {
+        vec!["openid", "profile", "email", "offline_access"]
+    } else {
+        vec![
+            "openid",
+            "profile",
+            "email",
+            "offline_access",
+            "urn:zitadel:iam:org:projects:roles",
+            "urn:zitadel:iam:org:project:id:fixture-project:aud",
+        ]
+    }
+}
+
+async fn assert_resource_metadata(gateway: &Gateway, issuer: &Issuer, scopes: &[&str]) {
+    let resource = format!("{PUBLIC_ORIGIN}{RESOURCE}");
+    let path = format!("/.well-known/oauth-protected-resource{RESOURCE}");
+    let meta = identity_get(gateway, &path).await;
+    assert_eq!(meta.status(), StatusCode::OK);
+    assert_eq!(
+        meta.json::<Value>().await.unwrap(),
+        json!({
+            "resource":resource,"authorization_servers":[issuer.url()],
+            "scopes_supported":scopes,"bearer_methods_supported":["header"],
+            "resource_name":"Briareus SigNoz"
+        })
+    );
+}
+
+async fn assert_public_challenge(gateway: &Gateway, scopes: &[&str]) {
+    let challenge = identity_get(gateway, RESOURCE).await;
+    assert_eq!(challenge.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        challenge
+            .headers()
+            .get("www-authenticate")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        format!(
+            "Bearer scope=\"{}\", resource_metadata=\"{PUBLIC_ORIGIN}/.well-known/oauth-protected-resource{RESOURCE}\"",
+            scopes.join(" ")
+        )
+    );
+}
+
+fn public_claim_cases(org: &str) -> [(&'static str, Value, bool); 9] {
+    let wrong_role = wrong_public_role(org);
+    [
+        ("valid", json!({}), true),
+        ("expired", json!({"exp":now()-10}), false),
+        ("future_nbf", json!({"nbf":now()+300}), false),
+        ("future_iat", json!({"iat":now()+300}), false),
+        (
+            "wrong_issuer",
+            json!({"iss":"https://untrusted.invalid"}),
+            false,
+        ),
+        ("wrong_audience", json!({"aud":"different-project"}), false),
+        ("wrong_role", wrong_role, false),
+        ("wrong_azp", json!({"azp":"different-client"}), false),
+        ("no_client", json!({"client_id":null}), false),
+    ]
+}
+
+fn wrong_public_role(org: &str) -> Value {
+    if org.is_empty() {
+        json!({"roles":["access"]})
+    } else {
+        json!({ROLE_CLAIM:{ROLE:{"other-org":AUDIENCE}}})
+    }
+}
+
+async fn assert_public_claims(gateway: &Gateway, issuer: &Issuer, base: &Value, org: &str) {
+    for (case, patch, accepted) in public_claim_cases(org) {
+        let token = issuer.token(&overrides(base, patch));
+        let response = gateway.public(Some(&token)).await;
+        let expected = public_expected(case, accepted);
+        assert_eq!(response.status(), expected, "{org} {case}");
+    }
+}
+
+fn public_expected(case: &str, accepted: bool) -> StatusCode {
+    if case == "wrong_role" {
+        StatusCode::FORBIDDEN
+    } else if accepted {
+        StatusCode::OK
+    } else {
+        StatusCode::UNAUTHORIZED
     }
 }
 
@@ -629,106 +705,119 @@ async fn all_seven_asymmetric_jwa_algorithms_verify_independent_signatures_and_r
     for alg in ALGORITHMS {
         let issuer = Issuer::start(alg).await;
         let gateway = Gateway::start(&issuer, &hand, alg, "", true).await;
-        let claims = overrides(
-            &issuer.claims(),
-            json!({"aud":[AUDIENCE,"another-resource"]}),
-        );
-        for (label, patch, expected) in [
-            ("valid", json!({}), StatusCode::OK),
-            (
-                "wrong_issuer",
-                json!({"iss":"https://other.invalid"}),
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "wrong_audience",
-                json!({"aud":"other-project"}),
-                StatusCode::UNAUTHORIZED,
-            ),
-            ("expired", json!({"exp":now()-1}), StatusCode::UNAUTHORIZED),
-            (
-                "future_nbf",
-                json!({"nbf":now()+300}),
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "future_iat",
-                json!({"iat":now()+300}),
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "wrong_role",
-                json!({"roles":["other"]}),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "wrong_azp",
-                json!({"azp":"other-client"}),
-                StatusCode::UNAUTHORIZED,
-            ),
-        ] {
-            let token = issuer.token(&overrides(&claims, patch));
-            assert_eq!(
-                gateway.verify(&token).await.status(),
-                expected,
-                "{alg} {label}"
-            );
-        }
+        let claims = algorithm_claims(&issuer);
+        assert_algorithm_claims(&gateway, &issuer, &claims, alg).await;
+        assert_invalid_signature(&gateway, &issuer, &claims, alg).await;
+    }
+}
+
+fn algorithm_claims(issuer: &Issuer) -> Value {
+    overrides(
+        &issuer.claims(),
+        json!({"aud":[AUDIENCE,"another-resource"]}),
+    )
+}
+
+fn algorithm_cases() -> [(&'static str, Value, StatusCode); 8] {
+    let deny = StatusCode::UNAUTHORIZED;
+    [
+        ("valid", json!({}), StatusCode::OK),
+        ("wrong_issuer", json!({"iss":"https://other.invalid"}), deny),
+        ("wrong_audience", json!({"aud":"other-project"}), deny),
+        ("expired", json!({"exp":now()-1}), deny),
+        ("future_nbf", json!({"nbf":now()+300}), deny),
+        ("future_iat", json!({"iat":now()+300}), deny),
+        (
+            "wrong_role",
+            json!({"roles":["other"]}),
+            StatusCode::FORBIDDEN,
+        ),
+        ("wrong_azp", json!({"azp":"other-client"}), deny),
+    ]
+}
+
+async fn assert_algorithm_claims(gateway: &Gateway, issuer: &Issuer, claims: &Value, alg: &str) {
+    for (label, patch, expected) in algorithm_cases() {
+        let token = issuer.token(&overrides(claims, patch));
         assert_eq!(
-            gateway
-                .verify(&corrupt(&issuer.token(&claims)))
-                .await
-                .status(),
-            StatusCode::UNAUTHORIZED,
-            "{alg} invalid signature"
+            gateway.verify(&token).await.status(),
+            expected,
+            "{alg} {label}"
         );
     }
+}
+
+async fn assert_invalid_signature(gateway: &Gateway, issuer: &Issuer, claims: &Value, alg: &str) {
+    assert_eq!(
+        gateway
+            .verify(&corrupt(&issuer.token(claims)))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+        "{alg} invalid signature"
+    );
 }
 
 #[tokio::test]
 async fn es512_jwk_policy_and_rotation_refuse_bad_keys_and_revoked_kids() {
     let issuer = Issuer::start("ES512").await;
     let hand = Hand::start().await;
-    let original = issuer.key.public.clone();
+    let original = &issuer.key.public;
     let claims = issuer.claims();
     let valid = issuer.token(&claims);
-    for (label, patch) in [
+    assert_rejected_keys(&issuer, &hand, original, &valid).await;
+    assert_duplicate_keys(&issuer, &hand, original, &valid).await;
+    issuer.publish(vec![original.clone()]);
+    let gateway = Gateway::start(&issuer, &hand, "ES512", "", true).await;
+    assert_eq!(gateway.verify(&valid).await.status(), StatusCode::OK);
+    assert_rotation(&issuer, &gateway, &claims, &valid).await;
+}
+
+fn invalid_key_patches() -> [(&'static str, Value); 6] {
+    [
         ("wrong_alg", json!({"alg":"ES256"})),
         ("wrong_curve", json!({"crv":"P-256"})),
         ("encryption_use", json!({"use":"enc"})),
         ("sign_only", json!({"key_ops":["sign"]})),
         ("invalid_x", json!({"x":"AA"})),
         ("invalid_y", json!({"y":"AA"})),
-    ] {
-        issuer.publish(vec![overrides(&original, patch)]);
-        let gateway = Gateway::start(&issuer, &hand, "ES512", "", false).await;
+    ]
+}
+
+async fn assert_rejected_keys(issuer: &Issuer, hand: &Hand, original: &Value, valid: &str) {
+    for (label, patch) in invalid_key_patches() {
+        issuer.publish(vec![overrides(original, patch)]);
+        let gateway = Gateway::start(issuer, hand, "ES512", "", false).await;
         assert_eq!(
-            gateway.public(Some(&valid)).await.status(),
+            gateway.public(Some(valid)).await.status(),
             StatusCode::UNAUTHORIZED,
             "{label}"
         );
     }
+}
+
+async fn assert_duplicate_keys(issuer: &Issuer, hand: &Hand, original: &Value, valid: &str) {
     issuer.publish(vec![original.clone(), original.clone()]);
-    let dup = Gateway::start(&issuer, &hand, "ES512", "", false).await;
+    let dup = Gateway::start(issuer, hand, "ES512", "", false).await;
     assert_eq!(
-        dup.public(Some(&valid)).await.status(),
+        dup.public(Some(valid)).await.status(),
         StatusCode::UNAUTHORIZED,
         "duplicate key ids"
     );
     drop(dup);
-    issuer.publish(vec![original.clone()]);
-    let gateway = Gateway::start(&issuer, &hand, "ES512", "", true).await;
-    assert_eq!(gateway.verify(&valid).await.status(), StatusCode::OK);
+}
+
+async fn assert_rotation(issuer: &Issuer, gateway: &Gateway, claims: &Value, valid: &str) {
     let next = TestKey::generate("ES512", "fixture-key-2");
     issuer.publish(vec![next.public.clone()]);
-    let rotated = next.sign(&claims);
+    let rotated = next.sign(claims);
     assert_eq!(
         gateway.verify(&rotated).await.status(),
         StatusCode::OK,
         "new key id forces refresh"
     );
     assert_eq!(
-        gateway.verify(&valid).await.status(),
+        gateway.verify(valid).await.status(),
         StatusCode::UNAUTHORIZED,
         "old key revoked after refresh"
     );
