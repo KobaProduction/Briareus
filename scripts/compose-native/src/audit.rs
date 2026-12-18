@@ -830,25 +830,48 @@ fn grafana_watch_applies(owner: &Owner) -> bool {
         && owner.dependencies.contains(GRAFANA_CONTRACT)
 }
 
+type WatchLocation<'a> = (u64, u64, &'a str);
+
+fn watch_location(app: &Application) -> Option<WatchLocation<'_>> {
+    let environment = app.environment_id.as_ref()?.as_u64()?;
+    let destination = app.destination_id.as_ref()?.as_u64()?;
+    let owner = app.base_directory.strip_prefix('/')?;
+    (environment > 0 && destination > 0).then_some((environment, destination, owner))
+}
+
+fn ambiguous_watch_locations(applications: &[Application]) -> BTreeSet<WatchLocation<'_>> {
+    let mut seen = BTreeSet::new();
+    applications
+        .iter()
+        .filter_map(watch_location)
+        .filter(|location| !seen.insert(*location))
+        .collect()
+}
+
 fn watch_suggestions(snapshot: &Snapshot, source: &BTreeMap<String, Owner>) -> Result<Vec<Value>> {
     let ids =
         selected_scope(snapshot)?.context("Watch suggestions require selected_application_ids")?;
+    let ambiguous = ambiguous_watch_locations(&snapshot.applications);
     Ok(snapshot
         .applications
         .iter()
         .filter(|app| ids.contains(app.uuid.as_str()))
-        .filter_map(|app| watch_suggestion(app, source))
+        .filter_map(|app| watch_suggestion(app, source, &ambiguous))
         .collect())
 }
 
-fn watch_suggestion(app: &Application, source: &BTreeMap<String, Owner>) -> Option<Value> {
+fn watch_suggestion(
+    app: &Application,
+    source: &BTreeMap<String, Owner>,
+    ambiguous: &BTreeSet<WatchLocation<'_>>,
+) -> Option<Value> {
     let owner = source.get(app.base_directory.strip_prefix('/')?)?;
     if !grafana_watch_applies(owner) {
         return None;
     }
     let baseline = owner.watch();
     let planned = format!("{baseline}\n{GRAFANA_WATCH}");
-    if !watch_identity_is_verified(app) {
+    if !watch_identity_is_verified(app, ambiguous) {
         return Some(json!({"uuid": app.uuid, "status": "manual_review"}));
     }
     Some(match app.watch_paths.as_deref() {
@@ -860,11 +883,10 @@ fn watch_suggestion(app: &Application, source: &BTreeMap<String, Owner>) -> Opti
     })
 }
 
-fn watch_identity_is_verified(app: &Application) -> bool {
+fn watch_identity_is_verified(app: &Application, ambiguous: &BTreeSet<WatchLocation<'_>>) -> bool {
     correct_repository(app)
         && source_location_errors(app).is_empty()
-        && app.environment_id.is_some()
-        && app.destination_id.is_some()
+        && watch_location(app).is_some_and(|location| !ambiguous.contains(&location))
         && app.is_auto_deploy_enabled == Some(true)
 }
 
@@ -922,6 +944,8 @@ mod config_findings_tests {
         app.base_directory = format!("/{owner}");
         app.watch_paths = saved.map(str::to_owned);
         app.is_auto_deploy_enabled = Some(true);
+        app.environment_id = Some(json!(1));
+        app.destination_id = Some(json!(2));
         let source = BTreeMap::from([(
             owner.into(),
             Owner {
@@ -937,7 +961,7 @@ mod config_findings_tests {
         for owner in GRAFANA_OWNERS {
             let baseline = format!("{owner}/**");
             let (app, mut source) = grafana_fixture(owner, Some(&baseline));
-            let suggestion = watch_suggestion(&app, &source).unwrap();
+            let suggestion = watch_suggestion(&app, &source, &BTreeSet::new()).unwrap();
             assert_eq!(
                 suggestion["ordered_patterns"],
                 json!([baseline, GRAFANA_WATCH])
@@ -945,10 +969,10 @@ mod config_findings_tests {
             let dependencies = &mut source.get_mut(owner).unwrap().dependencies;
             dependencies.clear();
             dependencies.insert("contracts/grafana-extra".into());
-            assert!(watch_suggestion(&app, &source).is_none());
+            assert!(watch_suggestion(&app, &source, &BTreeSet::new()).is_none());
         }
         let (gateway, source) = grafana_fixture("services/gateway", Some("services/gateway/**"));
-        assert!(watch_suggestion(&gateway, &source).is_none());
+        assert!(watch_suggestion(&gateway, &source, &BTreeSet::new()).is_none());
     }
 
     #[test]
@@ -957,10 +981,55 @@ mod config_findings_tests {
         let negative = format!("{owner}/**\n!contracts/grafana/docs/**");
         for saved in [None, Some(""), Some(negative.as_str())] {
             let (app, source) = grafana_fixture(owner, saved);
-            let suggestion = watch_suggestion(&app, &source).unwrap();
+            let suggestion = watch_suggestion(&app, &source, &BTreeSet::new()).unwrap();
             assert_eq!(suggestion["status"], "manual_review");
             assert!(suggestion.get("ordered_patterns").is_none());
         }
+    }
+
+    #[test]
+    fn malformed_watch_locations_are_manual() {
+        let owner = GRAFANA_OWNERS[0];
+        let saved = format!("{owner}/**");
+        for bad in [
+            json!(""),
+            json!(false),
+            json!({}),
+            json!(1.5),
+            json!(0),
+            json!(-1),
+            json!("1"),
+        ] {
+            let (mut app, source) = grafana_fixture(owner, Some(&saved));
+            app.environment_id = Some(bad.clone());
+            assert_manual_watch(&app, &source);
+            app.environment_id = Some(json!(1));
+            app.destination_id = Some(bad);
+            assert_manual_watch(&app, &source);
+        }
+    }
+
+    fn assert_manual_watch(app: &Application, source: &BTreeMap<String, Owner>) {
+        let suggestion = watch_suggestion(app, source, &BTreeSet::new()).unwrap();
+        assert_eq!(suggestion["status"], "manual_review");
+        assert!(suggestion.get("ordered_patterns").is_none());
+    }
+
+    #[test]
+    fn even_an_unselected_duplicate_location_blocks_watch_suggestion() {
+        let owner = GRAFANA_OWNERS[0];
+        let saved = format!("{owner}/**");
+        let (mut selected, source) = grafana_fixture(owner, Some(&saved));
+        let (mut duplicate, _) = grafana_fixture(owner, Some(&saved));
+        selected.uuid = "selected".into();
+        duplicate.uuid = "unselected".into();
+        let mut snapshot: Snapshot = serde_json::from_value(json!({"applications": []})).unwrap();
+        snapshot.selected_application_ids = Some(vec![selected.uuid.clone()]);
+        snapshot.applications = vec![selected, duplicate];
+        assert_eq!(
+            watch_suggestions(&snapshot, &source).unwrap(),
+            [json!({"uuid": "selected", "status": "manual_review"})]
+        );
     }
 
     fn watch_scope_fixture() -> Value {
