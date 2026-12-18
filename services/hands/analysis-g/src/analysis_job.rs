@@ -24,20 +24,8 @@ fn schema() -> Value {
         "properties":{
             "job_id":{"type":"string","description":"Caller-retained UUID; identical retries read the existing job"},
             "project_id":{"type":"string","description":"Exact existing saved Ghidra project"},
-            "scope":{"type":"object","additionalProperties":false,"properties":{
-                "folder":{"type":"string"},"max_programs":{"type":"integer","minimum":1,"maximum":512},
-                "program_paths":{"type":"array","items":{"type":"string"},"maxItems":512},
-                "dependency_job_id":{"type":"string"},
-                "dependency_roots":{"type":"array","items":{"type":"string"},"maxItems":512},
-                "include_conditional_dependencies":{"type":"boolean"},
-                "firmware_workspace_path":{"type":"string"},"firmware_sha256":{"type":"string"},
-                "firmware_existing_folder":{"type":"string"}}},
-            "stages":{"type":"object","additionalProperties":false,"properties":{
-                "reanalyze":{"type":"boolean"},"recover_direct_calls":{"type":"boolean"},
-                "recover_functions":{"type":"boolean"},"apply_uefi_types":{"type":"boolean"},
-                "propagate_uefi_tables":{"type":"boolean"},"discover_uefi_guids":{"type":"boolean"},
-                "link_guid_candidates":{"type":"boolean"},"link_service_evidence":{"type":"boolean"},
-                "repair_compact_pe_mappings":{"type":"boolean"}}},
+            "scope":scope_schema(),
+            "stages":stage_schema(),
             "output":{"type":"object","additionalProperties":false,"properties":{
                 "export_c":{"type":"boolean"}}},
             "resume":{"type":"object","additionalProperties":false,"properties":{
@@ -45,6 +33,26 @@ fn schema() -> Value {
             "timeout_seconds":{"type":"integer","minimum":1,"maximum":1800}
         }
     })
+}
+
+fn scope_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "folder":{"type":"string"},"max_programs":{"type":"integer","minimum":1,"maximum":512},
+        "program_paths":{"type":"array","items":{"type":"string"},"maxItems":512},
+        "dependency_job_id":{"type":"string"},
+        "dependency_roots":{"type":"array","items":{"type":"string"},"maxItems":512},
+        "include_conditional_dependencies":{"type":"boolean"},
+        "firmware_workspace_path":{"type":"string"},"firmware_sha256":{"type":"string"},
+        "firmware_existing_folder":{"type":"string"}}})
+}
+
+fn stage_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "reanalyze":{"type":"boolean"},"recover_direct_calls":{"type":"boolean"},
+        "recover_functions":{"type":"boolean"},"apply_uefi_types":{"type":"boolean"},
+        "propagate_uefi_tables":{"type":"boolean"},"discover_uefi_guids":{"type":"boolean"},
+        "link_guid_candidates":{"type":"boolean"},"link_service_evidence":{"type":"boolean"},
+        "repair_compact_pe_mappings":{"type":"boolean"}}})
 }
 
 fn reject() -> ErrorData {
@@ -103,23 +111,13 @@ fn validate(key: &str, value: Value) -> Result<Value, ErrorData> {
         | "resume_from" => text(value),
         "max_programs" if value.as_u64().is_some_and(|n| (1..=512).contains(&n)) => Ok(value),
         "timeout_seconds" if value.as_u64().is_some_and(|n| (1..=1800).contains(&n)) => Ok(value),
-        "reanalyze"
-        | "recover_direct_calls"
-        | "recover_functions"
-        | "apply_uefi_types"
-        | "propagate_uefi_tables"
-        | "discover_uefi_guids"
-        | "link_guid_candidates"
-        | "link_service_evidence"
-        | "repair_compact_pe_mappings"
-        | "include_conditional_dependencies"
-        | "export_c"
-            if value.is_boolean() =>
-        {
-            Ok(value)
-        }
+        _ if value.is_boolean() && is_boolean_key(key) => Ok(value),
         _ => Err(reject()),
     }
+}
+
+fn is_boolean_key(key: &str) -> bool {
+    STAGE_KEYS.contains(&key) || matches!(key, "include_conditional_dependencies" | "export_c")
 }
 
 fn group(native: &mut Arguments, name: &str, value: Value) -> Result<(), ErrorData> {
@@ -136,32 +134,34 @@ fn group(native: &mut Arguments, name: &str, value: Value) -> Result<(), ErrorDa
     Ok(())
 }
 
+const SCOPE_KEYS: [&str; 9] = [
+    "folder",
+    "max_programs",
+    "program_paths",
+    "dependency_job_id",
+    "dependency_roots",
+    "include_conditional_dependencies",
+    "firmware_workspace_path",
+    "firmware_sha256",
+    "firmware_existing_folder",
+];
+
+const STAGE_KEYS: [&str; 9] = [
+    "reanalyze",
+    "recover_direct_calls",
+    "recover_functions",
+    "apply_uefi_types",
+    "propagate_uefi_tables",
+    "discover_uefi_guids",
+    "link_guid_candidates",
+    "link_service_evidence",
+    "repair_compact_pe_mappings",
+];
+
 fn allowed_group_key(group: &str, key: &str) -> bool {
     match group {
-        "scope" => matches!(
-            key,
-            "folder"
-                | "max_programs"
-                | "program_paths"
-                | "dependency_job_id"
-                | "dependency_roots"
-                | "include_conditional_dependencies"
-                | "firmware_workspace_path"
-                | "firmware_sha256"
-                | "firmware_existing_folder"
-        ),
-        "stages" => matches!(
-            key,
-            "reanalyze"
-                | "recover_direct_calls"
-                | "recover_functions"
-                | "apply_uefi_types"
-                | "propagate_uefi_tables"
-                | "discover_uefi_guids"
-                | "link_guid_candidates"
-                | "link_service_evidence"
-                | "repair_compact_pe_mappings"
-        ),
+        "scope" => SCOPE_KEYS.contains(&key),
+        "stages" => STAGE_KEYS.contains(&key),
         "output" => key == "export_c",
         "resume" => key == "resume_from",
         _ => false,
@@ -178,24 +178,14 @@ fn has(native: &Arguments, key: &str) -> bool {
 
 fn scoped_consistency(native: &Arguments) -> Result<(), ErrorData> {
     let source = has(native, "firmware_workspace_path");
-    if source != has(native, "firmware_sha256") {
-        return Err(reject());
-    }
-    if has(native, "firmware_existing_folder") && !source {
-        return Err(reject());
-    }
+    check_firmware_source(native, source)?;
     if has(native, "dependency_job_id") != has(native, "dependency_roots") {
         return Err(reject());
     }
     if has(native, "dependency_roots") && (source || has(native, "program_paths")) {
         return Err(reject());
     }
-    if source && has(native, "program_paths") {
-        return Err(reject());
-    }
-    if source && !has(native, "firmware_existing_folder") && has(native, "folder") {
-        return Err(reject());
-    }
+    check_firmware_selectors(native, source)?;
     if bool_enabled(native, "include_conditional_dependencies") && !has(native, "dependency_job_id")
     {
         return Err(reject());
@@ -203,13 +193,28 @@ fn scoped_consistency(native: &Arguments) -> Result<(), ErrorData> {
     Ok(())
 }
 
+fn check_firmware_selectors(native: &Arguments, source: bool) -> Result<(), ErrorData> {
+    if source && has(native, "program_paths") {
+        return Err(reject());
+    }
+    if source && !has(native, "firmware_existing_folder") && has(native, "folder") {
+        return Err(reject());
+    }
+    Ok(())
+}
+
+fn check_firmware_source(native: &Arguments, source: bool) -> Result<(), ErrorData> {
+    if source != has(native, "firmware_sha256") {
+        return Err(reject());
+    }
+    if has(native, "firmware_existing_folder") && !source {
+        return Err(reject());
+    }
+    Ok(())
+}
+
 fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
-    if bool_enabled(native, "discover_uefi_guids") && !bool_enabled(native, "apply_uefi_types") {
-        return Err(reject());
-    }
-    if bool_enabled(native, "propagate_uefi_tables") && !bool_enabled(native, "apply_uefi_types") {
-        return Err(reject());
-    }
+    check_uefi_type_prerequisites(native)?;
     if bool_enabled(native, "link_service_evidence")
         && !bool_enabled(native, "link_guid_candidates")
     {
@@ -226,22 +231,21 @@ fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
     Ok(())
 }
 
+fn check_uefi_type_prerequisites(native: &Arguments) -> Result<(), ErrorData> {
+    if bool_enabled(native, "discover_uefi_guids") && !bool_enabled(native, "apply_uefi_types") {
+        return Err(reject());
+    }
+    if bool_enabled(native, "propagate_uefi_tables") && !bool_enabled(native, "apply_uefi_types") {
+        return Err(reject());
+    }
+    Ok(())
+}
+
 /// One caller UUID, one Ghidra-owned job, no intermediate native operations.
 pub fn route(mut arguments: Arguments) -> Result<(String, Arguments), ErrorData> {
     let mut native = Arguments::new();
-    for key in ["job_id", "project_id"] {
-        let value = text(arguments.remove(key).ok_or_else(reject)?)?;
-        if key == "job_id" && uuid::Uuid::parse_str(value.as_str().unwrap()).is_err() {
-            return Err(reject());
-        }
-        native.insert(key.into(), value);
-    }
-    if let Some(value) = arguments.remove("timeout_seconds") {
-        native.insert(
-            "timeout_seconds".into(),
-            validate("timeout_seconds", value)?,
-        );
-    }
+    add_required_identity(&mut arguments, &mut native)?;
+    add_optional_timeout(&mut arguments, &mut native)?;
     for group_name in ["scope", "stages", "output", "resume"] {
         if let Some(value) = arguments.remove(group_name) {
             group(&mut native, group_name, value)?;
@@ -253,6 +257,27 @@ pub fn route(mut arguments: Arguments) -> Result<(String, Arguments), ErrorData>
     scoped_consistency(&native)?;
     stage_consistency(&native)?;
     Ok((NATIVE_ID.into(), native))
+}
+
+fn add_required_identity(arguments: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+    for key in ["job_id", "project_id"] {
+        let value = text(arguments.remove(key).ok_or_else(reject)?)?;
+        if key == "job_id" && uuid::Uuid::parse_str(value.as_str().unwrap()).is_err() {
+            return Err(reject());
+        }
+        native.insert(key.into(), value);
+    }
+    Ok(())
+}
+
+fn add_optional_timeout(arguments: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+    if let Some(value) = arguments.remove("timeout_seconds") {
+        native.insert(
+            "timeout_seconds".into(),
+            validate("timeout_seconds", value)?,
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
