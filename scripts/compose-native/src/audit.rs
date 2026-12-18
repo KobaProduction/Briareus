@@ -220,9 +220,10 @@ fn cargo_scope_allows(root: &Path, owner: &Path, dir: &Path) -> bool {
     dir.starts_with(owner)
         || dir.starts_with(root.join("shared"))
         || skills_contract_allowed(root, owner, dir)
-        || (dir == root.join("contracts/grafana")
-            && (owner == root.join("services/hands/observability/grafana")
-                || owner == root.join("services/control-panel/api")))
+        || (dir == root.join(GRAFANA_CONTRACT)
+            && GRAFANA_OWNERS
+                .iter()
+                .any(|allowed| owner == root.join(allowed)))
 }
 
 fn skills_contract_allowed(root: &Path, owner: &Path, dir: &Path) -> bool {
@@ -790,10 +791,81 @@ pub fn audit(
     source: &BTreeMap<String, Owner>,
     changes: &Changes,
 ) -> Result<Value> {
+    audit_report(snapshot, source, changes, false)
+}
+
+pub fn audit_with_watch_suggestions(
+    snapshot: Value,
+    source: &BTreeMap<String, Owner>,
+    changes: &Changes,
+) -> Result<Value> {
+    audit_report(snapshot, source, changes, true)
+}
+
+fn audit_report(
+    snapshot: Value,
+    source: &BTreeMap<String, Owner>,
+    changes: &Changes,
+    suggest: bool,
+) -> Result<Value> {
     let snapshot: Snapshot =
         serde_json::from_value(snapshot).context("Invalid deployment snapshot")?;
     let reports = collect_inventory(&snapshot, source, changes)?;
-    Ok(inventory_value(&snapshot, changes, reports))
+    let mut report = inventory_value(&snapshot, changes, reports);
+    if suggest {
+        report["watch_suggestions"] = json!(watch_suggestions(&snapshot, source)?);
+    }
+    Ok(report)
+}
+
+const GRAFANA_CONTRACT: &str = "contracts/grafana";
+const GRAFANA_WATCH: &str = "contracts/grafana/**";
+const GRAFANA_OWNERS: [&str; 2] = [
+    "services/hands/observability/grafana",
+    "services/control-panel/api",
+];
+
+fn grafana_watch_applies(owner: &Owner) -> bool {
+    GRAFANA_OWNERS.contains(&owner.directory.as_str())
+        && owner.dependencies.contains(GRAFANA_CONTRACT)
+}
+
+fn watch_suggestions(snapshot: &Snapshot, source: &BTreeMap<String, Owner>) -> Result<Vec<Value>> {
+    let ids =
+        selected_scope(snapshot)?.context("Watch suggestions require selected_application_ids")?;
+    Ok(snapshot
+        .applications
+        .iter()
+        .filter(|app| ids.contains(app.uuid.as_str()))
+        .filter_map(|app| watch_suggestion(app, source))
+        .collect())
+}
+
+fn watch_suggestion(app: &Application, source: &BTreeMap<String, Owner>) -> Option<Value> {
+    let owner = source.get(app.base_directory.strip_prefix('/')?)?;
+    if !grafana_watch_applies(owner) {
+        return None;
+    }
+    let baseline = owner.watch();
+    let planned = format!("{baseline}\n{GRAFANA_WATCH}");
+    if !watch_identity_is_verified(app) {
+        return Some(json!({"uuid": app.uuid, "status": "manual_review"}));
+    }
+    Some(match app.watch_paths.as_deref() {
+        Some(saved) if saved == baseline => json!({
+            "uuid": app.uuid, "status": "ready_for_review", "ordered_patterns": [baseline, GRAFANA_WATCH]
+        }),
+        Some(saved) if saved == planned => json!({"uuid": app.uuid, "status": "already_exact"}),
+        _ => json!({"uuid": app.uuid, "status": "manual_review"}),
+    })
+}
+
+fn watch_identity_is_verified(app: &Application) -> bool {
+    correct_repository(app)
+        && source_location_errors(app).is_empty()
+        && app.environment_id.is_some()
+        && app.destination_id.is_some()
+        && app.is_auto_deploy_enabled == Some(true)
 }
 
 fn collect_inventory<'a>(
@@ -844,6 +916,83 @@ fn inventory_value(snapshot: &Snapshot, changes: &Changes, reports: InventoryRep
 #[cfg(test)]
 mod config_findings_tests {
     use super::*;
+
+    fn grafana_fixture(owner: &str, saved: Option<&str>) -> (Application, BTreeMap<String, Owner>) {
+        let mut app = saved_application();
+        app.base_directory = format!("/{owner}");
+        app.watch_paths = saved.map(str::to_owned);
+        app.is_auto_deploy_enabled = Some(true);
+        let source = BTreeMap::from([(
+            owner.into(),
+            Owner {
+                directory: owner.into(),
+                dependencies: Paths::from([GRAFANA_CONTRACT.into()]),
+            },
+        )]);
+        (app, source)
+    }
+
+    #[test]
+    fn grafana_suggestions_match_only_the_two_packaged_owners() {
+        for owner in GRAFANA_OWNERS {
+            let baseline = format!("{owner}/**");
+            let (app, mut source) = grafana_fixture(owner, Some(&baseline));
+            let suggestion = watch_suggestion(&app, &source).unwrap();
+            assert_eq!(
+                suggestion["ordered_patterns"],
+                json!([baseline, GRAFANA_WATCH])
+            );
+            let dependencies = &mut source.get_mut(owner).unwrap().dependencies;
+            dependencies.clear();
+            dependencies.insert("contracts/grafana-extra".into());
+            assert!(watch_suggestion(&app, &source).is_none());
+        }
+        let (gateway, source) = grafana_fixture("services/gateway", Some("services/gateway/**"));
+        assert!(watch_suggestion(&gateway, &source).is_none());
+    }
+
+    #[test]
+    fn missing_or_noncanonical_saved_rules_do_not_emit_replacements() {
+        let owner = GRAFANA_OWNERS[0];
+        let negative = format!("{owner}/**\n!contracts/grafana/docs/**");
+        for saved in [None, Some(""), Some(negative.as_str())] {
+            let (app, source) = grafana_fixture(owner, saved);
+            let suggestion = watch_suggestion(&app, &source).unwrap();
+            assert_eq!(suggestion["status"], "manual_review");
+            assert!(suggestion.get("ordered_patterns").is_none());
+        }
+    }
+
+    fn watch_scope_fixture() -> Value {
+        json!({"applications": [{
+            "uuid": "fixture",
+            "name": "Fixture",
+            "base_directory": "/services/gateway",
+            "git_repository": REPOSITORY
+        }]})
+    }
+
+    #[test]
+    fn suggestions_require_explicit_scope_and_do_not_change_plain_reports() {
+        let changes = Changes {
+            base: "base".into(),
+            head: "head".into(),
+            net: Paths::new(),
+            introduced: Paths::new(),
+        };
+        let source = BTreeMap::new();
+        let mut snapshot = watch_scope_fixture();
+        let baseline = audit(snapshot.clone(), &source, &changes).unwrap();
+        assert!(baseline.get("watch_suggestions").is_none());
+        assert!(audit_with_watch_suggestions(snapshot.clone(), &source, &changes).is_err());
+        snapshot["selected_application_ids"] = json!(["unknown"]);
+        assert!(audit_with_watch_suggestions(snapshot.clone(), &source, &changes).is_err());
+        snapshot["selected_application_ids"] = json!(["fixture"]);
+        let mut opt_in = audit_with_watch_suggestions(snapshot, &source, &changes).unwrap();
+        let suggestions = opt_in.as_object_mut().unwrap().remove("watch_suggestions");
+        assert_eq!(suggestions, Some(json!([])));
+        assert_eq!(opt_in, baseline);
+    }
 
     #[test]
     fn skills_contract_requires_exact_consumer_and_crate_root() {

@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete]";
+const USAGE: &str = "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete] [--suggest-watch-paths]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Root<'a> {
@@ -30,7 +30,28 @@ struct Audit<'a> {
     snapshot: &'a str,
     base: &'a str,
     head: &'a str,
+    options: AuditOptions,
+}
+#[derive(Default, Debug, PartialEq, Eq)]
+struct AuditOptions {
     strict: bool,
+    suggest: bool,
+}
+
+fn audit_options(flags: &[String]) -> Option<AuditOptions> {
+    let mut options = AuditOptions::default();
+    for flag in flags {
+        let slot = match flag.as_str() {
+            "--require-complete" => &mut options.strict,
+            "--suggest-watch-paths" => &mut options.suggest,
+            _ => return None,
+        };
+        if *slot {
+            return None;
+        }
+        *slot = true;
+    }
+    Some(options)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,19 +91,15 @@ fn optional_root(operands: &[String]) -> Option<Root<'_>> {
 }
 
 fn audit_plan(operands: &[String]) -> Option<Audit<'_>> {
-    let (root, snapshot, base, head, strict) = match operands {
-        [root, snapshot, base, head, flag] if flag == "--require-complete" => {
-            (root, snapshot, base, head, true)
-        }
-        [root, snapshot, base, head] => (root, snapshot, base, head, false),
-        _ => return None,
+    let [root, snapshot, base, head, flags @ ..] = operands else {
+        return None;
     };
     Some(Audit {
         root,
         snapshot,
         base,
         head,
-        strict,
+        options: audit_options(flags)?,
     })
 }
 
@@ -132,13 +149,7 @@ fn main() -> Result<()> {
 
 fn execute(plan: Plan<'_>) -> Result<()> {
     match plan {
-        Plan::Audit(Audit {
-            root,
-            snapshot,
-            base,
-            head,
-            strict,
-        }) => run_audit(root, snapshot, base, head, strict),
+        Plan::Audit(args) => run_audit(args),
         Plan::Catalog(command) => execute_catalog(command),
         Plan::Inspect(command) => execute_inspect(command),
         Plan::Validate(validation) => execute_validation(validation),
@@ -188,17 +199,22 @@ fn execute_materialize(root: Root<'_>, check: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_audit(root: &str, snapshot: &str, base: &str, head: &str, strict: bool) -> Result<()> {
-    let root = Path::new(root);
-    let changes = briareus_compose::audit::read_changes(root, base, head)?;
+fn run_audit(args: Audit<'_>) -> Result<()> {
+    let root = Path::new(args.root);
+    let changes = briareus_compose::audit::read_changes(root, args.base, args.head)?;
     let source = briareus_compose::audit::owners(root)?;
-    let snapshot = serde_json::from_slice(&std::fs::read(snapshot)?)?;
-    let report = briareus_compose::audit::audit(snapshot, &source, &changes)?;
+    let snapshot = serde_json::from_slice(&std::fs::read(args.snapshot)?)?;
+    let audit = if args.options.suggest {
+        briareus_compose::audit::audit_with_watch_suggestions
+    } else {
+        briareus_compose::audit::audit
+    };
+    let report = audit(snapshot, &source, &changes)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if report["error_count"].as_u64().unwrap_or(1) != 0 {
         std::process::exit(1);
     }
-    if strict && report["unverified_count"].as_u64().unwrap_or(1) != 0 {
+    if args.options.strict && report["unverified_count"].as_u64().unwrap_or(1) != 0 {
         std::process::exit(2);
     }
     Ok(())
@@ -224,7 +240,10 @@ mod tests {
             snapshot: "source.json",
             base: "base",
             head: "head",
-            strict,
+            options: AuditOptions {
+                strict,
+                suggest: false,
+            },
         })
     }
 
@@ -245,6 +264,20 @@ mod tests {
             ],
             expected_audit(true),
         );
+    }
+
+    #[test]
+    fn audit_suggestions_can_be_combined_with_strict() {
+        let args = "audit r s b h --suggest-watch-paths --require-complete"
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let Plan::Audit(plan) = command_plan(&args).unwrap() else {
+            panic!("expected audit");
+        };
+        assert!(plan.options.strict && plan.options.suggest);
+        let duplicate = ["--suggest-watch-paths"; 2].map(str::to_owned);
+        assert!(audit_options(&duplicate).is_none());
     }
 
     #[test]
