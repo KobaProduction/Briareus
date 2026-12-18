@@ -1936,9 +1936,9 @@ fn fixture_operation<'a>(name: &'a str, args: &'a Value) -> Result<&'a str, Erro
         | "worker_control"
         | "worker_read"
         | "action_quality_read"
-        | "function_quality_read" => args["operation"].as_str().ok_or_else(|| {
-            ErrorData::invalid_params("Closed fixture operation required", None)
-        })?,
+        | "function_quality_read" => args["operation"]
+            .as_str()
+            .ok_or_else(|| ErrorData::invalid_params("Closed fixture operation required", None))?,
         _ => name,
     })
 }
