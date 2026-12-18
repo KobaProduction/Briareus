@@ -56,7 +56,7 @@ fn routes(root: &Path, name: &str) -> Result<Vec<Plan>> {
         "Unexpected shared Git package owner: {name}"
     );
     if matches!(name, REPLAY | super::owner_build::SOURCE) {
-        return Ok(PROVIDERS.iter().map(|p| Plan::direct(p)).collect());
+        return Ok(PROVIDERS.iter().map(Plan::direct).collect());
     }
     ensure!(
         SOURCES.contains(&relative),
