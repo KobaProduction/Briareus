@@ -67,7 +67,13 @@ async fn collect_health(client: &ManagementClient) -> Result<HealthSnapshot, Api
 // Supply an Appium mock only in the native loopback API fixture. A rejected
 // candidate must not fall through to the production Hand.
 fn fixture_origin() -> Result<Option<String>, ApiError> {
-    let origin = match std::env::var("CONTROL_PANEL_TEST_APPIUM_ORIGIN") {
+    fixture_origin_from(|name| std::env::var(name))
+}
+
+fn fixture_origin_from(
+    lookup: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> Result<Option<String>, ApiError> {
+    let origin = match lookup("CONTROL_PANEL_TEST_APPIUM_ORIGIN") {
         Ok(origin) => origin,
         Err(std::env::VarError::NotPresent) => return Ok(None),
         Err(_) => return Err(ApiError::unavailable()),
@@ -75,10 +81,14 @@ fn fixture_origin() -> Result<Option<String>, ApiError> {
     if !origin.starts_with("http://127.0.0.1:") {
         return Err(ApiError::unavailable());
     }
-    let gateway = std::env::var("CONTROL_PANEL_TEST_GATEWAY_ORIGIN")
-        .map_err(|_| ApiError::unavailable())?;
-    crate::runtime::require_isolated_test_origin(&gateway).map_err(|_| ApiError::unavailable())?;
-    crate::runtime::require_isolated_test_origin(&origin).map_err(|_| ApiError::unavailable())?;
+    let gateway =
+        lookup("CONTROL_PANEL_TEST_GATEWAY_ORIGIN").map_err(|_| ApiError::unavailable())?;
+    let check = |url: &str| {
+        crate::runtime::require_isolated_test_origin(url, |name| lookup(name).unwrap_or_default())
+            .map_err(|_| ApiError::unavailable())
+    };
+    check(&gateway)?;
+    check(&origin)?;
     Ok(Some(origin))
 }
 
@@ -149,6 +159,58 @@ mod tests {
                 ready: Some(true),
             }],
         }
+    }
+
+    const FIXTURE_SETTINGS: [(&str, &str); 5] = [
+        ("CONTROL_PANEL_TEST_APPIUM_ORIGIN", "http://127.0.0.1:8123"),
+        ("CONTROL_PANEL_TEST_GATEWAY_ORIGIN", "http://127.0.0.1:8234"),
+        ("DEPLOYMENT_ENVIRONMENT", "test"),
+        ("CONTROL_PANEL_DATABASE_BACKEND", "sqlite"),
+        ("BIND_HOST", "127.0.0.1"),
+    ];
+
+    fn origin_from_settings(settings: &[(&str, &str)]) -> Result<Option<String>, ApiError> {
+        fixture_origin_from(|name| {
+            settings
+                .iter()
+                .find_map(|&(key, value)| (key == name).then(|| value.to_owned()))
+                .ok_or(std::env::VarError::NotPresent)
+        })
+    }
+
+    fn assert_fixture_discriminants() {
+        for (index, wrong) in [(2, "production"), (3, "postgres"), (4, "0.0.0.0")] {
+            let mut settings = FIXTURE_SETTINGS;
+            settings[index].1 = wrong;
+            assert!(origin_from_settings(&settings).is_err());
+        }
+        for index in 1..FIXTURE_SETTINGS.len() {
+            let mut settings = FIXTURE_SETTINGS.to_vec();
+            settings.remove(index);
+            assert!(origin_from_settings(&settings).is_err());
+        }
+    }
+
+    fn assert_fixture_origin_rejections() {
+        for (index, wrong) in [
+            (0, "http://localhost:8123"),
+            (0, "http://127.0.0.1:8123/path"),
+            (0, "http://127.0.0.1:8123?mode=test"),
+            (1, "http://192.0.2.1:8234"),
+        ] {
+            let mut settings = FIXTURE_SETTINGS;
+            settings[index].1 = wrong;
+            assert!(origin_from_settings(&settings).is_err());
+        }
+    }
+
+    #[test]
+    fn appium_fixture_origin_requires_exact_loopback_test_configuration() {
+        assert!(matches!(origin_from_settings(&[]), Ok(None)));
+        let selected = origin_from_settings(&FIXTURE_SETTINGS).ok().flatten();
+        assert_eq!(selected.as_deref(), Some("http://127.0.0.1:8123"));
+        assert_fixture_discriminants();
+        assert_fixture_origin_rejections();
     }
 
     #[test]
