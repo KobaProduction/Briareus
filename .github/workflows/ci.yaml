@@ -45,6 +45,9 @@ jobs:
       - name: Verify native service catalog and Watch Paths
         run: cargo run --locked --manifest-path scripts/compose-native/Cargo.toml -- --catalog-check
 
+      - name: Verify closed Hand foundation Watch Paths policy
+        run: cargo run --locked --offline --manifest-path scripts/compose-native/Cargo.toml -- --foundation-check
+
       - name: Validate native Compose renderer
         run: |
           cargo fmt --manifest-path scripts/compose-native/Cargo.toml --check

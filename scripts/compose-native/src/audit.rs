@@ -285,6 +285,11 @@ pub fn owners(root: &Path) -> Result<BTreeMap<String, Owner>> {
     Ok(result)
 }
 
+/// Check the exact Hand foundation source and packaging without an application snapshot.
+pub fn check_foundation_policy(root: &Path) -> Result<()> {
+    foundation::VerifiedFoundation::check(root, &owners(root)?).map(|_| ())
+}
+
 fn compose_owner(
     root: &Path,
     compose: &Path,

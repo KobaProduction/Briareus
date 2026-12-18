@@ -119,6 +119,8 @@ fn fmt_manifests(root: &Path, paths: &[String]) -> Result<BTreeSet<&'static str>
 
 fn check_static(root: &Path, paths: &BTreeSet<String>) -> Result<()> {
     first_parent_ratchet(root)?;
+    briareus_compose::audit::check_foundation_policy(root)?;
+    println!("Hand foundation Watch Paths policy passed.");
     checker_clippy(root)?;
     for manifest in fmt_manifests(root, &paths.iter().cloned().collect::<Vec<_>>())? {
         fmt(root, manifest)?;

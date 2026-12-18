@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const USAGE: &str = "Use --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete] [--suggest-watch-paths]";
+const USAGE: &str = "Use --foundation-check [root], --check [root], --write [root], --validate, --validate-docker, resolve ROOT PATH, render ROOT PATH, transform or audit ROOT SNAPSHOT BASE HEAD [--require-complete] [--suggest-watch-paths]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Root<'a> {
@@ -57,6 +57,7 @@ fn audit_options(flags: &[String]) -> Option<AuditOptions> {
 #[derive(Debug, PartialEq, Eq)]
 enum Catalog<'a> {
     Check(Root<'a>),
+    Foundation(Root<'a>),
     Export(Root<'a>, &'a str),
 }
 
@@ -106,6 +107,7 @@ fn audit_plan(operands: &[String]) -> Option<Audit<'_>> {
 fn catalog_plan<'a>(name: &str, operands: &'a [String]) -> Option<Catalog<'a>> {
     match (name, operands) {
         ("--catalog-check", operands) => optional_root(operands).map(Catalog::Check),
+        ("--foundation-check", operands) => optional_root(operands).map(Catalog::Foundation),
         ("--catalog-export", [target]) => Some(Catalog::Export(Root::Current, target)),
         ("--catalog-export", [root, target]) => Some(Catalog::Export(Root::Explicit(root), target)),
         _ => None,
@@ -124,7 +126,9 @@ fn inspect_plan<'a>(name: &str, operands: &'a [String]) -> Option<Inspect<'a>> {
 fn named_plan<'a>(name: &str, operands: &'a [String]) -> Option<Plan<'a>> {
     match name {
         "audit" => audit_plan(operands).map(Plan::Audit),
-        "--catalog-check" | "--catalog-export" => catalog_plan(name, operands).map(Plan::Catalog),
+        "--catalog-check" | "--catalog-export" | "--foundation-check" => {
+            catalog_plan(name, operands).map(Plan::Catalog)
+        }
         "resolve" | "render" | "transform" => inspect_plan(name, operands).map(Plan::Inspect),
         "--validate" if operands.is_empty() => Some(Plan::Validate(Validation::Portable)),
         "--validate-docker" if operands.is_empty() => Some(Plan::Validate(Validation::Docker)),
@@ -160,6 +164,11 @@ fn execute(plan: Plan<'_>) -> Result<()> {
 fn execute_catalog(command: Catalog<'_>) -> Result<()> {
     match command {
         Catalog::Check(root) => root.with_path(briareus_compose::catalog::check).map(|_| ()),
+        Catalog::Foundation(root) => {
+            root.with_path(briareus_compose::audit::check_foundation_policy)?;
+            println!("Hand foundation Watch Paths policy passed.");
+            Ok(())
+        }
         Catalog::Export(root, target) => {
             root.with_path(|root| briareus_compose::catalog::export(root, Path::new(target)))
         }
@@ -237,6 +246,21 @@ mod tests {
     fn assert_usage(args: &[&str]) {
         let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
         assert_eq!(command_plan(&args).unwrap_err().to_string(), USAGE);
+    }
+
+    #[test]
+    fn foundation_check_accepts_only_an_optional_root() {
+        assert_plan(
+            &["--foundation-check"],
+            Plan::Catalog(Catalog::Foundation(Root::Current)),
+        );
+        assert_plan(
+            &["--foundation-check", "repo"],
+            Plan::Catalog(Catalog::Foundation(Root::Explicit("repo"))),
+        );
+        assert!(
+            command_plan(&["--foundation-check".into(), "repo".into(), "extra".into()]).is_err()
+        );
     }
 
     fn expected_audit(strict: bool) -> Plan<'static> {

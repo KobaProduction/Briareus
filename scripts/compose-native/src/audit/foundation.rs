@@ -48,7 +48,8 @@ impl VerifiedFoundation {
         check_children(root)?;
         check_memberships(owners)?;
         for name in FULL_OWNERS.iter().copied().chain([APPIUM, GATEWAY]) {
-            check_packaging(root, name)?;
+            check_packaging(root, name)
+                .with_context(|| format!("Check Hand foundation packaging for {name}"))?;
         }
         Ok(Self)
     }
@@ -131,8 +132,8 @@ fn check_memberships(owners: &BTreeMap<String, Owner>) -> Result<()> {
 
 fn check_packaging(root: &Path, owner: &str) -> Result<()> {
     let dir = root.join(owner);
-    let docker = fs::read_to_string(dir.join("Dockerfile"))?;
-    let ignore = fs::read_to_string(dir.join("Dockerfile.dockerignore"))?;
+    let docker = read_packaging(&dir.join("Dockerfile"))?;
+    let ignore = read_packaging(&dir.join("Dockerfile.dockerignore"))?;
     ensure!(
         copy_rules_match(&docker, expected(owner)),
         "Foundation Docker membership changed"
@@ -142,6 +143,14 @@ fn check_packaging(root: &Path, owner: &str) -> Result<()> {
         "Foundation Docker context changed"
     );
     Ok(())
+}
+
+fn read_packaging(path: &Path) -> Result<String> {
+    ensure!(
+        path.symlink_metadata()?.file_type().is_file(),
+        "Foundation packaging must be a checked-in regular file"
+    );
+    Ok(fs::read_to_string(path)?)
 }
 
 fn foundation_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -165,18 +174,54 @@ fn copy_rules_match(text: &str, children: &[&str]) -> bool {
 
 fn known_copy_context(line: &str) -> bool {
     let line = line.trim();
-    if line.starts_with('#') {
-        return true;
+    if let Some(comment) = line.strip_prefix('#') {
+        return !has_docker_parser_override(comment);
     }
     let parts: Vec<_> = line.split_ascii_whitespace().collect();
-    match parts.as_slice() {
-        ["ADD" | "ONBUILD", ..] => false,
-        ["COPY", "--from=build", _, _] => true,
-        ["COPY", sources @ .., _] => {
-            !sources.is_empty() && sources.iter().all(|source| known_copy_source(source))
-        }
-        _ => !line.contains("--mount=type=bind"),
+    if parts.first().is_some_and(|op| ambiguous_context_opcode(op)) {
+        return false;
     }
+    match parts.as_slice() {
+        ["COPY", "--from=build", _, dest] => normal_relative(dest.trim_start_matches('/')),
+        ["COPY", sources @ .., dest] => copy_sources(sources, dest),
+        _ => context_mounts_are_cache(&parts),
+    }
+}
+
+fn context_mounts_are_cache(parts: &[&str]) -> bool {
+    parts
+        .iter()
+        .filter(|part| part.to_ascii_lowercase().starts_with("--mount="))
+        .all(|part| canonical_cache_mount(part))
+}
+
+fn canonical_cache_mount(value: &str) -> bool {
+    let parts: Vec<_> = value.split(',').collect();
+    let ["--mount=type=cache", id, target, "sharing=locked"] = parts.as_slice() else {
+        return false;
+    };
+    id.strip_prefix("id=").is_some_and(normal_relative)
+        && target.strip_prefix("target=/").is_some_and(normal_relative)
+}
+
+fn has_docker_parser_override(comment: &str) -> bool {
+    comment.split_once('=').is_some_and(|(key, _)| {
+        ["escape", "syntax"]
+            .iter()
+            .any(|option| key.trim().eq_ignore_ascii_case(option))
+    })
+}
+
+fn ambiguous_context_opcode(op: &str) -> bool {
+    op.eq_ignore_ascii_case("ADD")
+        || op.eq_ignore_ascii_case("ONBUILD")
+        || (op.eq_ignore_ascii_case("COPY") && op != "COPY")
+}
+
+fn copy_sources(sources: &[&str], dest: &str) -> bool {
+    !sources.is_empty()
+        && normal_relative(dest.trim_start_matches('/'))
+        && sources.iter().all(|source| known_copy_source(source))
 }
 
 fn known_copy_source(source: &str) -> bool {
@@ -184,7 +229,16 @@ fn known_copy_source(source: &str) -> bool {
     ["shared/", "contracts/", "services/"]
         .iter()
         .any(|prefix| path.starts_with(prefix))
-        && !source.contains(['*', '?', '[', ']', '\\'])
+        && normal_relative(path)
+}
+
+fn normal_relative(path: &str) -> bool {
+    path.trim_end_matches('/').split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    })
 }
 
 fn ignore_rules_match(text: &str, children: &[&str]) -> bool {
@@ -199,7 +253,10 @@ fn ignore_rules_match(text: &str, children: &[&str]) -> bool {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    lines.next() == Some("**") && lines.all(known_ignore_context) && exact_lines(text, &expected)
+    lines.next() == Some("**")
+        && lines.all(known_ignore_context)
+        && foundation_lines(text).next() == Some("!shared/hand-required/")
+        && exact_lines(text, &expected)
 }
 
 fn known_ignore_context(line: &str) -> bool {
@@ -213,9 +270,19 @@ fn known_ignore_context(line: &str) -> bool {
             | "**/target/**"
             | "**/__pycache__"
             | "**/*.py[cod]"
-    ) || line
-        .strip_prefix('!')
-        .is_some_and(|path| !matches!(path.trim_end_matches('/'), "shared/**" | "**"))
+    ) || line.strip_prefix('!').is_some_and(known_ignore_include)
+}
+
+fn known_ignore_include(path: &str) -> bool {
+    if let Some(directory) = path.strip_suffix("/*.rs") {
+        return directory.starts_with("services/") && normal_relative(directory);
+    }
+    let directory = path.strip_suffix("/**");
+    let plain = directory.unwrap_or(path).trim_end_matches('/');
+    let root = plain.split('/').next().unwrap_or_default();
+    matches!(root, "shared" | "contracts" | "services")
+        && (directory.is_none() || plain != root)
+        && normal_relative(plain)
 }
 
 fn exact_lines(text: &str, expected: &BTreeSet<String>) -> bool {
@@ -331,10 +398,30 @@ mod tests {
             "COPY {ROOT}/{DISCOVERY}/Cargo.toml {ROOT}/{DISCOVERY}/Cargo.toml\nCOPY {ROOT}/{DISCOVERY}/src/ {ROOT}/{DISCOVERY}/src/\n"
         );
         assert!(copy_rules_match(&copy, &[DISCOVERY]));
+        assert!(known_copy_context(
+            "RUN --mount=type=cache,id=owner,target=/cache,sharing=locked echo fixture"
+        ));
         assert!(!copy_rules_match(
             &format!("{copy}COPY . /src\n"),
             &[DISCOVERY]
         ));
+    }
+
+    #[test]
+    fn lowercase_context_and_noncanonical_copy_are_rejected() {
+        for line in [
+            "copy . /src",
+            "COPY shared/ /src",
+            "aDd . /src",
+            "onbuild COPY . /src",
+            "COPY shared/a/../hand-required/file /src",
+            "COPY shared/a \\",
+            "# EsCaPe=alt",
+            "RUN --mount=target=/src,type=bind echo fixture",
+            "RUN --mount=type=cache,from=other,id=cache,target=/work,sharing=locked echo fixture",
+        ] {
+            assert!(!known_copy_context(line), "{line}");
+        }
     }
 
     #[test]
@@ -351,5 +438,19 @@ mod tests {
             &format!("{ignore}shared/**\n"),
             &[DISCOVERY]
         ));
+    }
+
+    #[test]
+    fn broad_or_noncanonical_context_includes_are_rejected() {
+        for rule in [
+            "!shared/*",
+            "!**/hand-required/",
+            "!shared/**",
+            "!shared/./hand-required/",
+            "!shared/sibling/../hand-required/",
+            "!/shared/hand-required/",
+        ] {
+            assert!(!known_ignore_context(rule), "{rule}");
+        }
     }
 }
