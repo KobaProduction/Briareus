@@ -532,7 +532,8 @@ impl Fixture {
         let gateway_port = free_port();
         let api_port = free_port();
         let common = common_env(dir.path());
-        let api_env = api_env(common.clone(), dir.path(), (gateway_port, api_port), &issuer);
+        let ports = (gateway_port, api_port);
+        let api_env = api_env(common.clone(), dir.path(), ports, &issuer);
         let gateway_env = gateway_env(common, &issuer, gateway_port, api_port);
         Self {
             _dir: dir,
@@ -562,8 +563,8 @@ impl Fixture {
             Duration::from_secs(5),
             self.issuer.state.appium_checked.notified(),
         )
-            .await
-            .expect("API worker did not contact the synthetic Appium fixture");
+        .await
+        .expect("API worker did not contact the synthetic Appium fixture");
         process
     }
     async fn get(&self, route: &str, token: Option<&str>) -> reqwest::Response {
