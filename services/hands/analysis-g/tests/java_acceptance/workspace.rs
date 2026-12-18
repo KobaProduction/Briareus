@@ -272,10 +272,9 @@ impl JavaFixture {
     }
 
     async fn verify_cross_project_copy(&self, destination: &str) {
-        if std::env::var("ANALYZER_G_TEST_CROSS_PROJECT").as_deref() != Ok("1") {
+        let Some((id, name)) = enabled_copy_fixture_ids() else {
             return;
-        }
-        let (id, name) = copy_fixture_ids();
+        };
         let client = &self.client;
         client.call("project_session", open_args(destination)).await;
         let request = self.copy_fixture_args(destination, &id, &name);
@@ -289,7 +288,8 @@ impl JavaFixture {
         assert_listed_copy(&listed, &name);
         let replay = client.call("project_transfer_copy", request).await;
         assert_eq!(replay["state"], "succeeded");
-        client.call("project_session", close_args(destination)).await;
+        let close = close_args(destination);
+        client.call("project_session", close).await;
     }
 
     fn copy_fixture_args(&self, destination: &str, id: &str, name: &str) -> Value {
@@ -329,7 +329,9 @@ impl JavaFixture {
         client.call("project_session", open_args(restored_id)).await;
         client.open_program(restored_id, &self.program_name).await;
         self.verify_restored_annotation(restored_id, address).await;
-        client.call("project_session", close_args(restored_id)).await;
+        client
+            .call("project_session", close_args(restored_id))
+            .await;
         client
             .call("project_session", open_args(&self.project_id))
             .await;
@@ -375,6 +377,10 @@ fn open_args(project_id: &str) -> Value {
 
 fn close_args(project_id: &str) -> Value {
     json!({"operation":"close_project","project_id":project_id})
+}
+
+fn enabled_copy_fixture_ids() -> Option<(String, String)> {
+    (std::env::var("ANALYZER_G_TEST_CROSS_PROJECT").as_deref() == Ok("1")).then(copy_fixture_ids)
 }
 
 fn copy_fixture_ids() -> (String, String) {

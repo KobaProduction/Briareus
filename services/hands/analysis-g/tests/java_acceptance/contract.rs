@@ -168,7 +168,10 @@ fn assert_persisted_evidence(value: &Value, confidence: &str) {
 }
 
 fn assert_batch_annotation_schema(tools: &[Tool]) {
-    let schema = tools.iter().find(|tool| tool.name == "edit_annotations").unwrap();
+    let schema = tools
+        .iter()
+        .find(|tool| tool.name == "edit_annotations")
+        .unwrap();
     assert!(
         schema.input_schema["properties"]["kind"]["enum"]
             .as_array()
@@ -301,8 +304,7 @@ impl JavaFixture {
     }
 
     async fn enable_worker_and_release(&self, id: &str, index: u64) {
-        let enable =
-            json!({"operation":"set_worker_enabled","worker_index":index,"enabled":true});
+        let enable = json!({"operation":"set_worker_enabled","worker_index":index,"enabled":true});
         self.client.call("worker_control", enable).await;
         let open = project_operation("open_project", id);
         self.client.call("project_session", open).await;
@@ -813,11 +815,7 @@ impl JavaFixture {
             .await
     }
 
-    async fn write_function_evidence(
-        &self,
-        address: &str,
-        evidence: EvidenceFixture<'_>,
-    ) -> Value {
+    async fn write_function_evidence(&self, address: &str, evidence: EvidenceFixture<'_>) -> Value {
         self.client.call("annotate_action",json!({
             "project_id":self.project_id,"program":self.program_name,
             "address":address,"expected_native_name":evidence.old,"name":evidence.name,

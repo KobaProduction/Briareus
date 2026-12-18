@@ -271,8 +271,7 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
 }
 
 fn managed_comment_view(name: &str, data: Markup) -> Value {
-    if data.confidence == Confidence::Proven || data.evidence.kind == EvidenceKind::RuntimeTrace
-    {
+    if data.confidence == Confidence::Proven || data.evidence.kind == EvidenceKind::RuntimeTrace {
         return json!({"raw_name":name,"name":data.name,
             "description":data.description,"confidence":"unclassified",
             "claimed_confidence":data.confidence,
@@ -333,9 +332,11 @@ fn original_note(input: &WriteInput, previous: &Value) -> Result<Option<String>,
     })
 }
 
-fn annotation_payload(input: &WriteInput, markup: &Markup) -> Result<Map<String, Value>, ErrorData> {
-    let payload =
-        serde_json::to_vec(markup).map_err(|_| reject("Cannot encode native comment"))?;
+fn annotation_payload(
+    input: &WriteInput,
+    markup: &Markup,
+) -> Result<Map<String, Value>, ErrorData> {
+    let payload = serde_json::to_vec(markup).map_err(|_| reject("Cannot encode native comment"))?;
     let comment = format!("{MARKER}{}", hex(&payload));
     let name = format!("{}{}", input.name, input.confidence.suffix());
     let body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment});

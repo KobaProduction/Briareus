@@ -79,8 +79,7 @@ const GROUP_DESCRIPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-const DEFAULT_GROUP_DESCRIPTION: &str =
-    "Exact target-scoped typed Ghidra operations. Native permissions and side effects are enforced.";
+const DEFAULT_GROUP_DESCRIPTION: &str = "Exact target-scoped typed Ghidra operations. Native permissions and side effects are enforced.";
 
 pub fn description(group: &str) -> String {
     let about = GROUP_DESCRIPTIONS
@@ -521,11 +520,13 @@ fn valid_type(value: &Value, kind: &str) -> bool {
 
 fn validate_union(value: &Value, schema: &Value, depth: usize) -> Option<Result<(), ErrorData>> {
     if let Some(types) = schema.get("anyOf").and_then(Value::as_array) {
-        return Some(types
-            .iter()
-            .any(|branch| validate_value(value, branch, depth + 1).is_ok())
-            .then_some(())
-            .ok_or_else(reject));
+        return Some(
+            types
+                .iter()
+                .any(|branch| validate_value(value, branch, depth + 1).is_ok())
+                .then_some(())
+                .ok_or_else(reject),
+        );
     }
     if let Some(types) = schema.get("oneOf").and_then(Value::as_array) {
         let matched = types
@@ -708,10 +709,7 @@ mod tests {
     #[test]
     fn all_original_native_operations_have_explicit_exposure_decision() {
         let inventory = include_str!("native-operations.txt");
-        let private: Vec<_> = inventory
-            .lines()
-            .filter(is_private_fixture_name)
-            .collect();
+        let private: Vec<_> = inventory.lines().filter(is_private_fixture_name).collect();
         let grouped: Vec<_> = inventory
             .lines()
             .filter(|name| group(name).is_some())
