@@ -70,12 +70,17 @@ async fn limited(mut response: reqwest::Response) -> Result<Snapshot, ApiError> 
         .await
         .map_err(|_| ApiError::unavailable())?
     {
-        if chunk.len() > RESPONSE_LIMIT.saturating_sub(bytes.len()) {
-            return Err(ApiError::unavailable());
-        }
-        bytes.extend_from_slice(&chunk);
+        append_bounded(&mut bytes, &chunk)?;
     }
     decode_snapshot(&bytes)
+}
+
+fn append_bounded(bytes: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ApiError> {
+    if chunk.len() > RESPONSE_LIMIT.saturating_sub(bytes.len()) {
+        return Err(ApiError::unavailable());
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
 }
 
 fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, ApiError> {
@@ -120,6 +125,18 @@ mod tests {
     use super::*;
     use axum::response::IntoResponse;
     use reqwest::StatusCode;
+
+    #[test]
+    fn response_accumulator_refuses_bytes_past_the_exact_limit() {
+        let mut bytes = vec![0; 2047];
+        assert!(append_bounded(&mut bytes, &[1, 2]).is_err());
+        assert_eq!(bytes.len(), 2047);
+        assert!(append_bounded(&mut bytes, &[1]).is_ok());
+        assert_eq!(bytes.len(), 2048);
+        assert!(append_bounded(&mut bytes, &[2]).is_err());
+        assert_eq!(bytes.len(), 2048);
+        assert_eq!(bytes.last(), Some(&1));
+    }
 
     #[test]
     fn vocabulary_update_dto_has_a_closed_shape() {
