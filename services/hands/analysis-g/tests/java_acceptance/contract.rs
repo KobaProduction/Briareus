@@ -81,6 +81,102 @@ impl AnnotationIntent {
     }
 }
 
+fn project_query(name: &str) -> Value {
+    json!({"operation":"list_projects","query":name})
+}
+
+fn project_operation(operation: &str, id: &str) -> Value {
+    json!({"operation":operation,"project_id":id})
+}
+
+fn one_project_id(projects: &Value) -> String {
+    assert_eq!(projects["count"], 1);
+    projects["projects"][0]["project_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn diagnostics_request(topic: &str, id: &str) -> Value {
+    json!({"topic":topic,"project_id":id})
+}
+
+fn script_source_fields(kind: &str, input: &mut Value) -> Value {
+    let mut source = json!({"kind":kind});
+    if kind == "inline" {
+        source["code"] = input.as_object_mut().unwrap().remove("code").unwrap();
+    } else {
+        for field in ["script_name", "source_sha256"] {
+            source[field] = input.as_object_mut().unwrap().remove(field).unwrap();
+        }
+    }
+    source
+}
+
+fn assert_stored_script_digest(listed: &Value, script: &Value) -> String {
+    let digest = script["source_sha256"].as_str().unwrap().to_owned();
+    assert_eq!(listed["scripts"][0]["source_sha256"], digest);
+    digest
+}
+
+struct EvidenceFixture<'a> {
+    old: &'a str,
+    name: &'a str,
+    confidence: &'a str,
+    kind: &'a str,
+    reference: &'a str,
+}
+
+fn initial_evidence_fixture(old: &str) -> EvidenceFixture<'_> {
+    EvidenceFixture {
+        old,
+        name: "fixture_entry_probe",
+        confidence: "hypothesis",
+        kind: "manual",
+        reference: "disposable:java-acceptance",
+    }
+}
+
+fn updated_evidence_fixture() -> EvidenceFixture<'static> {
+    EvidenceFixture {
+        old: "fixture_entry_probe__GUESS",
+        name: "fixture_entry_probe",
+        confidence: "strong_hypothesis",
+        kind: "static",
+        reference: "disassembly:fixture",
+    }
+}
+
+fn assert_guess_annotation(guess: &Value) {
+    assert_eq!(guess["annotation"]["confidence"], "hypothesis");
+    assert_eq!(
+        guess["annotation"]["raw_name"],
+        "fixture_entry_probe__GUESS"
+    );
+}
+
+fn assert_likely_annotation(likely: &Value) {
+    assert_eq!(
+        likely["annotation"]["raw_name"],
+        "fixture_entry_probe__LIKELY"
+    );
+}
+
+fn assert_persisted_evidence(value: &Value, confidence: &str) {
+    assert_eq!(value["name"], "fixture_entry_probe");
+    assert_eq!(value["confidence"], confidence);
+}
+
+fn assert_batch_annotation_schema(tools: &[Tool]) {
+    let schema = tools.iter().find(|tool| tool.name == "edit_annotations").unwrap();
+    assert!(
+        schema.input_schema["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("batch"))
+    );
+}
+
 impl JavaMcpClient {
     pub(super) async fn open_program(&self, project_id: &str, program: &str) {
         self.call(
@@ -118,24 +214,11 @@ impl JavaFixture {
         if std::env::var("ANALYZER_G_TEST_CREATE_FIXTURE").as_deref() != Ok("1") {
             return;
         }
-        let query = json!({"query":self.project_name});
-        assert_eq!(
-            self.client
-                .call(
-                    "project_read",
-                    json!({"operation":"list_projects",
-            "query":query["query"]})
-                )
-                .await["count"],
-            0
-        );
-        let created = self
-            .client
-            .call(
-                "project_create",
-                json!({"operation":"create_project","name":self.project_name}),
-            )
-            .await;
+        let query = project_query(&self.project_name);
+        let listed = self.client.call("project_read", query).await;
+        assert_eq!(listed["count"], 0);
+        let request = json!({"operation":"create_project","name":self.project_name});
+        let created = self.client.call("project_create", request).await;
         self.import_fixture_file(created["project_id"].as_str().unwrap())
             .await;
     }
@@ -218,51 +301,25 @@ impl JavaFixture {
     }
 
     async fn enable_worker_and_release(&self, id: &str, index: u64) {
-        self.client
-            .call(
-                "worker_control",
-                json!({"operation":"set_worker_enabled","worker_index":index,"enabled":true}),
-            )
-            .await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"open_project","project_id":id}),
-            )
-            .await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"release_project_session","project_id":id}),
-            )
-            .await;
+        let enable =
+            json!({"operation":"set_worker_enabled","worker_index":index,"enabled":true});
+        self.client.call("worker_control", enable).await;
+        let open = project_operation("open_project", id);
+        self.client.call("project_session", open).await;
+        let release = project_operation("release_project_session", id);
+        self.client.call("project_session", release).await;
         assert_eq!(self.project_session(id).await["session"], "available");
     }
 
     async fn verify_project_deletion(&self, id: &str, name: &str) {
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"open_project","project_id":id}),
-            )
-            .await;
-        let removed = self
-            .client
-            .call(
-                "project_delete",
-                json!({"operation":"delete_project","project_id":id}),
-            )
-            .await;
+        let open = project_operation("open_project", id);
+        self.client.call("project_session", open).await;
+        let delete = project_operation("delete_project", id);
+        let removed = self.client.call("project_delete", delete).await;
         assert_eq!(removed["deleted"], true);
-        assert_eq!(
-            self.client
-                .call(
-                    "project_read",
-                    json!({"operation":"list_projects","query":name})
-                )
-                .await["count"],
-            0
-        );
+        let query = project_query(name);
+        let listed = self.client.call("project_read", query).await;
+        assert_eq!(listed["count"], 0);
     }
 
     async fn verify_session_settings(&self) {
@@ -302,25 +359,11 @@ impl JavaFixture {
     }
 
     async fn open_existing_project(mut self) -> Self {
-        let projects = self
-            .client
-            .call(
-                "project_read",
-                json!({"operation":"list_projects","query":self.project_name}),
-            )
-            .await;
-        assert_eq!(projects["count"], 1);
-        let id = projects["projects"][0]["project_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let opened = self
-            .client
-            .call(
-                "project_session",
-                json!({"operation":"open_project","project_id":id}),
-            )
-            .await;
+        let query = project_query(&self.project_name);
+        let projects = self.client.call("project_read", query).await;
+        let id = one_project_id(&projects);
+        let request = project_operation("open_project", &id);
+        let opened = self.client.call("project_session", request).await;
         assert_eq!(opened["session"], "active");
         self.client.open_program(&id, &self.program_name).await;
         self.project_id = id;
@@ -338,26 +381,12 @@ impl JavaFixture {
 
     pub(super) async fn verify_program_selection(&self) {
         let id = &self.project_id;
-        let active = self
-            .client
-            .call(
-                "program_read",
-                json!({
-                    "operation":"list_active_programs","project_id":id
-                }),
-            )
-            .await;
+        let request = project_operation("list_active_programs", id);
+        let active = self.client.call("program_read", request).await;
         println!("Open programs: {active}");
         for topic in ["health", "connection", "version", "project_state"] {
-            let response = self
-                .client
-                .call(
-                    "diagnostics",
-                    json!({
-                        "topic":topic,"project_id":id
-                    }),
-                )
-                .await;
+            let query = diagnostics_request(topic, id);
+            let response = self.client.call("diagnostics", query).await;
             assert!(!response.is_null(), "{topic}");
         }
         let schema = self
@@ -592,14 +621,7 @@ impl JavaFixture {
             }
             _ => panic!("Unmapped managed job fixture operation"),
         };
-        let mut source = json!({"kind":kind});
-        if kind == "inline" {
-            source["code"] = input.as_object_mut().unwrap().remove("code").unwrap();
-        } else {
-            for field in ["script_name", "source_sha256"] {
-                source[field] = input.as_object_mut().unwrap().remove(field).unwrap();
-            }
-        }
+        let source = script_source_fields(kind, &mut input);
         input["source"] = source;
         ("start_managed_script_job", input)
     }
@@ -625,15 +647,9 @@ impl JavaFixture {
         assert_eq!(status["state"], "succeeded", "{status}");
         let result = self.read_job_output(&id).await;
         assert!(result["output"].as_str().unwrap().contains("main"));
-        assert_eq!(
-            self.client
-                .call(
-                    "behavior_job",
-                    self.managed_request("start_behavior_job", args).1
-                )
-                .await["state"],
-            "succeeded"
-        );
+        let replay = self.managed_request("start_behavior_job", args).1;
+        let repeated = self.client.call("behavior_job", replay).await;
+        assert_eq!(repeated["state"], "succeeded");
         println!("Managed behavior job MCP contract passed");
     }
 
@@ -671,25 +687,13 @@ impl JavaFixture {
 
     async fn verify_stored_script_job(&self) {
         self.store_fixture_script();
-        let listed = self
-            .client
-            .call(
-                "script_source",
-                json!({"operation":"list_scripts","project_id":self.project_id}),
-            )
-            .await;
+        let query = project_operation("list_scripts", &self.project_id);
+        let listed = self.client.call("script_source", query).await;
         assert_eq!(listed["count"], 1);
-        let script = self
-            .client
-            .call(
-                "script_source",
-                json!({"operation":"read_analysis_script",
-                    "project_id":self.project_id,"script_name":"Review.java"
-                }),
-            )
-            .await;
-        let digest = script["source_sha256"].as_str().unwrap().to_owned();
-        assert_eq!(listed["scripts"][0]["source_sha256"], digest);
+        let request = json!({"operation":"read_analysis_script",
+            "project_id":self.project_id,"script_name":"Review.java"});
+        let script = self.client.call("script_source", request).await;
+        let digest = assert_stored_script_digest(&listed, &script);
         self.execute_stored_script(&digest).await;
     }
 
@@ -782,42 +786,19 @@ impl JavaFixture {
         assert_eq!(original["managed"], false);
         let old = original["raw_name"].as_str().expect("native function name");
         let guess = self
-            .write_function_evidence(
-                address,
-                old,
-                "fixture_entry_probe",
-                "hypothesis",
-                "manual",
-                "disposable:java-acceptance",
-            )
+            .write_function_evidence(address, initial_evidence_fixture(old))
             .await;
-        assert_eq!(guess["annotation"]["confidence"], "hypothesis");
-        assert_eq!(
-            guess["annotation"]["raw_name"],
-            "fixture_entry_probe__GUESS"
-        );
+        assert_guess_annotation(&guess);
         self.persist_and_reopen().await;
         let saved = self.read_function_evidence(address).await;
-        assert_eq!(saved["name"], "fixture_entry_probe");
-        assert_eq!(saved["confidence"], "hypothesis");
+        assert_persisted_evidence(&saved, "hypothesis");
         let likely = self
-            .write_function_evidence(
-                address,
-                "fixture_entry_probe__GUESS",
-                "fixture_entry_probe",
-                "strong_hypothesis",
-                "static",
-                "disassembly:fixture",
-            )
+            .write_function_evidence(address, updated_evidence_fixture())
             .await;
-        assert_eq!(
-            likely["annotation"]["raw_name"],
-            "fixture_entry_probe__LIKELY"
-        );
+        assert_likely_annotation(&likely);
         self.persist_and_reopen().await;
         let final_read = self.read_function_evidence(address).await;
-        assert_eq!(final_read["name"], "fixture_entry_probe");
-        assert_eq!(final_read["confidence"], "strong_hypothesis");
+        assert_persisted_evidence(&final_read, "strong_hypothesis");
         self.reject_unverified_traced(address).await;
     }
 
@@ -835,17 +816,13 @@ impl JavaFixture {
     async fn write_function_evidence(
         &self,
         address: &str,
-        old: &str,
-        name: &str,
-        confidence: &str,
-        kind: &str,
-        reference: &str,
+        evidence: EvidenceFixture<'_>,
     ) -> Value {
         self.client.call("annotate_action",json!({
             "project_id":self.project_id,"program":self.program_name,
-            "address":address,"expected_native_name":old,"name":name,
+            "address":address,"expected_native_name":evidence.old,"name":evidence.name,
             "description":"Fixture verified description persisted across native save/reopen.",
-            "confidence":confidence,"evidence":{"kind":kind,"reference":reference},
+            "confidence":evidence.confidence,"evidence":{"kind":evidence.kind,"reference":evidence.reference},
             "replace_existing_comment":true
         })).await
     }
@@ -905,17 +882,7 @@ impl JavaFixture {
     }
 
     async fn verify_batch_annotation(&self, address: &str, marker: &str) {
-        let schema = self
-            .tools
-            .iter()
-            .find(|tool| tool.name == "edit_annotations")
-            .unwrap();
-        assert!(
-            schema.input_schema["properties"]["kind"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("batch"))
-        );
+        assert_batch_annotation_schema(&self.tools);
         let preview = self.annotation_batch(address, marker, AnnotationIntent::Preview);
         let result = self
             .client
@@ -982,20 +949,11 @@ impl JavaFixture {
         self.client
             .call("edit_annotations", self.comment_write("single", request))
             .await;
-        self.client
-            .call(
-                "program_save",
-                json!({"operation":"save_program",
-                    "project_id":self.project_id,"program":self.program_name
-                }),
-            )
-            .await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"close_project","project_id":self.project_id}),
-            )
-            .await;
+        let save = json!({"operation":"save_program",
+            "project_id":self.project_id,"program":self.program_name});
+        self.client.call("program_save", save).await;
+        let close = project_operation("close_project", &self.project_id);
+        self.client.call("project_session", close).await;
         self.reopen_project_program().await;
         self.assert_comment_present(address, marker).await;
     }
