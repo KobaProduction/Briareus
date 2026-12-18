@@ -132,15 +132,9 @@ impl JavaFixture {
             .call("export_program_to_workspace", args.clone())
             .await;
         let packed = read_fixture_file(&root.join("exports/fixture.gzf"));
-        assert_eq!(result["size_bytes"], packed.len());
-        assert_eq!(result["sha256"], sha256_hex(&packed));
-        assert_eq!(result["source_deleted"], true);
+        assert_gzf_export(&result, &packed);
         self.client
-            .expect_error("project_transfer_export", {
-                let mut selected = args;
-                selected["operation"] = json!("export_program_to_workspace");
-                selected
-            })
+            .expect_error("project_transfer_export", rejected_gzf_export_args(args))
             .await;
         assert_eq!(read_fixture_file(&root.join("exports/fixture.gzf")), packed);
     }
@@ -281,73 +275,31 @@ impl JavaFixture {
         if std::env::var("ANALYZER_G_TEST_CROSS_PROJECT").as_deref() != Ok("1") {
             return;
         }
-        let id = Uuid::new_v4().to_string();
-        let name = format!("copied_fixture_{}", Uuid::new_v4().simple());
-        self.client
-            .call(
-                "project_session",
-                json!({
-                    "operation":"open_project","project_id":destination
-                }),
-            )
-            .await;
-        let request = json!({
+        let (id, name) = copy_fixture_ids();
+        let client = &self.client;
+        client.call("project_session", open_args(destination)).await;
+        let request = self.copy_fixture_args(destination, &id, &name);
+        let accepted = client.call("project_transfer_copy", request.clone()).await;
+        assert_eq!(accepted["job_id"], id);
+        let status = self.wait_for_job(&id, COPY_TIMEOUT, COPY_POLL).await;
+        assert_eq!(status["state"], "succeeded", "{status}");
+        let record = client.call("job_query", fixture_job_args(&id)).await;
+        assert_copy_proof(&record);
+        let listed = client.call("project_read", list_args(destination)).await;
+        assert_listed_copy(&listed, &name);
+        let replay = client.call("project_transfer_copy", request).await;
+        assert_eq!(replay["state"], "succeeded");
+        client.call("project_session", close_args(destination)).await;
+    }
+
+    fn copy_fixture_args(&self, destination: &str, id: &str, name: &str) -> Value {
+        json!({
             "operation":"start_cross_project_copy_job","job_id":id,
             "source_project_id":self.project_id,
             "destination_project_id":destination,
             "source_program_path":format!("/{}",self.program_name),
             "target_folder":"/","target_name":name,"mode":"copy"
-        });
-        let accepted = self
-            .client
-            .call("project_transfer_copy", request.clone())
-            .await;
-        assert_eq!(accepted["job_id"], id);
-        let status = self
-            .wait_for_job(&id, Duration::from_secs(240), Duration::from_millis(250))
-            .await;
-        assert_eq!(status["state"], "succeeded", "{status}");
-        let record = self
-            .client
-            .call(
-                "job_query",
-                json!({
-                    "operation":"job_read","job_id":id,"cursor":0
-                }),
-            )
-            .await;
-        let proof: Value = serde_json::from_str(record["output"].as_str().unwrap()).unwrap();
-        assert_eq!(proof["copy_stage_complete"], true);
-        assert_eq!(proof["destination_readback_verified"], true);
-        assert_eq!(proof["content_identity_verified"], false);
-        assert_eq!(proof["source_deletion_performed"], false);
-        assert_eq!(proof["move_complete"], false);
-        let listed = self
-            .client
-            .call(
-                "project_read",
-                json!({
-                    "operation":"list_project_files","project_id":destination,"folder":"/"
-                }),
-            )
-            .await;
-        assert!(
-            listed["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|file| file["name"] == name)
-        );
-        let replay = self.client.call("project_transfer_copy", request).await;
-        assert_eq!(replay["state"], "succeeded");
-        self.client
-            .call(
-                "project_session",
-                json!({
-                    "operation":"close_project","project_id":destination
-                }),
-            )
-            .await;
+        })
     }
 
     async fn restore_workspace_archive(&self) -> String {
@@ -373,27 +325,13 @@ impl JavaFixture {
 
     async fn verify_restored_sessions(&self, restored_id: &str, address: &str) {
         self.assert_archive_release(restored_id).await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"open_project","project_id":restored_id}),
-            )
-            .await;
-        self.client
-            .open_program(restored_id, &self.program_name)
-            .await;
+        let client = &self.client;
+        client.call("project_session", open_args(restored_id)).await;
+        client.open_program(restored_id, &self.program_name).await;
         self.verify_restored_annotation(restored_id, address).await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"close_project","project_id":restored_id}),
-            )
-            .await;
-        self.client
-            .call(
-                "project_session",
-                json!({"operation":"open_project","project_id":self.project_id}),
-            )
+        client.call("project_session", close_args(restored_id)).await;
+        client
+            .call("project_session", open_args(&self.project_id))
             .await;
     }
 
@@ -426,4 +364,59 @@ impl JavaFixture {
             "archive did not restore saved annotation"
         );
     }
+}
+
+const COPY_TIMEOUT: Duration = Duration::from_secs(240);
+const COPY_POLL: Duration = Duration::from_millis(250);
+
+fn open_args(project_id: &str) -> Value {
+    json!({"operation":"open_project","project_id":project_id})
+}
+
+fn close_args(project_id: &str) -> Value {
+    json!({"operation":"close_project","project_id":project_id})
+}
+
+fn copy_fixture_ids() -> (String, String) {
+    let id = Uuid::new_v4().to_string();
+    let name = format!("copied_fixture_{}", Uuid::new_v4().simple());
+    (id, name)
+}
+
+fn fixture_job_args(id: &str) -> Value {
+    json!({"operation":"job_read","job_id":id,"cursor":0})
+}
+
+fn list_args(project_id: &str) -> Value {
+    json!({"operation":"list_project_files","project_id":project_id,"folder":"/"})
+}
+
+fn assert_copy_proof(record: &Value) {
+    let proof: Value = serde_json::from_str(record["output"].as_str().unwrap()).unwrap();
+    assert_eq!(proof["copy_stage_complete"], true);
+    assert_eq!(proof["destination_readback_verified"], true);
+    assert_eq!(proof["content_identity_verified"], false);
+    assert_eq!(proof["source_deletion_performed"], false);
+    assert_eq!(proof["move_complete"], false);
+}
+
+fn assert_listed_copy(listed: &Value, name: &str) {
+    assert!(
+        listed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["name"] == name)
+    );
+}
+
+fn assert_gzf_export(result: &Value, packed: &[u8]) {
+    assert_eq!(result["size_bytes"], packed.len());
+    assert_eq!(result["sha256"], sha256_hex(packed));
+    assert_eq!(result["source_deleted"], true);
+}
+
+fn rejected_gzf_export_args(mut args: Value) -> Value {
+    args["operation"] = json!("export_program_to_workspace");
+    args
 }
