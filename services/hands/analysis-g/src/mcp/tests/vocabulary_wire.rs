@@ -28,10 +28,11 @@ impl VocabularyWire {
             public_task,
             upstream_task,
         };
-        let owner_url = reqwest::Url::parse(&public_url)
-            .unwrap()
-            .join(MANAGEMENT_PATH)
-            .unwrap();
+        Self::from_fixture(wire, public_url)
+    }
+
+    fn from_fixture(wire: WireFixture, public_url: String) -> Self {
+        let owner_url = fixture_owner_url(&public_url);
         Self {
             wire,
             public_url,
@@ -62,6 +63,13 @@ impl VocabularyWire {
             .await
             .unwrap()
     }
+}
+
+fn fixture_owner_url(public_url: &str) -> reqwest::Url {
+    reqwest::Url::parse(public_url)
+        .unwrap()
+        .join(MANAGEMENT_PATH)
+        .unwrap()
 }
 
 fn vocabulary_router(backend: Backend) -> axum::Router {
@@ -196,6 +204,11 @@ async fn switch_to_standard(
     standard
 }
 
+async fn reset_to_command(fixture: &VocabularyWire) {
+    let reset = fixture.write(2, VocabularyMode::Command).await;
+    assert_setting(decode_snapshot(reset).await, 3, VocabularyMode::Command);
+}
+
 #[tokio::test]
 async fn vocabulary_owner_revision_refreshes_client_metadata_without_native_calls() {
     let fixture = VocabularyWire::start().await;
@@ -204,8 +217,7 @@ async fn vocabulary_owner_revision_refreshes_client_metadata_without_native_call
     let (command, route) = metadata_help(&fixture.wire, "query_actions", "query_functions").await;
     let standard = switch_to_standard(&fixture, &command, &route).await;
 
-    let reply = fixture.write(2, VocabularyMode::Command).await;
-    assert_setting(decode_snapshot(reply).await, 3, VocabularyMode::Command);
+    reset_to_command(&fixture).await;
     assert_client_mode(&fixture.wire, VocabularyMode::Command).await;
     let rolled_back = metadata_help(&fixture.wire, "query_actions", "query_functions").await;
     assert_eq!(rolled_back, (command, route));
@@ -241,8 +253,7 @@ async fn fixture_catalog_is_complete_and_diagnostics_signature_is_mode_invariant
     assert_setting(decode_snapshot(update).await, 2, VocabularyMode::Standard);
     assert_eq!(fixture_page_signature(&fixture.wire).await, command);
 
-    let reset = fixture.write(2, VocabularyMode::Command).await;
-    assert_setting(decode_snapshot(reset).await, 3, VocabularyMode::Command);
+    reset_to_command(&fixture).await;
     assert_eq!(fixture_page_signature(&fixture.wire).await, command);
 
     assert_eq!(fixture.wire.native.calls.load(Ordering::SeqCst), 0);
@@ -266,6 +277,10 @@ fn assert_link_selector_schema(tools: &[Tool], mode: VocabularyMode) {
     };
     let tool = tools.iter().find(|tool| tool.name == name).unwrap();
     assert!(!tools.iter().any(|tool| tool.name == retired));
+    assert_required_selector_schema(tool, selector, previous_selector);
+}
+
+fn assert_required_selector_schema(tool: &Tool, selector: &str, previous_selector: &str) {
     let schema = tool.input_schema.as_ref();
     let required = json!(["project_id", "program", "direction", selector]);
     assert_eq!(schema.get("required"), Some(&required));
@@ -299,8 +314,7 @@ async fn two_cached_clients_refresh_alias_required_selector_without_native_calls
     let fresh = second.peer().list_all_tools().await.unwrap();
     assert_explicit_refresh_keeps_one_required_selector(&fixture, &stale, fresh).await;
 
-    let reset = fixture.write(2, VocabularyMode::Command).await;
-    assert_setting(decode_snapshot(reset).await, 3, VocabularyMode::Command);
+    reset_to_command(&fixture).await;
     let restored = second.peer().list_all_tools().await.unwrap();
     assert_link_selector_schema(&restored, VocabularyMode::Command);
     assert_eq!(measure(restored), initial);

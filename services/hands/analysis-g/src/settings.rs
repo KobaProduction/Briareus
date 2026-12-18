@@ -316,16 +316,25 @@ mod tests {
         })))
     }
 
+    async fn fixture_update(
+        store: &Store,
+        expected_revision: i64,
+        vocabulary: VocabularyMode,
+    ) -> Result<Snapshot, Failure> {
+        store
+            .update(Update {
+                expected_revision,
+                vocabulary,
+            })
+            .await
+    }
+
     #[tokio::test]
     async fn owner_revision_preserves_selected_vocabulary_and_rejects_stale_write() {
         let store = fixture();
         let current = store.read().await.unwrap();
         assert_eq!(current.vocabulary, VocabularyMode::Command);
-        let next = store
-            .update(Update {
-                expected_revision: current.revision,
-                vocabulary: VocabularyMode::Standard,
-            })
+        let next = fixture_update(&store, current.revision, VocabularyMode::Standard)
             .await
             .unwrap();
         assert_eq!(next.revision, 2);
@@ -334,12 +343,7 @@ mod tests {
             VocabularyMode::Standard
         );
         assert!(matches!(
-            store
-                .update(Update {
-                    expected_revision: current.revision,
-                    vocabulary: VocabularyMode::Command,
-                })
-                .await,
+            fixture_update(&store, current.revision, VocabularyMode::Command).await,
             Err(Failure::Conflict)
         ));
     }
@@ -347,18 +351,10 @@ mod tests {
     #[tokio::test]
     async fn vocabulary_switch_back_never_changes_owner_job_or_project_data() {
         let store = fixture();
-        store
-            .update(Update {
-                expected_revision: 1,
-                vocabulary: VocabularyMode::Standard,
-            })
+        fixture_update(&store, 1, VocabularyMode::Standard)
             .await
             .unwrap();
-        store
-            .update(Update {
-                expected_revision: 2,
-                vocabulary: VocabularyMode::Command,
-            })
+        fixture_update(&store, 2, VocabularyMode::Command)
             .await
             .unwrap();
         let snapshot = store.read().await.unwrap();

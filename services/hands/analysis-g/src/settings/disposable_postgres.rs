@@ -42,7 +42,12 @@ impl Cluster {
         let fixture = Self { root, bin };
         fs::create_dir(fixture.socket()).unwrap();
         fs::set_permissions(fixture.socket(), fs::Permissions::from_mode(0o700)).unwrap();
-        let output = fixture
+        fixture.initialize_database();
+        fixture
+    }
+
+    fn initialize_database(&self) {
+        let output = self
             .pg("initdb")
             .args([
                 "--auth=trust",
@@ -52,11 +57,10 @@ impl Cluster {
                 ROLE,
                 "-D",
             ])
-            .arg(fixture.data())
+            .arg(self.data())
             .output()
             .unwrap();
         assert_success("initdb", output);
-        fixture
     }
 
     fn data(&self) -> PathBuf {
@@ -242,6 +246,11 @@ async fn expect_invalid_revision(store: &Store, pool: &PgPool) {
     .execute(&mut *tx)
     .await
     .unwrap_err();
+    assert_check_constraint(&rejected);
+    tx.rollback().await.unwrap();
+}
+
+fn assert_check_constraint(rejected: &sqlx::Error) {
     assert_eq!(
         rejected
             .as_database_error()
@@ -249,7 +258,6 @@ async fn expect_invalid_revision(store: &Store, pool: &PgPool) {
             .as_deref(),
         Some("23514")
     );
-    tx.rollback().await.unwrap();
 }
 
 async fn verify_restored(pool: &PgPool, store: &Store) {
@@ -265,6 +273,12 @@ async fn verify_restored(pool: &PgPool, store: &Store) {
     expect_setting(store, 3, VocabularyMode::Command).await;
 }
 
+async fn save_fixture_vocabulary(store: &Store) {
+    expect_setting(store, 1, VocabularyMode::Command).await;
+    update_setting(store, 1, VocabularyMode::Standard).await;
+    expect_setting(store, 2, VocabularyMode::Standard).await;
+}
+
 #[tokio::test]
 #[ignore = "one child of the explicit disposable Unix-only PostgreSQL test"]
 async fn postgres_owner_state_worker() {
@@ -277,11 +291,7 @@ async fn postgres_owner_state_worker() {
         .unwrap();
     let store = Store::Postgres(pool.clone());
     match phase.as_str() {
-        "save" => {
-            expect_setting(&store, 1, VocabularyMode::Command).await;
-            update_setting(&store, 1, VocabularyMode::Standard).await;
-            expect_setting(&store, 2, VocabularyMode::Standard).await;
-        }
+        "save" => save_fixture_vocabulary(&store).await,
         "restore" => verify_restored(&pool, &store).await,
         _ => panic!("unknown disposable fixture phase"),
     }
