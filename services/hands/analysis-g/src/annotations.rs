@@ -67,17 +67,21 @@ fn schema(write: bool) -> Value {
         "only_with_comments":{"type":"boolean"}
     });
     if write {
-        props["comment"] = json!({"type":"string","description":"The exact new comment; empty explicitly clears this kind"});
-        props["type"] = json!({"type":"string","enum":["plate","pre","eol","post","repeatable"]});
-        props["plate_comment"] = json!({"type":"string"});
-        for field in ["dry_run", "clear_eol", "clear_plate", "clear_pre"] {
-            props[field] = json!({"type":"boolean"});
-        }
-        props["decompiler_comments"] = json!({"type":"array"});
-        props["disassembly_comments"] = json!({"type":"array"});
+        add_write_schema_fields(&mut props);
     }
     json!({"type":"object", "additionalProperties":false,
         "required":["kind","project_id","program"], "properties":props})
+}
+
+fn add_write_schema_fields(props: &mut Value) {
+    props["comment"] = json!({"type":"string","description":"The exact new comment; empty explicitly clears this kind"});
+    props["type"] = json!({"type":"string","enum":["plate","pre","eol","post","repeatable"]});
+    props["plate_comment"] = json!({"type":"string"});
+    for field in ["dry_run", "clear_eol", "clear_plate", "clear_pre"] {
+        props[field] = json!({"type":"boolean"});
+    }
+    props["decompiler_comments"] = json!({"type":"array"});
+    props["disassembly_comments"] = json!({"type":"array"});
 }
 
 fn reject() -> ErrorData {
@@ -178,6 +182,13 @@ fn write_single(args: &mut Arguments, native: &mut Arguments) -> Result<&'static
     Ok("set_comment")
 }
 
+fn valid_batch_field(name: &str, value: &Value) -> bool {
+    match name {
+        "plate_comment" => value.as_str().is_some_and(|text| text.len() <= 65536),
+        _ => value.is_array() && value.as_array().is_some_and(|rows| rows.len() <= 100),
+    }
+}
+
 fn write_batch(args: &mut Arguments, native: &mut Arguments) -> Result<&'static str, ErrorData> {
     native.insert("address".into(), take_text(args, "address", 128)?);
     for name in [
@@ -186,11 +197,7 @@ fn write_batch(args: &mut Arguments, native: &mut Arguments) -> Result<&'static 
         "disassembly_comments",
     ] {
         if let Some(value) = args.remove(name) {
-            let good = match name {
-                "plate_comment" => value.as_str().is_some_and(|text| text.len() <= 65536),
-                _ => value.is_array() && value.as_array().is_some_and(|rows| rows.len() <= 100),
-            };
-            if !good {
+            if !valid_batch_field(name, &value) {
                 return Err(reject());
             }
             native.insert(name.into(), value);
@@ -233,27 +240,23 @@ pub fn route(
 mod tests {
     use super::*;
 
+    fn route_fixture(write: bool, input: &Value) -> Result<(String, Arguments), ErrorData> {
+        route(
+            VocabularyMode::Command,
+            write,
+            input.as_object().unwrap().clone(),
+        )
+    }
+
     #[test]
     fn annotation_mutations_retain_exact_native_dry_run_and_clear_distinctions() {
         let read = json!({"kind":"batch","project_id":"p","program":"a.elf",
             "addresses":["code:1000","data:400"],"only_with_comments":true});
-        let (name, native) = route(
-            VocabularyMode::Command,
-            false,
-            read.as_object().unwrap().clone(),
-        )
-        .unwrap();
+        let (name, native) = route_fixture(false, &read).unwrap();
         assert_eq!(name, "batch_get_comments");
         assert_eq!(native["addresses"], "code:1000,data:400");
         let clear = json!({"kind":"clear","project_id":"p","program":"a.elf",
             "address":"code:1000","dry_run":true});
-        assert!(
-            route(
-                VocabularyMode::Command,
-                true,
-                clear.as_object().unwrap().clone()
-            )
-            .is_err()
-        );
+        assert!(route_fixture(true, &clear).is_err());
     }
 }
