@@ -34,18 +34,20 @@ fn private_router(
     )
     .route(
         "/health/observability",
-        get(move || async move {
-            axum::Json(serde_json::json!({
-                "otel_enabled": enabled, "audit_owner": "gateway", "enabled": false,
-                "queued_events": 0, "accepted_events": 0, "accepted_batches": 0,
-                "failed_batches": 0, "dropped_events": 0
-            }))
-        }),
+        get(move || async move { observability_snapshot(enabled) }),
     );
     Ok(match management {
         Some(admin) => router.merge(admin),
         None => router,
     })
+}
+
+fn observability_snapshot(enabled: bool) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "otel_enabled": enabled, "audit_owner": "gateway", "enabled": false,
+        "queued_events": 0, "accepted_events": 0, "accepted_batches": 0,
+        "failed_batches": 0, "dropped_events": 0
+    }))
 }
 
 fn management_router(options: &RouterOptions, backend: &Backend) -> anyhow::Result<Option<Router>> {
@@ -142,12 +144,21 @@ impl AnalyzerRuntime {
             &Uuid::new_v4().simple().to_string(),
         )?;
         let listener = TcpListener::bind(config.listen).await?;
-        Ok(Self {
+        Ok(Self::configured(providers, router, listener, discovery))
+    }
+
+    fn configured(
+        providers: RuntimeResources,
+        router: Router,
+        listener: TcpListener,
+        discovery: Option<DiscoveryRegistry>,
+    ) -> Self {
+        Self {
             providers,
             router,
             listener,
             discovery,
-        })
+        }
     }
 
     async fn announce(
