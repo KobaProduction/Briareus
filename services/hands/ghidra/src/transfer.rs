@@ -173,6 +173,17 @@ struct StagedSource {
     digest: String,
 }
 
+impl StagedSource {
+    fn new(file: tokio::fs::File, name: String, size: u64, digest: String) -> Self {
+        Self {
+            file,
+            name,
+            size,
+            digest,
+        }
+    }
+}
+
 fn accepted_stage_chunk(begun: &Value, size: u64) -> Result<usize, EngineError> {
     let chunk = number(begun, "chunk_bytes")?.min(CHUNK as u64) as usize;
     if chunk == 0 || number(begun, "next_offset")? != 0 || number(begun, "expected_size")? != size {
@@ -271,6 +282,10 @@ pub(crate) async fn cleanup_stage(lease: &mut ProjectLease<'_>, stage: &str) -> 
     if !lease.confirmed() {
         return "Stage retained: native request outcome unknown";
     }
+    cancel_confirmed_stage(lease, stage).await
+}
+
+async fn cancel_confirmed_stage(lease: &mut ProjectLease<'_>, stage: &str) -> &'static str {
     // A verified archive restore releases its project session. Stage cleanup
     // is worker-scoped and must also work in the confirmed idle state.
     let query = BTreeMap::new();
@@ -830,18 +845,9 @@ impl Transfers {
         let (file, name, size, digest) = self.input_limited(workspace_path, limit).await?;
         operation.validate_source(size, &digest)?;
         let mut lease = pool.lease(id).await?;
-        self.import_staged(
-            &mut lease,
-            workspace_path,
-            operation,
-            StagedSource {
-                file,
-                name,
-                size,
-                digest,
-            },
-        )
-        .await
+        let source = StagedSource::new(file, name, size, digest);
+        self.import_staged(&mut lease, workspace_path, operation, source)
+            .await
     }
 
     pub(crate) async fn import_program_leased(
@@ -862,18 +868,9 @@ impl Transfers {
             .input_limited(&args.workspace_path, self.max_bytes)
             .await?;
         operation.validate_source(size, &digest)?;
-        self.import_staged(
-            lease,
-            &args.workspace_path,
-            operation,
-            StagedSource {
-                file,
-                name,
-                size,
-                digest,
-            },
-        )
-        .await
+        let source = StagedSource::new(file, name, size, digest);
+        self.import_staged(lease, &args.workspace_path, operation, source)
+            .await
     }
 
     async fn import_staged(

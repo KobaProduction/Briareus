@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -58,29 +58,70 @@ fn status_schema() -> Value {
         "required":["project","state"]
     })
 }
+fn input_schema(properties: Value, required: &[&str]) -> Value {
+    let mut schema = json!({"type":"object","properties":properties,"additionalProperties":false});
+    if !required.is_empty() {
+        schema["required"] = json!(required);
+    }
+    schema
+}
+
+fn local_tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    input_schema: Value,
+    output_schema: Option<Value>,
+) -> Tool {
+    let mut tool =
+        json!({"name":name,"title":title,"description":description,"inputSchema":input_schema});
+    if let Some(output_schema) = output_schema {
+        tool["outputSchema"] = output_schema;
+    }
+    serde_json::from_value(tool).expect("local schema")
+}
+
 fn local_catalog() -> Vec<Tool> {
-    let schema = |properties: Value, required: &[&str]| {
-        let mut schema =
-            json!({"type":"object","properties":properties,"additionalProperties":false});
-        if !required.is_empty() {
-            schema["required"] = json!(required);
-        }
-        schema
-    };
     let id = || json!({"type":"string"});
     [
-        ("register_project","Register Project","Register an existing Server workspace folder; each project gets its own Serena process.",schema(json!({"project_id":id(),"folder":{"type":"string"}}),&["project_id","folder"]),Some(status_schema())),
-        ("list_projects","List Projects","List registered Server projects, active operations and idle process state.",schema(json!({}),&[]),Some(json!({"type":"object","properties":{"result":{"type":"array","items":status_schema()}},"required":["result"],"x-fastmcp-wrap-result":true}))),
-        ("stop_project","Stop Project","Stop one idle project process; source files and registration remain intact.",schema(json!({"project_id":id()}),&["project_id"]),None),
-        ("unregister_project","Unregister Project","Stop and unregister one project without deleting its Server files.",schema(json!({"project_id":id()}),&["project_id"]),None),
-    ].into_iter().map(|(name,title,description,input_schema,output_schema)| {
-        let mut tool = json!({"name":name,"title":title,"description":description,"inputSchema":input_schema});
-        if let Some(output_schema) = output_schema {
-            tool["outputSchema"] = output_schema;
-        }
-        serde_json::from_value(tool).expect("local schema")
-    }).collect()
+        ("register_project","Register Project","Register an existing Server workspace folder; each project gets its own Serena process.",input_schema(json!({"project_id":id(),"folder":{"type":"string"}}),&["project_id","folder"]),Some(status_schema())),
+        ("list_projects","List Projects","List registered Server projects, active operations and idle process state.",input_schema(json!({}),&[]),Some(json!({"type":"object","properties":{"result":{"type":"array","items":status_schema()}},"required":["result"],"x-fastmcp-wrap-result":true}))),
+        ("stop_project","Stop Project","Stop one idle project process; source files and registration remain intact.",input_schema(json!({"project_id":id()}),&["project_id"]),None),
+        ("unregister_project","Unregister Project","Stop and unregister one project without deleting its Server files.",input_schema(json!({"project_id":id()}),&["project_id"]),None),
+    ]
+    .into_iter()
+    .map(|(name, title, description, input, output)| local_tool(name, title, description, input, output))
+    .collect()
 }
+
+fn add_project_property(schema: &mut JsonObject) -> Result<()> {
+    let properties = schema
+        .entry("properties")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("invalid upstream properties")?;
+    ensure!(
+        !properties.contains_key("project_id"),
+        "upstream tool conflicts with project routing"
+    );
+    properties.insert("project_id".into(),json!({"type":"string","pattern":"^[a-z][a-z0-9_-]{0,62}$","description":"Registered Server project for this operation."}));
+    Ok(())
+}
+
+fn require_project_property(schema: &mut JsonObject) -> Result<()> {
+    let required = schema
+        .entry("required")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .context("invalid upstream required fields")?;
+    ensure!(
+        !required.iter().any(|v| v == "project_id"),
+        "upstream tool conflicts with project routing"
+    );
+    required.push(json!("project_id"));
+    Ok(())
+}
+
 fn scoped_catalog(upstream: Vec<Tool>) -> Result<Vec<Tool>> {
     let mut result = local_catalog();
     let mut seen: HashSet<String> = MANAGEMENT.iter().map(|s| s.to_string()).collect();
@@ -90,26 +131,8 @@ fn scoped_catalog(upstream: Vec<Tool>) -> Result<Vec<Tool>> {
         }
         ensure!(seen.insert(tool.name.to_string()), "duplicate Serena tool");
         let schema = Arc::make_mut(&mut tool.input_schema);
-        let properties = schema
-            .entry("properties")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .context("invalid upstream properties")?;
-        ensure!(
-            !properties.contains_key("project_id"),
-            "upstream tool conflicts with project routing"
-        );
-        properties.insert("project_id".into(),json!({"type":"string","pattern":"^[a-z][a-z0-9_-]{0,62}$","description":"Registered Server project for this operation."}));
-        let required = schema
-            .entry("required")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .context("invalid upstream required fields")?;
-        ensure!(
-            !required.iter().any(|v| v == "project_id"),
-            "upstream tool conflicts with project routing"
-        );
-        required.push(json!("project_id"));
+        add_project_property(schema)?;
+        require_project_property(schema)?;
         result.push(tool);
     }
     Ok(result)
@@ -124,41 +147,42 @@ fn tool_error(message: impl Into<String>) -> CallToolResult {
 }
 // Match the pinned upstream's editing precondition failures, not arbitrary
 // ValueErrors or transport loss. Keep the actual upstream reply untouched.
+static AMBIGUOUS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^Expression matches [0-9]+ occurrences\. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected\.$").expect("fixed rejection pattern")
+});
+static COUNT_MISMATCH: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^expected_count=[0-9]+, but the pattern matches [0-9]+ occurrence\(s\) - NO changes were applied\. Review the prospective changes below; re-issue with the corrected expectation, a refined pattern, or occurrence_ids selecting the intended subset\.$").expect("fixed rejection pattern")
+});
+
+fn expected_replace_content_error(text: &str) -> bool {
+    text.strip_prefix("Error executing tool replace_content: ValueError: ")
+        .map(|reason| reason.strip_prefix("Error: ").unwrap_or(reason))
+        .or_else(|| text.strip_prefix("Error calling tool 'replace_content': Error: "))
+        .is_some_and(|reason| {
+            reason == "No matches of search expression found." || AMBIGUOUS.is_match(reason)
+        })
+}
+
+fn expected_replace_files_error(text: &str) -> bool {
+    // The upstream attaches a multiline preview after this exact header.
+    text.strip_prefix("Error executing tool replace_in_files: ValueError: ")
+        .and_then(|reason| reason.lines().next())
+        .is_some_and(|header| COUNT_MISMATCH.is_match(header))
+}
+
 fn expected_edit_rejection(name: &str, reply: &CallToolResult) -> bool {
-    use std::sync::LazyLock;
-    static AMBIGUOUS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^Expression matches [0-9]+ occurrences\. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected\.$").expect("fixed rejection pattern")
-    });
-    static COUNT_MISMATCH: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^expected_count=[0-9]+, but the pattern matches [0-9]+ occurrence\(s\) - NO changes were applied\. Review the prospective changes below; re-issue with the corrected expectation, a refined pattern, or occurrence_ids selecting the intended subset\.$").expect("fixed rejection pattern")
-    });
     if reply.is_error != Some(true) {
         return false;
     }
-    let prefix = match name {
-        "replace_content" => "Error executing tool replace_content: ValueError: ",
-        "replace_in_files" => "Error executing tool replace_in_files: ValueError: ",
+    let expected: fn(&str) -> bool = match name {
+        "replace_content" => expected_replace_content_error,
+        "replace_in_files" => expected_replace_files_error,
         _ => return false,
     };
     reply.content.iter().any(|block| {
-        let Some(text) = block.as_text().map(|text| text.text.as_str()) else {
-            return false;
-        };
-        match name {
-            "replace_content" => text
-                .strip_prefix(prefix)
-                .map(|reason| reason.strip_prefix("Error: ").unwrap_or(reason))
-                .or_else(|| text.strip_prefix("Error calling tool 'replace_content': Error: "))
-                .is_some_and(|reason| {
-                    reason == "No matches of search expression found." || AMBIGUOUS.is_match(reason)
-                }),
-            // The upstream attaches a multiline preview after this exact header.
-            "replace_in_files" => text
-                .strip_prefix(prefix)
-                .and_then(|reason| reason.lines().next())
-                .is_some_and(|header| COUNT_MISMATCH.is_match(header)),
-            _ => false,
-        }
+        block
+            .as_text()
+            .is_some_and(|text| expected(text.text.as_str()))
     })
 }
 
@@ -174,30 +198,53 @@ fn upstream_error_body<'a>(name: &str, text: &'a str) -> Option<&'a str> {
     text.strip_prefix(&prefix)
 }
 
-fn expected_symbol_rejection(name: &str, text: &str) -> bool {
-    if !matches!(
+fn symbol_edit(name: &str) -> bool {
+    matches!(
         name,
         "insert_before_symbol"
             | "insert_after_symbol"
             | "replace_symbol_body"
             | "delete_symbol"
             | "rename_symbol"
-    ) {
+    )
+}
+
+fn expected_rename_error(reason: &str) -> bool {
+    reason.contains("does not have a valid position in file for renaming")
+        || reason.starts_with("Language server returned no rename edits for symbol ")
+        || reason.starts_with("Renaming resulted in no changes being applied")
+}
+
+fn expected_symbol_rejection(name: &str, text: &str) -> bool {
+    if !symbol_edit(name) {
         return false;
     }
-    let Some(body) = upstream_error_body(name, text) else {
-        return false;
-    };
-    let Some(reason) = body.strip_prefix("ValueError: ") else {
+    let Some(reason) =
+        upstream_error_body(name, text).and_then(|body| body.strip_prefix("ValueError: "))
+    else {
         return false;
     };
     reason.starts_with("No symbol with name ")
         || reason.starts_with("Found multiple symbols with name ")
         || reason.starts_with("Cannot edit external file:")
-        || (name == "rename_symbol"
-            && (reason.contains("does not have a valid position in file for renaming")
-                || reason.starts_with("Language server returned no rename edits for symbol ")
-                || reason.starts_with("Renaming resulted in no changes being applied")))
+        || (name == "rename_symbol" && expected_rename_error(reason))
+}
+
+fn rejected_memory_name(body: &str) -> bool {
+    [
+        "ValueError: Memory name resolves outside the memories directory",
+        "ValueError: Memory name cannot contain",
+        "ValueError: Memory name cannot be absolute",
+        "ValueError: Memory name matches an ignored memory pattern",
+    ]
+    .iter()
+    .any(|prefix| body.starts_with(*prefix))
+}
+
+fn rejected_memory_write(body: &str) -> bool {
+    (body.starts_with("ValueError: Content for ") && body.contains("is too long. Max length is "))
+        || body.starts_with("PermissionError: Attempted to write to read_only memory:")
+        || rejected_memory_name(body)
 }
 
 fn expected_memory_rejection(name: &str, text: &str) -> bool {
@@ -207,23 +254,9 @@ fn expected_memory_rejection(name: &str, text: &str) -> bool {
     match name {
         "read_file" => body.starts_with("FileNotFoundError:"),
         "read_memory" => {
-            body.starts_with("FileNotFoundError: Memory named ")
-                || body
-                    .starts_with("ValueError: Memory name resolves outside the memories directory")
-                || body.starts_with("ValueError: Memory name cannot contain")
-                || body.starts_with("ValueError: Memory name cannot be absolute")
-                || body.starts_with("ValueError: Memory name matches an ignored memory pattern")
+            body.starts_with("FileNotFoundError: Memory named ") || rejected_memory_name(body)
         }
-        "write_memory" => {
-            (body.starts_with("ValueError: Content for ")
-                && body.contains("is too long. Max length is "))
-                || body.starts_with("PermissionError: Attempted to write to read_only memory:")
-                || body
-                    .starts_with("ValueError: Memory name resolves outside the memories directory")
-                || body.starts_with("ValueError: Memory name cannot contain")
-                || body.starts_with("ValueError: Memory name cannot be absolute")
-                || body.starts_with("ValueError: Memory name matches an ignored memory pattern")
-        }
+        "write_memory" => rejected_memory_write(body),
         _ => false,
     }
 }
@@ -253,24 +286,26 @@ fn strip_private_metadata(reply: &mut CallToolResult) {
     }
 }
 
+fn upstream_tool_outcome(name: &str, reply: &CallToolResult) -> Result<(), HandError> {
+    match private_meta_value(reply, INTERNAL_OUTCOME_KEY) {
+        Some("caller_rejected") => Err(HandError::Invalid(
+            "Serena upstream request rejected".into(),
+        )),
+        Some("transport_error") => Err(HandError::Transport),
+        Some("runtime_error") => Err(HandError::Runtime("Serena upstream protocol failed")),
+        _ if expected_upstream_rejection(name, reply) => Err(HandError::Invalid(
+            "Serena operation precondition failed".into(),
+        )),
+        _ => Err(HandError::Runtime("Serena upstream tool failed")),
+    }
+}
+
 fn tool_outcome(name: &str, result: &Result<CallToolResult, HandError>) -> Result<(), HandError> {
     match result {
         Ok(reply) if expected_edit_rejection(name, reply) => {
             Err(HandError::Invalid("replacement precondition failed".into()))
         }
-        Ok(reply) if reply.is_error == Some(true) => {
-            match private_meta_value(reply, INTERNAL_OUTCOME_KEY) {
-                Some("caller_rejected") => Err(HandError::Invalid(
-                    "Serena upstream request rejected".into(),
-                )),
-                Some("transport_error") => Err(HandError::Transport),
-                Some("runtime_error") => Err(HandError::Runtime("Serena upstream protocol failed")),
-                _ if expected_upstream_rejection(name, reply) => Err(HandError::Invalid(
-                    "Serena operation precondition failed".into(),
-                )),
-                _ => Err(HandError::Runtime("Serena upstream tool failed")),
-            }
-        }
+        Ok(reply) if reply.is_error == Some(true) => upstream_tool_outcome(name, reply),
         Ok(_) => Ok(()),
         Err(error) => Err(error.clone()),
     }
@@ -289,34 +324,40 @@ fn upstream_tool_category(name: &str) -> &'static str {
     }
 }
 
+fn private_failure_detail(reply: &CallToolResult) -> (&'static str, &'static str) {
+    let stage = match private_meta_value(reply, INTERNAL_STAGE_KEY) {
+        Some("protocol") => "protocol",
+        Some("operation") => "operation",
+        _ => "upstream",
+    };
+    let category = match private_meta_value(reply, INTERNAL_CATEGORY_KEY) {
+        Some("caller_rejected") => "caller_rejected",
+        Some("protocol_error") => "protocol_error",
+        Some("operation_interrupted") => "operation_interrupted",
+        Some("child_cleanup_failed") => "child_cleanup_failed",
+        _ => "upstream_tool_error",
+    };
+    (stage, category)
+}
+
+fn upstream_failure_detail(name: &str, reply: &CallToolResult) -> (&'static str, &'static str) {
+    if private_meta_value(reply, INTERNAL_OUTCOME_KEY).is_some() {
+        return private_failure_detail(reply);
+    }
+    if expected_edit_rejection(name, reply) || expected_upstream_rejection(name, reply) {
+        ("request", "caller_precondition")
+    } else {
+        ("upstream", upstream_tool_category(name))
+    }
+}
+
 fn failure_detail(
     safe_tool: &str,
     name: &str,
     result: &Result<CallToolResult, HandError>,
 ) -> Option<(&'static str, &'static str)> {
     match result {
-        Ok(reply) if reply.is_error == Some(true) => {
-            if private_meta_value(reply, INTERNAL_OUTCOME_KEY).is_some() {
-                let stage = match private_meta_value(reply, INTERNAL_STAGE_KEY) {
-                    Some("protocol") => "protocol",
-                    Some("operation") => "operation",
-                    _ => "upstream",
-                };
-                let category = match private_meta_value(reply, INTERNAL_CATEGORY_KEY) {
-                    Some("caller_rejected") => "caller_rejected",
-                    Some("protocol_error") => "protocol_error",
-                    Some("operation_interrupted") => "operation_interrupted",
-                    Some("child_cleanup_failed") => "child_cleanup_failed",
-                    _ => "upstream_tool_error",
-                };
-                return Some((stage, category));
-            }
-            if expected_edit_rejection(name, reply) || expected_upstream_rejection(name, reply) {
-                Some(("request", "caller_precondition"))
-            } else {
-                Some(("upstream", upstream_tool_category(name)))
-            }
-        }
+        Ok(reply) if reply.is_error == Some(true) => Some(upstream_failure_detail(name, reply)),
         Err(HandError::Transport) if safe_tool == "catalog" => Some(("catalog", "discovery")),
         Err(HandError::Transport) => Some(("operation", "transport")),
         Err(HandError::Runtime(_)) => Some(("operation", "runtime")),
@@ -333,111 +374,155 @@ fn public_error(error: anyhow::Error) -> HandError {
         HandError::Transport
     }
 }
+fn invalid(message: &str) -> HandError {
+    HandError::Invalid(message.to_owned())
+}
+
+fn require_empty_arguments(args: &JsonObject) -> Result<(), HandError> {
+    if !args.is_empty() {
+        return Err(invalid("unexpected arguments"));
+    }
+    Ok(())
+}
+
+fn remove_string_argument(args: &mut JsonObject, key: &str) -> Option<String> {
+    args.remove(key)
+        .and_then(|value| value.as_str().map(str::to_owned))
+}
+
 #[derive(Clone)]
 struct Hand {
     manager: Arc<Manager>,
     telemetry: Telemetry,
 }
+
 impl Hand {
+    async fn list_projects_reply(&self, args: &JsonObject) -> Result<CallToolResult, HandError> {
+        require_empty_arguments(args)?;
+        let entries = json!(self.manager.list().await);
+        // Array in text content, object wrapper for MCP outputSchema clients.
+        let mut reply = CallToolResult::success(vec![ContentBlock::text(entries.to_string())]);
+        reply.structured_content = Some(json!({"result":entries}));
+        Ok(reply)
+    }
+
+    async fn register_project_reply(
+        &self,
+        id: String,
+        mut args: JsonObject,
+    ) -> Result<CallToolResult, HandError> {
+        let folder = remove_string_argument(&mut args, "folder")
+            .ok_or_else(|| invalid("folder is required"))?;
+        require_empty_arguments(&args)?;
+        let status = self
+            .manager
+            .register(Project {
+                project_id: id,
+                folder: folder.into(),
+            })
+            .await
+            .map_err(public_error)?;
+        Ok(local_reply(json!(status)))
+    }
+
+    async fn stop_project_reply(
+        &self,
+        name: &str,
+        id: &str,
+        args: &JsonObject,
+    ) -> Result<CallToolResult, HandError> {
+        require_empty_arguments(args)?;
+        self.manager
+            .stop(id, name == "unregister_project")
+            .await
+            .map_err(public_error)?;
+        Ok(CallToolResult::success(vec![]))
+    }
+
     async fn dispatch(
         &self,
         name: &str,
         mut args: JsonObject,
     ) -> Result<CallToolResult, HandError> {
-        let invalid = |message: &str| HandError::Invalid(message.to_owned());
         if name == "list_projects" {
-            if !args.is_empty() {
-                return Err(invalid("unexpected arguments"));
-            }
-            let entries = json!(self.manager.list().await);
-            // Preserve the established list result: array in the text content,
-            // object wrapper in structuredContent for MCP outputSchema clients.
-            let mut reply = CallToolResult::success(vec![ContentBlock::text(entries.to_string())]);
-            reply.structured_content = Some(json!({"result":entries}));
-            return Ok(reply);
+            return self.list_projects_reply(&args).await;
         }
-        let id = args
-            .remove("project_id")
-            .and_then(|v| v.as_str().map(str::to_owned))
+        let id = remove_string_argument(&mut args, "project_id")
             .ok_or_else(|| invalid("A registered project_id is required"))?;
         config::validate_id(&id).map_err(|_| invalid("invalid project_id"))?;
-        if MANAGEMENT.contains(&name) {
-            if name == "register_project" {
-                let folder = args
-                    .remove("folder")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .ok_or_else(|| invalid("folder is required"))?;
-                if !args.is_empty() {
-                    return Err(invalid("unexpected arguments"));
-                }
-                let status = self
-                    .manager
-                    .register(Project {
-                        project_id: id,
-                        folder: folder.into(),
-                    })
-                    .await
-                    .map_err(public_error)?;
-                return Ok(local_reply(json!(status)));
+        match name {
+            "register_project" => self.register_project_reply(id, args).await,
+            name if MANAGEMENT.contains(&name) => self.stop_project_reply(name, &id, &args).await,
+            name => {
+                let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
+                self.manager.call(id, request).await.map_err(public_error)
             }
-            if !args.is_empty() {
-                return Err(invalid("unexpected arguments"));
-            }
-            self.manager
-                .stop(&id, name == "unregister_project")
-                .await
-                .map_err(public_error)?;
-            return Ok(CallToolResult::success(vec![]));
         }
-        let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
-        self.manager.call(id, request).await.map_err(public_error)
     }
-}
-impl Hand {
-    async fn execute(&self, request: CallToolRequestParams) -> Result<CallToolResponse, ErrorData> {
-        let started = Instant::now();
-        let name = request.name.as_ref();
+
+    async fn is_admitted(&self, name: &str) -> Result<bool> {
         // Direct calls cannot bypass the same filtered catalog exposed to clients.
-        let admitted = if MANAGEMENT.contains(&name) {
-            Ok(true)
-        } else if BLOCKED.contains(&name) {
-            Ok(false)
-        } else {
-            self.manager
-                .catalog()
-                .await
-                .and_then(scoped_catalog)
-                .map(|tools| tools.iter().any(|tool| tool.name == name))
-        };
-        let safe = match &admitted {
-            Ok(true) => name,
-            Ok(false) => "unknown_tool",
-            Err(_) => "catalog",
-        };
-        let result = match admitted {
+        if MANAGEMENT.contains(&name) {
+            return Ok(true);
+        }
+        if BLOCKED.contains(&name) {
+            return Ok(false);
+        }
+        self.manager
+            .catalog()
+            .await
+            .and_then(scoped_catalog)
+            .map(|tools| tools.iter().any(|tool| tool.name == name))
+    }
+
+    async fn call_admitted(
+        &self,
+        name: &str,
+        request: CallToolRequestParams,
+        admitted: Result<bool>,
+    ) -> Result<CallToolResult, HandError> {
+        match admitted {
             Ok(true) if request.input_responses.is_none() && request.request_state.is_none() => {
                 self.dispatch(name, request.arguments.unwrap_or_default())
                     .await
             }
-            Ok(_) => Err(HandError::Invalid(
-                "unknown tool or unsupported interactive arguments".into(),
-            )),
+            Ok(_) => Err(invalid("unknown tool or unsupported interactive arguments")),
             Err(_) => Err(HandError::Transport),
-        };
+        }
+    }
+
+    fn finish_reply(
+        &self,
+        name: &str,
+        safe: &str,
+        started: Instant,
+        result: Result<CallToolResult, HandError>,
+    ) -> CallToolResponse {
         let outcome = tool_outcome(name, &result);
         let failure = failure_detail(safe, name, &result);
-        // Preserve the upstream MCP error for the caller while separating
-        // protocol rejection, tool execution, and transport failures in telemetry.
+        // Preserve the upstream MCP error while keeping telemetry typed and safe.
         self.telemetry.record_outcome_with_safe_details_typed(
             ToolOutcome::new("serena", safe, started, outcome.as_ref().map(|_| ())),
             failure,
         );
         let mut reply = result.unwrap_or_else(|error| tool_error(error.to_string()));
         strip_private_metadata(&mut reply);
-        // Upstream may negotiate a pre-SEP-2322 protocol. The shared server
-        // strips this discriminator for older HTTP peers as needed.
+        // The shared server strips this discriminator for older HTTP peers as needed.
         reply.result_type = Some(ResultType::COMPLETE);
-        Ok(CallToolResponse::Complete(reply))
+        CallToolResponse::Complete(reply)
+    }
+
+    async fn execute(&self, request: CallToolRequestParams) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        let name = request.name.clone();
+        let admitted = self.is_admitted(name.as_ref()).await;
+        let safe = match &admitted {
+            Ok(true) => name.as_ref(),
+            Ok(false) => "unknown_tool",
+            Err(_) => "catalog",
+        };
+        let result = self.call_admitted(name.as_ref(), request, admitted).await;
+        Ok(self.finish_reply(name.as_ref(), safe, started, result))
     }
 }
 impl ServerHandler for Hand {
@@ -580,6 +665,20 @@ async fn stop_telemetry(telemetry: Telemetry) {
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
 }
 
+async fn serve_until_shutdown(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    manager: Arc<Manager>,
+) -> Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            manager.begin_shutdown();
+        })
+        .await?;
+    Ok(())
+}
+
 pub async fn run() -> Result<()> {
     let manager = Arc::new(Manager::new(Settings::from_env()?)?);
     let environment = config::read("DEPLOYMENT_ENVIRONMENT", "");
@@ -590,13 +689,7 @@ pub async fn run() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
     let discovery = announce_discovery(discovery).await?;
     let reaper = start_project_reaper(manager.clone());
-    let shutdown_manager = manager.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            shutdown_manager.begin_shutdown();
-        })
-        .await?;
+    serve_until_shutdown(listener, app, manager.clone()).await?;
     stop_project_reaper(reaper).await;
     manager.close().await;
     stop_discovery(discovery).await;
@@ -623,7 +716,7 @@ mod tests {
         .unwrap()
     }
     #[test]
-    fn filtered_catalog_and_routing_conflict() {
+    fn catalog_retains_only_scoped_upstream_tools() {
         let tools = scoped_catalog(vec![
             tool("marker", json!({})),
             tool("activate_project", json!({})),
@@ -633,17 +726,17 @@ mod tests {
         assert_eq!(tools.len(), 5);
         let marker = tools.iter().find(|t| t.name == "marker").unwrap();
         assert_eq!(marker.input_schema["required"], json!(["project_id"]));
-        assert!(
-            scoped_catalog(vec![tool(
-                "marker",
-                json!({"project_id":{"type":"string"}})
-            )])
-            .is_err()
-        );
+    }
+
+    #[test]
+    fn catalog_rejects_routing_conflicts_and_duplicates() {
+        let conflict = tool("marker", json!({"project_id":{"type":"string"}}));
+        assert!(scoped_catalog(vec![conflict]).is_err());
         assert!(
             scoped_catalog(vec![tool("marker", json!({})), tool("marker", json!({}))]).is_err()
         );
     }
+
     #[test]
     fn observed_edit_rejections_are_caller_errors() {
         let ambiguous = "Expression matches 2 occurrences. Please revise the expression to be more specific or enable allow_multiple_occurrences if this is expected.";
@@ -661,6 +754,37 @@ mod tests {
         }
     }
 
+    fn backend_error_messages() -> [&'static str; 5] {
+        [
+            "backend process crashed",
+            "Error executing tool replace_content: ValueError: I/O failed",
+            "Error executing tool replace_in_files: ValueError: expected_count=3, but writing failed",
+            "Error executing tool replace_content: ValueError: Error: No matches of search expression found. Backend disconnected.",
+            "Error executing tool get_diagnostics_for_file: TimeoutError: language server request timed out",
+        ]
+    }
+
+    fn assert_backend_failures(name: &str) {
+        for message in backend_error_messages() {
+            assert!(
+                matches!(
+                    tool_outcome(name, &Ok(tool_error(message))),
+                    Err(HandError::Runtime(_))
+                ),
+                "{name}: {message}"
+            );
+        }
+        assert!(matches!(
+            tool_outcome(name, &Err(HandError::Transport)),
+            Err(HandError::Transport)
+        ));
+        let invalid = Err(HandError::Invalid("bad argument".into()));
+        assert!(matches!(
+            tool_outcome(name, &invalid),
+            Err(HandError::Invalid(_))
+        ));
+    }
+
     #[test]
     fn unexpected_failures_are_not_hidden_as_edit_rejections() {
         for name in [
@@ -669,43 +793,20 @@ mod tests {
             "find_symbol",
             "get_diagnostics_for_file",
         ] {
-            for message in [
-                "backend process crashed",
-                "Error executing tool replace_content: ValueError: I/O failed",
-                "Error executing tool replace_in_files: ValueError: expected_count=3, but writing failed",
-                "Error executing tool replace_content: ValueError: Error: No matches of search expression found. Backend disconnected.",
-                "Error executing tool get_diagnostics_for_file: TimeoutError: language server request timed out",
-            ] {
-                assert!(
-                    matches!(
-                        tool_outcome(name, &Ok(tool_error(message))),
-                        Err(HandError::Runtime(_))
-                    ),
-                    "{name}: {message}"
-                );
-            }
-            assert!(matches!(
-                tool_outcome(name, &Err(HandError::Transport)),
-                Err(HandError::Transport)
-            ));
-            assert!(matches!(
-                tool_outcome(name, &Err(HandError::Invalid("bad argument".into()))),
-                Err(HandError::Invalid(_))
-            ));
+            assert_backend_failures(name);
         }
-
+        let name = "get_diagnostics_for_file";
         let lsp = Ok(tool_error(
             "Error executing tool get_diagnostics_for_file: TimeoutError: language server request timed out",
         ));
         assert_eq!(
-            failure_detail("get_diagnostics_for_file", "get_diagnostics_for_file", &lsp),
+            failure_detail(name, name, &lsp),
             Some(("upstream", "language_server_tool_error"))
         );
     }
 
-    #[test]
-    fn known_upstream_preconditions_are_caller_rejections() {
-        for (name, message) in [
+    fn caller_precondition_examples() -> [(&'static str, &'static str); 4] {
+        [
             (
                 "read_file",
                 "Error executing tool read_file: FileNotFoundError: [Errno 2] No such file or directory: 'missing.rs'",
@@ -722,7 +823,12 @@ mod tests {
                 "insert_before_symbol",
                 "Error executing tool insert_before_symbol: ValueError: No symbol with name missing was found in file src/lib.rs",
             ),
-        ] {
+        ]
+    }
+
+    #[test]
+    fn known_upstream_preconditions_are_caller_rejections() {
+        for (name, message) in caller_precondition_examples() {
             let reply = tool_error(message);
             assert!(
                 expected_upstream_rejection(name, &reply),
@@ -735,59 +841,64 @@ mod tests {
         }
     }
 
-    #[test]
-    fn internal_protocol_outcomes_are_classified_and_removed_from_replies() {
-        let mut reply = tool_error("upstream request rejected");
+    fn protocol_error_reply(message: &str, outcome: &str, category: &str) -> CallToolResult {
+        let mut reply = tool_error(message);
         let mut meta = MetaObject::new();
-        meta.0
-            .insert(INTERNAL_OUTCOME_KEY.into(), json!("caller_rejected"));
+        meta.0.insert(INTERNAL_OUTCOME_KEY.into(), json!(outcome));
         meta.0.insert(INTERNAL_STAGE_KEY.into(), json!("protocol"));
-        meta.0
-            .insert(INTERNAL_CATEGORY_KEY.into(), json!("caller_rejected"));
+        meta.0.insert(INTERNAL_CATEGORY_KEY.into(), json!(category));
         reply.meta = Some(meta);
+        reply
+    }
 
+    #[test]
+    fn caller_protocol_rejection_is_classified_and_stripped() {
+        let mut reply = protocol_error_reply(
+            "upstream request rejected",
+            "caller_rejected",
+            "caller_rejected",
+        );
+        let name = "find_symbol";
         assert!(matches!(
-            tool_outcome("find_symbol", &Ok(reply.clone())),
+            tool_outcome(name, &Ok(reply.clone())),
             Err(HandError::Invalid(_))
         ));
         assert_eq!(
-            failure_detail("find_symbol", "find_symbol", &Ok(reply.clone())),
+            failure_detail(name, name, &Ok(reply.clone())),
             Some(("protocol", "caller_rejected"))
         );
         strip_private_metadata(&mut reply);
         assert!(reply.meta.is_none());
+    }
 
-        let mut runtime = tool_error("upstream runtime failure");
-        let mut meta = MetaObject::new();
-        meta.0
-            .insert(INTERNAL_OUTCOME_KEY.into(), json!("runtime_error"));
-        meta.0.insert(INTERNAL_STAGE_KEY.into(), json!("protocol"));
-        meta.0
-            .insert(INTERNAL_CATEGORY_KEY.into(), json!("protocol_error"));
-        meta.0.insert("provider.key".into(), json!("preserved"));
-        runtime.meta = Some(meta);
+    fn assert_runtime_metadata_stripped(runtime: &CallToolResult) {
+        let metadata = runtime.meta.as_ref().unwrap();
+        assert_eq!(
+            metadata.0.get("provider.key").and_then(Value::as_str),
+            Some("preserved")
+        );
+        assert!(!metadata.0.contains_key(INTERNAL_OUTCOME_KEY));
+    }
+
+    #[test]
+    fn runtime_protocol_failure_is_classified_without_stripping_provider_metadata() {
+        let mut reply = protocol_error_reply(
+            "upstream runtime failure",
+            "runtime_error",
+            "protocol_error",
+        );
+        let metadata = reply.meta.as_mut().unwrap();
+        metadata.0.insert("provider.key".into(), json!("preserved"));
+        let name = "find_symbol";
         assert!(matches!(
-            tool_outcome("find_symbol", &Ok(runtime.clone())),
+            tool_outcome(name, &Ok(reply.clone())),
             Err(HandError::Runtime(_))
         ));
         assert_eq!(
-            failure_detail("find_symbol", "find_symbol", &Ok(runtime.clone())),
+            failure_detail(name, name, &Ok(reply.clone())),
             Some(("protocol", "protocol_error"))
         );
-        strip_private_metadata(&mut runtime);
-        assert_eq!(
-            runtime
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.0.get("provider.key"))
-                .and_then(Value::as_str),
-            Some("preserved")
-        );
-        assert!(
-            !runtime
-                .meta
-                .as_ref()
-                .is_some_and(|meta| meta.0.contains_key(INTERNAL_OUTCOME_KEY))
-        );
+        strip_private_metadata(&mut reply);
+        assert_runtime_metadata_stripped(&reply);
     }
 }

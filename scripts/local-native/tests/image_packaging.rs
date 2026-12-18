@@ -24,46 +24,56 @@ fn native_panel_api_docker_context_keeps_nested_rust_modules_and_excludes_secret
             .lines()
             .any(|line| line == format!("COPY {owner}/src/ {owner}/src/"))
     );
-    // The production image must package the same owner-local encrypted
-    // account dependency used by native builds, including its allowlisted
-    // Docker context paths. Source-only Cargo checks cannot detect a missing
-    // COPY directive at deploy time.
-    for value in [
-        // Owner accounts imports the native Hand core: the Docker image needs
-        // the complete transitive path dependency, not just its direct owner.
-        "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
-        "COPY shared/hand-core/src/ shared/hand-core/src/",
-        "COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml",
-        "COPY shared/provider-accounts/src/ shared/provider-accounts/src/",
-    ] {
+    assert_panel_account_sources(&dockerfile);
+    assert_panel_account_context(&ignores);
+    assert_safe_panel_context(&ignores, owner);
+}
+
+fn assert_panel_account_sources(dockerfile: &str) {
+    // Native owner accounts also imports Hand core; the production image
+    // needs its complete transitive path dependency.
+    assert_required_lines(
+        dockerfile,
+        &[
+            "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
+            "COPY shared/hand-core/src/ shared/hand-core/src/",
+            "COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml",
+            "COPY shared/provider-accounts/src/ shared/provider-accounts/src/",
+        ],
+        "missing owner-local production source ",
+    );
+}
+
+fn assert_panel_account_context(ignores: &str) {
+    assert_required_lines(
+        ignores,
+        &[
+            "!shared/hand-core/",
+            "!shared/hand-core/Cargo.toml",
+            "!shared/hand-core/src/",
+            "!shared/hand-core/src/**",
+            "!shared/provider-accounts/",
+            "!shared/provider-accounts/Cargo.toml",
+            "!shared/provider-accounts/src/",
+            "!shared/provider-accounts/src/**",
+        ],
+        "missing owner-local Docker context input ",
+    );
+}
+
+fn assert_safe_panel_context(ignores: &str, owner: &str) {
+    assert_required_lines(
+        ignores,
+        &[&format!("!{owner}/src/**"), "**/.env", "**/secrets/**"],
+        "missing safe build input ",
+    );
+}
+
+fn assert_required_lines(document: &str, entries: &[&str], context: &str) {
+    for &entry in entries {
         assert!(
-            dockerfile.lines().any(|line| line == value),
-            "missing owner-local production source {value}"
-        );
-    }
-    for value in [
-        "!shared/hand-core/",
-        "!shared/hand-core/Cargo.toml",
-        "!shared/hand-core/src/",
-        "!shared/hand-core/src/**",
-        "!shared/provider-accounts/",
-        "!shared/provider-accounts/Cargo.toml",
-        "!shared/provider-accounts/src/",
-        "!shared/provider-accounts/src/**",
-    ] {
-        assert!(
-            ignores.lines().any(|line| line == value),
-            "missing owner-local Docker context input {value}"
-        );
-    }
-    for value in [
-        format!("!{owner}/src/**"),
-        "**/.env".into(),
-        "**/secrets/**".into(),
-    ] {
-        assert!(
-            ignores.lines().any(|line| line == value),
-            "missing safe build input {value}"
+            document.lines().any(|line| line == entry),
+            "{context}{entry}"
         );
     }
 }
@@ -73,17 +83,24 @@ fn service_dockerfiles(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory).unwrap() {
-            let entry = entry.unwrap();
-            let file_type = entry.file_type().unwrap();
-            let path = entry.path();
-            if file_type.is_dir() {
-                pending.push(path);
-            } else if file_type.is_file() && entry.file_name().to_str() == Some("Dockerfile") {
-                files.push(path);
-            }
+            collect_service_dockerfile(entry.unwrap(), &mut pending, &mut files);
         }
     }
     files
+}
+
+fn collect_service_dockerfile(
+    entry: fs::DirEntry,
+    pending: &mut Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) {
+    let file_type = entry.file_type().unwrap();
+    let path = entry.path();
+    if file_type.is_dir() {
+        pending.push(path);
+    } else if file_type.is_file() && entry.file_name().to_str() == Some("Dockerfile") {
+        files.push(path);
+    }
 }
 
 #[test]
@@ -92,38 +109,60 @@ fn shared_telemetry_docker_images_include_every_source_module() {
     let mut consumers = 0;
     for dockerfile in service_dockerfiles(&root) {
         let recipe = fs::read_to_string(&dockerfile).unwrap();
-        if !recipe
-            .lines()
-            .any(|line| line == "COPY shared/telemetry/src/ shared/telemetry/src/")
-        {
-            assert!(
-                !recipe.contains("COPY shared/telemetry/src/lib.rs"),
-                "{} copies only the telemetry crate root",
-                dockerfile.display()
-            );
-            continue;
+        if uses_complete_telemetry_source(&recipe, &dockerfile) {
+            assert_complete_telemetry_context(&root, &dockerfile);
+            consumers += 1;
         }
-        let ignores = fs::read_to_string(dockerfile.with_file_name("Dockerfile.dockerignore"))
-            .unwrap_or_default();
-        let owner = dockerfile.strip_prefix(&root).unwrap();
-        assert!(
-            ignores
-                .lines()
-                .any(|line| line == "!shared/telemetry/src/**"),
-            "{} does not allow every shared telemetry source module",
-            owner.display()
-        );
-        assert!(
-            !ignores
-                .lines()
-                .any(|line| line == "!shared/telemetry/src/lib.rs"),
-            "{} still has a single-file telemetry allowlist",
-            owner.display()
-        );
-        consumers += 1;
     }
     assert!(consumers > 0, "no Docker images consume shared telemetry");
 }
+
+fn uses_complete_telemetry_source(recipe: &str, dockerfile: &Path) -> bool {
+    if recipe
+        .lines()
+        .any(|line| line == "COPY shared/telemetry/src/ shared/telemetry/src/")
+    {
+        return true;
+    }
+    assert!(
+        !recipe.contains("COPY shared/telemetry/src/lib.rs"),
+        "{} copies only the telemetry crate root",
+        dockerfile.display()
+    );
+    false
+}
+
+fn assert_complete_telemetry_context(root: &Path, dockerfile: &Path) {
+    let ignores = fs::read_to_string(dockerfile.with_file_name("Dockerfile.dockerignore"))
+        .unwrap_or_default();
+    let owner = dockerfile.strip_prefix(root).unwrap();
+    assert!(
+        ignores
+            .lines()
+            .any(|line| line == "!shared/telemetry/src/**"),
+        "{} does not allow every shared telemetry source module",
+        owner.display()
+    );
+    assert!(
+        !ignores
+            .lines()
+            .any(|line| line == "!shared/telemetry/src/lib.rs"),
+        "{} still has a single-file telemetry allowlist",
+        owner.display()
+    );
+}
+
+const TOOL_PERMISSION_IMAGE_COPY_RULES: &[&str] = &[
+    "COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml",
+    "COPY shared/tool-permissions/src/ shared/tool-permissions/src/",
+];
+
+const TOOL_PERMISSION_CONTEXT_RULES: &[&str] = &[
+    "!shared/tool-permissions/",
+    "!shared/tool-permissions/Cargo.toml",
+    "!shared/tool-permissions/src/",
+    "!shared/tool-permissions/src/**",
+];
 
 #[test]
 fn shared_tool_permissions_are_packaged_in_both_consumer_images() {
@@ -131,30 +170,16 @@ fn shared_tool_permissions_are_packaged_in_both_consumer_images() {
         "services/control-panel/api",
         "services/hands/observability/grafana",
     ] {
-        let dockerfile = fs::read_to_string(root().join(owner).join("Dockerfile")).unwrap();
-        let ignores =
-            fs::read_to_string(root().join(owner).join("Dockerfile.dockerignore")).unwrap();
-        for entry in [
-            "COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml",
-            "COPY shared/tool-permissions/src/ shared/tool-permissions/src/",
-        ] {
-            assert!(
-                dockerfile.lines().any(|line| line == entry),
-                "{owner}: {entry}"
-            );
-        }
-        for entry in [
-            "!shared/tool-permissions/",
-            "!shared/tool-permissions/Cargo.toml",
-            "!shared/tool-permissions/src/",
-            "!shared/tool-permissions/src/**",
-        ] {
-            assert!(
-                ignores.lines().any(|line| line == entry),
-                "{owner}: {entry}"
-            );
-        }
+        assert_tool_permission_image_inputs(owner);
     }
+}
+
+fn assert_tool_permission_image_inputs(owner: &str) {
+    let dockerfile = fs::read_to_string(root().join(owner).join("Dockerfile")).unwrap();
+    let ignores = fs::read_to_string(root().join(owner).join("Dockerfile.dockerignore")).unwrap();
+    let context = format!("{owner}: ");
+    assert_required_lines(&dockerfile, TOOL_PERMISSION_IMAGE_COPY_RULES, &context);
+    assert_required_lines(&ignores, TOOL_PERMISSION_CONTEXT_RULES, &context);
 }
 
 #[test]
@@ -164,6 +189,14 @@ fn radare2_hand_packages_a_private_engine_client_without_engine_lifecycle() {
     let ignores = fs::read_to_string(owner.join("Dockerfile.dockerignore")).unwrap();
     let compose = fs::read_to_string(owner.join("docker-compose.yaml")).unwrap();
     let backend = fs::read_to_string(owner.join("src/backend.rs")).unwrap();
+    assert_required_radare2_inputs(&recipe, &compose);
+    assert_no_radare2_image_lifecycle(&recipe, &compose);
+    assert_no_radare2_backend_lifecycle(&backend, &ignores);
+    assert!(!owner.join("native-patches").exists());
+    assert!(!owner.join("tests/native-engine").exists());
+}
+
+fn assert_required_radare2_inputs(recipe: &str, compose: &str) {
     for text in [
         "ARG CARGO_BUILD_JOBS=8",
         "COPY --from=build /out/briareus-radare2",
@@ -179,54 +212,65 @@ fn radare2_hand_packages_a_private_engine_client_without_engine_lifecycle() {
             "missing private engine setting {text}"
         );
     }
-    for text in [
-        "AS engine-build",
-        "AS engine-artifact",
-        "make -j",
-        "r2pm -i",
-        "R2GHIDRA_COMMIT",
-        "ADD --checksum",
-    ] {
-        assert!(
-            !recipe.contains(text),
-            "Hand must not build the external engine: {text}"
-        );
+}
+
+const RETIRED_RADARE2_BUILD_STEPS: &[&str] = &[
+    "AS engine-build",
+    "AS engine-artifact",
+    "make -j",
+    "r2pm -i",
+    "R2GHIDRA_COMMIT",
+    "ADD --checksum",
+];
+const RETIRED_RADARE2_VOLUMES: &[&str] = &[
+    "analysis-state",
+    "SERVER_MOUNT_PATH",
+    "BRIAREUS_RADARE2_STATE_DIR",
+    "source: workspace",
+];
+const RETIRED_RADARE2_BACKEND_LIFECYCLE: &[&str] = &[
+    "ChildStdin",
+    "Command::new",
+    "kill_on_drop",
+    "fn terminate",
+    "BRIAREUS_RADARE2_STATE_DIR",
+];
+const RETIRED_RADARE2_CONTEXT_INPUTS: &[&str] = &[
+    "native-patches/",
+    "tests/native-engine/",
+    "system-packages.txt",
+];
+
+fn assert_no_radare2_image_lifecycle(recipe: &str, compose: &str) {
+    assert_no_fragments(
+        recipe,
+        RETIRED_RADARE2_BUILD_STEPS,
+        "Hand must not build the external engine: ",
+    );
+    assert_no_fragments(
+        compose,
+        RETIRED_RADARE2_VOLUMES,
+        "Hand owns no engine state volume: ",
+    );
+}
+
+fn assert_no_radare2_backend_lifecycle(backend: &str, ignores: &str) {
+    assert_no_fragments(
+        backend,
+        RETIRED_RADARE2_BACKEND_LIFECYCLE,
+        "Hand should only forward to engine: ",
+    );
+    assert_no_fragments(
+        ignores,
+        RETIRED_RADARE2_CONTEXT_INPUTS,
+        "retired bundled engine input: ",
+    );
+}
+
+fn assert_no_fragments(document: &str, fragments: &[&str], context: &str) {
+    for &fragment in fragments {
+        assert!(!document.contains(fragment), "{context}{fragment}");
     }
-    for text in [
-        "analysis-state",
-        "SERVER_MOUNT_PATH",
-        "BRIAREUS_RADARE2_STATE_DIR",
-        "source: workspace",
-    ] {
-        assert!(
-            !compose.contains(text),
-            "Hand owns no engine state volume: {text}"
-        );
-    }
-    for text in [
-        "ChildStdin",
-        "Command::new",
-        "kill_on_drop",
-        "fn terminate",
-        "BRIAREUS_RADARE2_STATE_DIR",
-    ] {
-        assert!(
-            !backend.contains(text),
-            "Hand should only forward to engine: {text}"
-        );
-    }
-    for text in [
-        "native-patches/",
-        "tests/native-engine/",
-        "system-packages.txt",
-    ] {
-        assert!(
-            !ignores.contains(text),
-            "retired bundled engine input: {text}"
-        );
-    }
-    assert!(!owner.join("native-patches").exists());
-    assert!(!owner.join("tests/native-engine").exists());
 }
 
 #[test]
@@ -253,6 +297,10 @@ fn dependency_environment_is_idempotent_and_does_not_invent_retired_runtime_secr
     assert_eq!(fs::read(&path).unwrap(), first);
     let values = runtime_values(&path).unwrap();
     assert_eq!(values["POSTGRES_PASSWORD"], "keep-this");
+    assert_no_legacy_runtime_authority(&values);
+}
+
+fn assert_no_legacy_runtime_authority(values: &std::collections::BTreeMap<String, String>) {
     for retired in [
         "BRIAREUS_RUNTIME_BASE",
         "BRIAREUS_GHIDRA_ENGINE_TOKEN",

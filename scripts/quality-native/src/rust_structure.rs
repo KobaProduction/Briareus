@@ -9,6 +9,8 @@ use syn::{
     visit::{self, Visit},
 };
 
+pub mod strict;
+
 const BASELINE: &str = "scripts/quality-native/rust-structure-baseline.json";
 const SCHEMA: u32 = 1;
 const MAX_REPORT: usize = 18;
@@ -128,6 +130,19 @@ struct Collector<'a> {
 
 impl Collector<'_> {
     fn record(&mut self, name: &str, signature: &Signature, block: &Block) {
+        let id = self.next_id(name);
+        let test =
+            self.test_scope || self.path.contains("/tests/") || self.path.ends_with("/tests.rs");
+        self.functions.push(Function {
+            id,
+            path: self.path.into(),
+            line: block.brace_token.span.open().start().line,
+            test,
+            metrics: measured(signature, block),
+        });
+    }
+
+    fn next_id(&mut self, name: &str) -> String {
         let qualified = self
             .scope
             .iter()
@@ -138,24 +153,7 @@ impl Collector<'_> {
         let occurrence = self.occurrences.entry(qualified.clone()).or_default();
         let id = format!("{}::{qualified}#{occurrence}", self.path);
         *occurrence += 1;
-        let mut meter = BranchMeter::default();
-        meter.visit_block(block);
-        let start = block.brace_token.span.open().start().line;
-        let end = block.brace_token.span.close().end().line;
-        self.functions.push(Function {
-            id,
-            path: self.path.into(),
-            line: start,
-            test: self.test_scope
-                || self.path.contains("/tests/")
-                || self.path.ends_with("/tests.rs"),
-            metrics: Metrics {
-                lines: end.saturating_sub(start) + 1,
-                branch_score: meter.score,
-                max_nesting: meter.max_depth,
-                args: signature.inputs.len(),
-            },
-        });
+        id
     }
 }
 
@@ -264,25 +262,41 @@ pub fn report(root: &Path) -> Result<()> {
         "Rust AST: {} functions; {oversized} exceed configured structural limits",
         items.len()
     );
-    items.sort_by(|a, b| {
-        b.metrics
-            .branch_score
-            .cmp(&a.metrics.branch_score)
-            .then(b.metrics.lines.cmp(&a.metrics.lines))
-    });
-    for f in items.iter().take(MAX_REPORT) {
-        println!(
-            "score={} lines={} nesting={} args={} {}:{} ({})",
-            f.metrics.branch_score,
-            f.metrics.lines,
-            f.metrics.max_nesting,
-            f.metrics.args,
-            f.path,
-            f.line,
-            f.id
-        );
+    items.sort_by_key(|f| std::cmp::Reverse((f.metrics.branch_score, f.metrics.lines)));
+    for item in items.iter().take(MAX_REPORT) {
+        show(item);
     }
     Ok(())
+}
+
+fn show(f: &Function) {
+    println!(
+        "score={} lines={} nesting={} args={} {}:{} ({})",
+        f.metrics.branch_score,
+        f.metrics.lines,
+        f.metrics.max_nesting,
+        f.metrics.args,
+        f.path,
+        f.line,
+        f.id
+    );
+}
+
+fn measured(signature: &Signature, block: &Block) -> Metrics {
+    let mut meter = BranchMeter::default();
+    meter.visit_block(block);
+    let span = block.brace_token.span;
+    Metrics {
+        lines: span
+            .close()
+            .end()
+            .line
+            .saturating_sub(span.open().start().line)
+            + 1,
+        branch_score: meter.score,
+        max_nesting: meter.max_depth,
+        args: signature.inputs.len(),
+    }
 }
 
 fn validate(functions: &[Function], recorded: &Baseline) -> Result<()> {
@@ -291,6 +305,18 @@ fn validate(functions: &[Function], recorded: &Baseline) -> Result<()> {
         "Unsupported Rust structure baseline schema"
     );
     let actual = baseline(functions);
+    let problems = drift(recorded, &actual);
+    if !problems.is_empty() {
+        bail!(
+            "Rust structural baseline drift ({}):\n{}",
+            problems.len(),
+            problems.into_iter().take(12).collect::<Vec<_>>().join("\n")
+        );
+    }
+    Ok(())
+}
+
+fn drift(recorded: &Baseline, actual: &Baseline) -> Vec<String> {
     let mut problems = Vec::new();
     for (id, metrics) in &actual.exceptions {
         if recorded.exceptions.get(id) != Some(metrics) {
@@ -304,14 +330,7 @@ fn validate(functions: &[Function], recorded: &Baseline) -> Result<()> {
             problems.push(format!("Obsolete Rust structural exception: {id}"));
         }
     }
-    if !problems.is_empty() {
-        bail!(
-            "Rust structural baseline drift ({}):\n{}",
-            problems.len(),
-            problems.into_iter().take(12).collect::<Vec<_>>().join("\n")
-        );
-    }
-    Ok(())
+    problems
 }
 
 fn prevent_regression(previous: &Baseline, current: &Baseline) -> Result<()> {
@@ -333,17 +352,7 @@ fn prevent_regression(previous: &Baseline, current: &Baseline) -> Result<()> {
 }
 
 fn previous_baseline(root: &Path) -> Result<Option<Baseline>> {
-    let has_staged_changes =
-        !super::git(root, &["diff", "--cached", "--name-only", "-z"])?.is_empty();
-    let revision = if has_staged_changes {
-        "HEAD"
-    } else if std::env::var_os("CI").is_some() {
-        super::git(root, &["rev-parse", "--verify", "HEAD^"])?;
-        "HEAD^"
-    } else {
-        "HEAD"
-    };
-    let spec = format!("{revision}:{BASELINE}");
+    let spec = format!("{}:{BASELINE}", baseline_revision(root)?);
     let exists = std::process::Command::new("git")
         .current_dir(root)
         .args(["cat-file", "-e", &spec])
@@ -352,11 +361,20 @@ fn previous_baseline(root: &Path) -> Result<Option<Baseline>> {
         .success();
     if !exists {
         return Ok(None);
-    } // First introduction of this policy.
+    }
     let bytes = super::git(root, &["show", &spec])?;
     Ok(Some(
         serde_json::from_slice(&bytes).context("Invalid previous Rust baseline")?,
     ))
+}
+
+fn baseline_revision(root: &Path) -> Result<&'static str> {
+    let staged = !super::git(root, &["diff", "--cached", "--name-only", "-z"])?.is_empty();
+    if !staged && std::env::var_os("CI").is_some() {
+        super::git(root, &["rev-parse", "--verify", "HEAD^"])?;
+        return Ok("HEAD^");
+    }
+    Ok("HEAD")
 }
 
 pub fn check(root: &Path) -> Result<()> {

@@ -495,11 +495,7 @@ mod tests {
             failure.recovered(start + Duration::from_secs(320)),
             Some((Duration::from_secs(320), 6))
         );
-        assert!(
-            failure
-                .recovered(start + Duration::from_secs(321))
-                .is_none()
-        );
+        assert_eq!(failure.recovered(start + Duration::from_secs(321)), None);
         assert!(!failure.failed(start + Duration::from_secs(322), timing));
     }
 

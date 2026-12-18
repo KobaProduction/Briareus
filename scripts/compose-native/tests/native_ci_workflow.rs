@@ -60,33 +60,45 @@ fn native_compose_validation_only_runs_after_source_discovery_and_ci_planning() 
         planner < compose,
         "native Compose validation must use a resolved CI plan"
     );
+    assert_source_discovery(&steps[discover]);
+    assert_ci_plan_producer(&steps[planner]);
+    assert_native_topology_command(&steps[compose]);
+    assert_no_retired_python(&steps);
+}
 
-    let discovery = steps[discover]["run"].as_str().expect("discovery command");
+fn assert_source_discovery(step: &Value) {
+    let command = step["run"].as_str().expect("discovery command");
     assert!(
-        discovery.contains("--catalog-check"),
+        command.contains("--catalog-check"),
         "discovery must validate source ownership and generated inputs"
     );
     assert!(
-        steps[discover].get("if").is_none(),
+        step.get("if").is_none(),
         "source discovery must not depend on the plan it precedes"
     );
+}
 
-    let planner_command = steps[planner]["run"].as_str().expect("plan command");
+fn assert_ci_plan_producer(step: &Value) {
+    let command = step["run"].as_str().expect("plan command");
     assert!(
-        planner_command.contains("--github-output") && planner_command.contains("$GITHUB_OUTPUT"),
+        command.contains("--github-output") && command.contains("$GITHUB_OUTPUT"),
         "the CI planner must publish its computed outputs"
     );
     assert!(
-        planner_command.contains("--ci-plan"),
+        command.contains("--ci-plan"),
         "the planner must invoke the explicitly owned CI selection implementation"
     );
-    let compose_command = steps[compose]["run"].as_str().expect("compose command");
-    assert!(compose_command.contains("--locked"));
-    assert!(compose_command.contains("scripts/compose-native/Cargo.toml -- --validate"));
-    assert_eq!(steps[compose]["if"], "steps.plan.outputs.compose == 'true'");
+}
 
-    // Native CI must not reinstall or invoke retired Briareus Python tooling.
-    for step in &steps {
+fn assert_native_topology_command(step: &Value) {
+    let command = step["run"].as_str().expect("compose command");
+    assert!(command.contains("--locked"));
+    assert!(command.contains("scripts/compose-native/Cargo.toml -- --validate"));
+    assert_eq!(step["if"], "steps.plan.outputs.compose == 'true'");
+}
+
+fn assert_no_retired_python(steps: &[Value]) {
+    for step in steps {
         let uses = step["uses"].as_str().unwrap_or_default();
         let run = step["run"].as_str().unwrap_or_default();
         assert!(!uses.starts_with("astral-sh/setup-uv@"));
@@ -110,7 +122,15 @@ fn native_compose_renderer_is_formatted_linted_tested_and_checked_before_plannin
     let command = steps[index]["run"]
         .as_str()
         .expect("native Compose renderer run command");
-    let manifest = "scripts/compose-native/Cargo.toml";
+    assert_native_renderer_command(command);
+    assert!(index < plan_index(&steps));
+    assert!(
+        steps[index].get("if").is_none(),
+        "native renderer cannot wait for the plan"
+    );
+}
+
+fn assert_native_renderer_command(command: &str) {
     for required in [
         "cargo fmt",
         "cargo clippy",
@@ -124,14 +144,9 @@ fn native_compose_renderer_is_formatted_linted_tested_and_checked_before_plannin
         );
     }
     assert_eq!(
-        command.matches(manifest).count(),
+        command.matches("scripts/compose-native/Cargo.toml").count(),
         4,
         "each native invocation must own its manifest"
-    );
-    assert!(index < plan_index(&steps));
-    assert!(
-        steps[index].get("if").is_none(),
-        "native renderer cannot wait for the plan"
     );
 }
 

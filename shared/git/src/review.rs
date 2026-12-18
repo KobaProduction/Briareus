@@ -435,204 +435,266 @@ pub enum ReviewOperation {
     GitLabSetMergeRequestDraft(GitLabSetMergeRequestDraft),
     GitLabUpdateReviewComment(GitLabUpdateReviewComment),
 }
+fn parse_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
+    serde_json::from_value(args).map_err(|_| HandError::Invalid("invalid review arguments".into()))
+}
+
+fn unknown_operation() -> HandError {
+    HandError::Invalid("unknown review operation".into())
+}
+
+const GITHUB_TOOLS: &[&str] = &[
+    "list_review_threads",
+    "set_review_thread_resolved",
+    "list_pull_requests",
+    "get_pull_request",
+    "create_pull_request",
+    "update_pull_request",
+    "pull_files",
+    "list_reviews",
+    "create_review",
+    "list_review_comments",
+    "update_review_comment",
+    "reply_to_review_comment",
+    "request_reviewers",
+    "remove_requested_reviewers",
+    "mark_pull_ready_for_review",
+    "merge_pull_request",
+    "required_reviews",
+    "required_checks",
+];
+const GITLAB_TOOLS: &[&str] = &[
+    "list_review_threads",
+    "set_review_thread_resolved",
+    "list_merge_requests",
+    "get_merge_request",
+    "create_merge_request",
+    "update_merge_request",
+    "list_merge_request_diffs",
+    "merge_merge_request",
+    "get_merge_request_approvals",
+    "set_merge_request_approval",
+    "create_review_thread",
+    "reply_to_review_thread",
+    "list_reviewers",
+    "set_reviewers",
+    "request_review_changes",
+    "set_merge_request_draft",
+    "update_review_comment",
+];
+
+struct Target<'a> {
+    account_id: &'a str,
+    repository: &'a str,
+}
+
+#[cfg(test)]
+mod dispatch_contract {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pull_and_merge_request_catalogs_keep_provider_specific_targets() {
+        assert_target(
+            Provider::GitHub,
+            "list_pull_requests",
+            json!({"account_id":"chosen","repository":"team/project"}),
+        );
+        assert_target(
+            Provider::GitLab,
+            "list_merge_requests",
+            json!({"account_id":"chosen","project":"team/project"}),
+        );
+        assert!(ReviewOperation::tools(Provider::GitHub).contains(&"list_pull_requests"));
+        assert!(!ReviewOperation::tools(Provider::GitLab).contains(&"list_pull_requests"));
+    }
+
+    #[test]
+    fn shared_review_threads_require_the_original_repository_key() {
+        for provider in [Provider::GitHub, Provider::GitLab] {
+            assert_target(
+                provider,
+                "list_review_threads",
+                json!({"account_id":"chosen","repository":"team/project","number":1}),
+            );
+        }
+    }
+
+    fn assert_target(provider: Provider, name: &str, args: Value) {
+        let command = ReviewOperation::parse(provider, name, args).unwrap();
+        assert!(command.is_read());
+        assert_eq!(command.account_id(), "chosen");
+        assert_eq!(command.repository(), "team/project");
+    }
+}
+
+impl<'a> Target<'a> {
+    fn new(account_id: &'a str, repository: &'a str) -> Self {
+        Self {
+            account_id,
+            repository,
+        }
+    }
+}
+
 impl ReviewOperation {
     pub fn parse(provider: Provider, name: &str, args: Value) -> Result<Self, HandError> {
-        fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, HandError> {
-            serde_json::from_value(args)
-                .map_err(|_| HandError::Invalid("invalid review arguments".into()))
+        match name {
+            "list_review_threads" => parse_args(args).map(Self::ListReviewThreads),
+            "set_review_thread_resolved" => parse_args(args).map(Self::SetReviewThreadResolved),
+            _ => match provider {
+                Provider::GitHub => Self::parse_github_pulls(name, args),
+                Provider::GitLab => Self::parse_gitlab_merge(name, args),
+            },
         }
-        Ok(match (provider, name) {
-            (_, "list_review_threads") => Self::ListReviewThreads(parse(args)?),
-            (_, "set_review_thread_resolved") => Self::SetReviewThreadResolved(parse(args)?),
-            (Provider::GitHub, "list_pull_requests") => Self::GitHubListPullRequests(parse(args)?),
-            (Provider::GitHub, "get_pull_request") => Self::GitHubGetPullRequest(parse(args)?),
-            (Provider::GitHub, "create_pull_request") => {
-                Self::GitHubCreatePullRequest(parse(args)?)
-            }
-            (Provider::GitHub, "update_pull_request") => {
-                Self::GitHubUpdatePullRequest(parse(args)?)
-            }
-            (Provider::GitHub, "pull_files") => Self::GitHubPullFiles(parse(args)?),
-            (Provider::GitHub, "list_reviews") => Self::GitHubListReviews(parse(args)?),
-            (Provider::GitHub, "create_review") => Self::GitHubCreateReview(parse(args)?),
-            (Provider::GitHub, "list_review_comments") => {
-                Self::GitHubListReviewComments(parse(args)?)
-            }
-            (Provider::GitHub, "update_review_comment") => {
-                Self::GitHubUpdateReviewComment(parse(args)?)
-            }
-            (Provider::GitHub, "reply_to_review_comment") => {
-                Self::GitHubReplyToReviewComment(parse(args)?)
-            }
-            (Provider::GitHub, "request_reviewers") => Self::GitHubRequestReviewers(parse(args)?),
-            (Provider::GitHub, "remove_requested_reviewers") => {
-                Self::GitHubRemoveRequestedReviewers(parse(args)?)
-            }
-            (Provider::GitHub, "mark_pull_ready_for_review") => {
-                Self::GitHubMarkPullReadyForReview(parse(args)?)
-            }
-            (Provider::GitHub, "merge_pull_request") => Self::GitHubMergePullRequest(parse(args)?),
-            (Provider::GitHub, "required_reviews") => Self::GitHubRequiredReviews(parse(args)?),
-            (Provider::GitHub, "required_checks") => Self::GitHubRequiredChecks(parse(args)?),
-            (Provider::GitLab, "list_merge_requests") => {
-                Self::GitLabListMergeRequests(parse(args)?)
-            }
-            (Provider::GitLab, "get_merge_request") => Self::GitLabGetMergeRequest(parse(args)?),
-            (Provider::GitLab, "create_merge_request") => {
-                Self::GitLabCreateMergeRequest(parse(args)?)
-            }
-            (Provider::GitLab, "update_merge_request") => {
-                Self::GitLabUpdateMergeRequest(parse(args)?)
-            }
-            (Provider::GitLab, "list_merge_request_diffs") => {
-                Self::GitLabListMergeRequestDiffs(parse(args)?)
-            }
-            (Provider::GitLab, "merge_merge_request") => {
-                Self::GitLabMergeMergeRequest(parse(args)?)
-            }
-            (Provider::GitLab, "get_merge_request_approvals") => {
-                Self::GitLabGetMergeRequestApprovals(parse(args)?)
-            }
-            (Provider::GitLab, "set_merge_request_approval") => {
-                Self::GitLabSetMergeRequestApproval(parse(args)?)
-            }
-            (Provider::GitLab, "create_review_thread") => {
-                Self::GitLabCreateReviewThread(parse(args)?)
-            }
-            (Provider::GitLab, "reply_to_review_thread") => {
-                Self::GitLabReplyToReviewThread(parse(args)?)
-            }
-            (Provider::GitLab, "list_reviewers") => Self::GitLabListReviewers(parse(args)?),
-            (Provider::GitLab, "set_reviewers") => Self::GitLabSetReviewers(parse(args)?),
-            (Provider::GitLab, "request_review_changes") => {
-                Self::GitLabRequestReviewChanges(parse(args)?)
-            }
-            (Provider::GitLab, "set_merge_request_draft") => {
-                Self::GitLabSetMergeRequestDraft(parse(args)?)
-            }
-            (Provider::GitLab, "update_review_comment") => {
-                Self::GitLabUpdateReviewComment(parse(args)?)
-            }
-            _ => return Err(HandError::Invalid("unknown review operation".into())),
-        })
     }
+
+    fn parse_github_pulls(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_pull_requests" => parse_args(args).map(Self::GitHubListPullRequests),
+            "get_pull_request" => parse_args(args).map(Self::GitHubGetPullRequest),
+            "create_pull_request" => parse_args(args).map(Self::GitHubCreatePullRequest),
+            "update_pull_request" => parse_args(args).map(Self::GitHubUpdatePullRequest),
+            "pull_files" => parse_args(args).map(Self::GitHubPullFiles),
+            "mark_pull_ready_for_review" => {
+                parse_args(args).map(Self::GitHubMarkPullReadyForReview)
+            }
+            "merge_pull_request" => parse_args(args).map(Self::GitHubMergePullRequest),
+            "required_reviews" => parse_args(args).map(Self::GitHubRequiredReviews),
+            "required_checks" => parse_args(args).map(Self::GitHubRequiredChecks),
+            _ => Self::parse_github_reviews(name, args),
+        }
+    }
+
+    fn parse_github_reviews(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_reviews" => parse_args(args).map(Self::GitHubListReviews),
+            "create_review" => parse_args(args).map(Self::GitHubCreateReview),
+            "list_review_comments" => parse_args(args).map(Self::GitHubListReviewComments),
+            "update_review_comment" => parse_args(args).map(Self::GitHubUpdateReviewComment),
+            "reply_to_review_comment" => parse_args(args).map(Self::GitHubReplyToReviewComment),
+            "request_reviewers" => parse_args(args).map(Self::GitHubRequestReviewers),
+            "remove_requested_reviewers" => {
+                parse_args(args).map(Self::GitHubRemoveRequestedReviewers)
+            }
+            _ => Err(unknown_operation()),
+        }
+    }
+
+    fn parse_gitlab_merge(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "list_merge_requests" => parse_args(args).map(Self::GitLabListMergeRequests),
+            "get_merge_request" => parse_args(args).map(Self::GitLabGetMergeRequest),
+            "create_merge_request" => parse_args(args).map(Self::GitLabCreateMergeRequest),
+            "update_merge_request" => parse_args(args).map(Self::GitLabUpdateMergeRequest),
+            "list_merge_request_diffs" => parse_args(args).map(Self::GitLabListMergeRequestDiffs),
+            "merge_merge_request" => parse_args(args).map(Self::GitLabMergeMergeRequest),
+            "get_merge_request_approvals" => {
+                parse_args(args).map(Self::GitLabGetMergeRequestApprovals)
+            }
+            "set_merge_request_approval" => {
+                parse_args(args).map(Self::GitLabSetMergeRequestApproval)
+            }
+            _ => Self::parse_gitlab_discussions(name, args),
+        }
+    }
+
+    fn parse_gitlab_discussions(name: &str, args: Value) -> Result<Self, HandError> {
+        match name {
+            "create_review_thread" => parse_args(args).map(Self::GitLabCreateReviewThread),
+            "reply_to_review_thread" => parse_args(args).map(Self::GitLabReplyToReviewThread),
+            "list_reviewers" => parse_args(args).map(Self::GitLabListReviewers),
+            "set_reviewers" => parse_args(args).map(Self::GitLabSetReviewers),
+            "request_review_changes" => parse_args(args).map(Self::GitLabRequestReviewChanges),
+            "set_merge_request_draft" => parse_args(args).map(Self::GitLabSetMergeRequestDraft),
+            "update_review_comment" => parse_args(args).map(Self::GitLabUpdateReviewComment),
+            _ => Err(unknown_operation()),
+        }
+    }
+
     pub fn tools(provider: Provider) -> &'static [&'static str] {
         match provider {
-            Provider::GitHub => &[
-                "list_review_threads",
-                "set_review_thread_resolved",
-                "list_pull_requests",
-                "get_pull_request",
-                "create_pull_request",
-                "update_pull_request",
-                "pull_files",
-                "list_reviews",
-                "create_review",
-                "list_review_comments",
-                "update_review_comment",
-                "reply_to_review_comment",
-                "request_reviewers",
-                "remove_requested_reviewers",
-                "mark_pull_ready_for_review",
-                "merge_pull_request",
-                "required_reviews",
-                "required_checks",
-            ],
-            Provider::GitLab => &[
-                "list_review_threads",
-                "set_review_thread_resolved",
-                "list_merge_requests",
-                "get_merge_request",
-                "create_merge_request",
-                "update_merge_request",
-                "list_merge_request_diffs",
-                "merge_merge_request",
-                "get_merge_request_approvals",
-                "set_merge_request_approval",
-                "create_review_thread",
-                "reply_to_review_thread",
-                "list_reviewers",
-                "set_reviewers",
-                "request_review_changes",
-                "set_merge_request_draft",
-                "update_review_comment",
-            ],
+            Provider::GitHub => GITHUB_TOOLS,
+            Provider::GitLab => GITLAB_TOOLS,
         }
     }
+
     pub fn account_id(&self) -> &str {
-        match self {
-            Self::ListReviewThreads(x) => &x.account_id,
-            Self::SetReviewThreadResolved(x) => &x.account_id,
-            Self::GitHubListPullRequests(x) => &x.account_id,
-            Self::GitHubGetPullRequest(x) => &x.account_id,
-            Self::GitHubCreatePullRequest(x) => &x.account_id,
-            Self::GitHubUpdatePullRequest(x) => &x.account_id,
-            Self::GitHubPullFiles(x) => &x.account_id,
-            Self::GitHubListReviews(x) => &x.account_id,
-            Self::GitHubCreateReview(x) => &x.account_id,
-            Self::GitHubListReviewComments(x) => &x.account_id,
-            Self::GitHubUpdateReviewComment(x) => &x.account_id,
-            Self::GitHubReplyToReviewComment(x) => &x.account_id,
-            Self::GitHubRequestReviewers(x) => &x.account_id,
-            Self::GitHubRemoveRequestedReviewers(x) => &x.account_id,
-            Self::GitHubMarkPullReadyForReview(x) => &x.account_id,
-            Self::GitHubMergePullRequest(x) => &x.account_id,
-            Self::GitHubRequiredReviews(x) => &x.account_id,
-            Self::GitHubRequiredChecks(x) => &x.account_id,
-            Self::GitLabListMergeRequests(x) => &x.account_id,
-            Self::GitLabGetMergeRequest(x) => &x.account_id,
-            Self::GitLabCreateMergeRequest(x) => &x.account_id,
-            Self::GitLabUpdateMergeRequest(x) => &x.account_id,
-            Self::GitLabListMergeRequestDiffs(x) => &x.account_id,
-            Self::GitLabMergeMergeRequest(x) => &x.account_id,
-            Self::GitLabGetMergeRequestApprovals(x) => &x.account_id,
-            Self::GitLabSetMergeRequestApproval(x) => &x.account_id,
-            Self::GitLabCreateReviewThread(x) => &x.account_id,
-            Self::GitLabReplyToReviewThread(x) => &x.account_id,
-            Self::GitLabListReviewers(x) => &x.account_id,
-            Self::GitLabSetReviewers(x) => &x.account_id,
-            Self::GitLabRequestReviewChanges(x) => &x.account_id,
-            Self::GitLabSetMergeRequestDraft(x) => &x.account_id,
-            Self::GitLabUpdateReviewComment(x) => &x.account_id,
-        }
+        self.target().account_id
     }
+
     pub fn repository(&self) -> &str {
+        self.target().repository
+    }
+
+    fn target(&self) -> Target<'_> {
         match self {
-            Self::ListReviewThreads(x) => &x.repository,
-            Self::SetReviewThreadResolved(x) => &x.repository,
-            Self::GitHubListPullRequests(x) => &x.repository,
-            Self::GitHubGetPullRequest(x) => &x.repository,
-            Self::GitHubCreatePullRequest(x) => &x.repository,
-            Self::GitHubUpdatePullRequest(x) => &x.repository,
-            Self::GitHubPullFiles(x) => &x.repository,
-            Self::GitHubListReviews(x) => &x.repository,
-            Self::GitHubCreateReview(x) => &x.repository,
-            Self::GitHubListReviewComments(x) => &x.repository,
-            Self::GitHubUpdateReviewComment(x) => &x.repository,
-            Self::GitHubReplyToReviewComment(x) => &x.repository,
-            Self::GitHubRequestReviewers(x) => &x.repository,
-            Self::GitHubRemoveRequestedReviewers(x) => &x.repository,
-            Self::GitHubMarkPullReadyForReview(x) => &x.repository,
-            Self::GitHubMergePullRequest(x) => &x.repository,
-            Self::GitHubRequiredReviews(x) => &x.repository,
-            Self::GitHubRequiredChecks(x) => &x.repository,
-            Self::GitLabListMergeRequests(x) => &x.project,
-            Self::GitLabGetMergeRequest(x) => &x.project,
-            Self::GitLabCreateMergeRequest(x) => &x.project,
-            Self::GitLabUpdateMergeRequest(x) => &x.project,
-            Self::GitLabListMergeRequestDiffs(x) => &x.project,
-            Self::GitLabMergeMergeRequest(x) => &x.project,
-            Self::GitLabGetMergeRequestApprovals(x) => &x.project,
-            Self::GitLabSetMergeRequestApproval(x) => &x.project,
-            Self::GitLabCreateReviewThread(x) => &x.project,
-            Self::GitLabReplyToReviewThread(x) => &x.project,
-            Self::GitLabListReviewers(x) => &x.project,
-            Self::GitLabSetReviewers(x) => &x.project,
-            Self::GitLabRequestReviewChanges(x) => &x.project,
-            Self::GitLabSetMergeRequestDraft(x) => &x.project,
-            Self::GitLabUpdateReviewComment(x) => &x.project,
+            Self::ListReviewThreads(x) => Target::new(&x.account_id, &x.repository),
+            Self::SetReviewThreadResolved(x) => Target::new(&x.account_id, &x.repository),
+            _ => self
+                .github_pulls_target()
+                .or_else(|| self.github_reviews_target())
+                .or_else(|| self.gitlab_merge_target())
+                .or_else(|| self.gitlab_discussions_target())
+                .expect("every supported review operation projects its target"),
         }
     }
+
+    fn github_pulls_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitHubListPullRequests(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubGetPullRequest(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubCreatePullRequest(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubUpdatePullRequest(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubPullFiles(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubMarkPullReadyForReview(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubMergePullRequest(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubRequiredReviews(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubRequiredChecks(x) => Target::new(&x.account_id, &x.repository),
+            _ => return None,
+        })
+    }
+
+    fn github_reviews_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitHubListReviews(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubCreateReview(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubListReviewComments(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubUpdateReviewComment(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubReplyToReviewComment(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubRequestReviewers(x) => Target::new(&x.account_id, &x.repository),
+            Self::GitHubRemoveRequestedReviewers(x) => Target::new(&x.account_id, &x.repository),
+            _ => return None,
+        })
+    }
+
+    fn gitlab_merge_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitLabListMergeRequests(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabGetMergeRequest(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabCreateMergeRequest(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabUpdateMergeRequest(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabListMergeRequestDiffs(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabMergeMergeRequest(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabGetMergeRequestApprovals(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabSetMergeRequestApproval(x) => Target::new(&x.account_id, &x.project),
+            _ => return None,
+        })
+    }
+
+    fn gitlab_discussions_target(&self) -> Option<Target<'_>> {
+        Some(match self {
+            Self::GitLabCreateReviewThread(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabReplyToReviewThread(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabListReviewers(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabSetReviewers(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabRequestReviewChanges(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabSetMergeRequestDraft(x) => Target::new(&x.account_id, &x.project),
+            Self::GitLabUpdateReviewComment(x) => Target::new(&x.account_id, &x.project),
+            _ => return None,
+        })
+    }
+
     pub fn is_read(&self) -> bool {
         matches!(
             self,

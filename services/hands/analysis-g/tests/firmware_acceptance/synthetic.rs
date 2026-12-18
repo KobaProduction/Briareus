@@ -45,15 +45,17 @@ fn assert_synthetic_catalog(tools: &[rmcp::model::Tool]) {
         job_tool.input_schema["properties"]["stages"]["properties"]["apply_uefi_types"]["type"],
         "boolean"
     );
-    assert!(!tools.iter().any(|tool| {
-        matches!(
-            tool.name.as_ref(),
-            "import_firmware_section"
-                | "apply_firmware_uefi_types"
-                | "propagate_firmware_table_types"
-                | "discover_firmware_guids"
-        ) || tool.name.starts_with("artifact_stage_")
-    }));
+    assert!(!tools.iter().any(|tool| internal_firmware_tool(&tool.name)));
+}
+
+fn internal_firmware_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "import_firmware_section"
+            | "apply_firmware_uefi_types"
+            | "propagate_firmware_table_types"
+            | "discover_firmware_guids"
+    ) || name.starts_with("artifact_stage_")
 }
 
 impl SyntheticFirmware {

@@ -47,9 +47,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn source_fingerprint() -> String {
-    let mut hasher = Sha256::new();
-    for bytes in [
+fn fingerprint_sources() -> [&'static [u8]; 8] {
+    [
         include_bytes!("tools.json").as_slice(),
         include_bytes!("api.rs").as_slice(),
         include_bytes!("logs.rs").as_slice(),
@@ -58,7 +57,12 @@ fn source_fingerprint() -> String {
         include_bytes!("mcp.rs").as_slice(),
         include_bytes!("../Cargo.lock").as_slice(),
         SKILL.as_bytes(),
-    ] {
+    ]
+}
+
+fn source_fingerprint() -> String {
+    let mut hasher = Sha256::new();
+    for bytes in fingerprint_sources() {
         hasher.update(bytes);
     }
     let digest: String = hasher
@@ -395,6 +399,12 @@ async fn serve_registered(app: Router) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn start_telemetry() -> anyhow::Result<Telemetry> {
+    // Official OTLP exporter owns a nested blocking runtime.
+    let config = telemetry_settings()?;
+    Ok(tokio::task::spawn_blocking(move || Telemetry::start(config)).await??)
+}
+
 pub async fn run() -> anyhow::Result<()> {
     // All credentials and owner accounts must come from the configured authority.
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
@@ -403,9 +413,7 @@ pub async fn run() -> anyhow::Result<()> {
     let capacity = env::var("RUST_PROVIDER_HTTP_CACHE_ENTRIES").ok();
     let cache_entries = configured_http_cache_capacity(capacity.as_deref())?;
     let api = CoolifyApi::new(directory, cache_entries, configured_confirmations()?);
-    // Official OTLP exporter owns a nested blocking runtime.
-    let config = telemetry_settings()?;
-    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
+    let telemetry = start_telemetry().await?;
     let app = router(
         CoolifyHand::new(api, telemetry.clone()),
         private_settings(),

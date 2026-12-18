@@ -107,11 +107,13 @@ fn accepted_fork(
     let fork = AcceptedFork::new(
         target,
         &account.id,
-        result.path_with_namespace,
-        result.id,
-        result.web_url,
-        ready,
-        hint,
+        briareus_git::domain::ForkAcceptance {
+            repository: result.path_with_namespace,
+            id: result.id,
+            url: result.web_url,
+            ready,
+            message: hint,
+        },
     )?;
     Ok(ForkResult::GitLab {
         fork,

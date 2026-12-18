@@ -126,12 +126,17 @@ fn assert_diagnostic_redaction(diagnostic: &[u8]) {
             "OTLP leaked provider content"
         );
     }
+    assert_single_diagnostic_failure(diagnostic);
+}
+
+fn assert_single_diagnostic_failure(diagnostic: &[u8]) {
+    let marker = b"Rust Hand tool call failed";
+    let occurrences = diagnostic
+        .windows(marker.len())
+        .filter(|window| *window == marker)
+        .count();
     assert_eq!(
-        diagnostic
-            .windows("Rust Hand tool call failed".len())
-            .filter(|window| *window == b"Rust Hand tool call failed")
-            .count(),
-        1,
+        occurrences, 1,
         "an InvalidResponse must not generate duplicate tool error logs",
     );
 }

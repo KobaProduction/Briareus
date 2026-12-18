@@ -292,13 +292,20 @@ mod tests {
             "owner_store",
             now + Duration::from_secs(15)
         ));
+        assert_owner_failure_recurrence(&mut previous, now);
+    }
+
+    fn assert_owner_failure_recurrence(
+        previous: &mut Option<(&'static str, Instant)>,
+        now: Instant,
+    ) {
         assert!(!due_reaper_failure(
-            &mut previous,
+            previous,
             "owner_store",
             now + Duration::from_secs(30)
         ));
         assert!(due_reaper_failure(
-            &mut previous,
+            previous,
             "owner_store",
             now + REAPER_FAILURE_INTERVAL + Duration::from_secs(15)
         ));

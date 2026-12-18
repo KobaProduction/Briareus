@@ -91,51 +91,103 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         }
     }
 
+    fn supported_operations(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let provider = self.application.provider();
+        [workflow::TOOL, FORK, provider.create_tool()]
+            .into_iter()
+            .chain(self.application.read_tools().iter().copied())
+            .chain(Collaboration::tools(provider).iter().copied())
+            .chain(CiOperation::tools(provider).iter().copied())
+            .chain(ReviewOperation::tools(provider).iter().copied())
+            .chain(AccountOperation::tools(provider).iter().copied())
+            .chain(MutationOperation::tools(provider).iter().copied())
+            .chain(LocalOperation::TOOLS.iter().copied())
+    }
+
+    fn workflow_guidance(&self, arguments: &Value) -> Result<Value, HandError> {
+        if arguments.as_object().is_none_or(|value| !value.is_empty()) {
+            return Err(HandError::Invalid("workflow takes no arguments".into()));
+        }
+        let guidance = workflow::guidance(self.application.workflow_skill());
+        Ok(serde_json::json!({"result":guidance}))
+    }
+
+    async fn fork(&self, arguments: Value) -> Result<Value, HandError> {
+        let input: ForkInput = serde_json::from_value(arguments)
+            .map_err(|_| HandError::Invalid("invalid fork arguments".into()))?;
+        let result = self.application.fork_repository(input).await?;
+        serde_json::to_value(result).map_err(|_| HandError::InvalidResponse)
+    }
+
     async fn dispatch(
         &self,
         name: &str,
         arguments: Value,
         policy: &RuntimePolicy,
     ) -> Result<Value, HandError> {
-        if name == workflow::TOOL {
-            if arguments.as_object().is_none_or(|v| !v.is_empty()) {
-                return Err(HandError::Invalid("workflow takes no arguments".into()));
+        let provider = self.application.provider();
+        match name {
+            workflow::TOOL => self.workflow_guidance(&arguments),
+            name if name == provider.create_tool() => self.application.create(arguments).await,
+            name if LocalOperation::TOOLS.contains(&name) => {
+                self.application
+                    .local_git(name, arguments, &policy.commit_identity)
+                    .await
             }
-            return Ok(
-                serde_json::json!({"result":workflow::guidance(self.application.workflow_skill())}),
-            );
+            FORK => self.fork(arguments).await,
+            name => {
+                self.dispatch_provider_operation(provider, name, arguments)
+                    .await
+            }
         }
-        if name == self.application.provider().create_tool() {
-            return self.application.create(arguments).await;
+    }
+
+    async fn dispatch_provider_operation(
+        &self,
+        provider: Provider,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, HandError> {
+        match name {
+            name if Collaboration::tools(provider).contains(&name) => {
+                self.application.collaborate(name, arguments).await
+            }
+            name if CiOperation::tools(provider).contains(&name) => {
+                self.application.ci(name, arguments).await
+            }
+            name if ReviewOperation::tools(provider).contains(&name) => {
+                self.application.review(name, arguments).await
+            }
+            name if AccountOperation::tools(provider).contains(&name) => {
+                self.application.account(name, arguments).await
+            }
+            name if MutationOperation::tools(provider).contains(&name) => {
+                self.application.mutate(name, arguments).await
+            }
+            name => self.application.read(name, arguments).await,
         }
-        if Collaboration::tools(self.application.provider()).contains(&name) {
-            return self.application.collaborate(name, arguments).await;
+    }
+
+    async fn dispatch_with_policy(
+        &self,
+        name: &str,
+        arguments: Value,
+        policy: &RuntimePolicy,
+        unavailable: bool,
+    ) -> Result<Value, HandError> {
+        let provider = self.application.provider();
+        let local = matches!(name, "authorize_local_git" | "push_local_git");
+        if unavailable && (local || policy.is_source_mutation(provider, name)) {
+            return Err(HandError::Runtime(
+                "owner-local Git mutation policy unavailable; operation denied",
+            ));
         }
-        if CiOperation::tools(self.application.provider()).contains(&name) {
-            return self.application.ci(name, arguments).await;
+        if let Some(denial) = policy.denial(provider, name) {
+            return Err(HandError::Invalid(denial.message(provider).into()));
         }
-        if ReviewOperation::tools(self.application.provider()).contains(&name) {
-            return self.application.review(name, arguments).await;
-        }
-        if AccountOperation::tools(self.application.provider()).contains(&name) {
-            return self.application.account(name, arguments).await;
-        }
-        if MutationOperation::tools(self.application.provider()).contains(&name) {
-            return self.application.mutate(name, arguments).await;
-        }
-        if LocalOperation::TOOLS.contains(&name) {
-            return self
-                .application
-                .local_git(name, arguments, &policy.commit_identity)
-                .await;
-        }
-        if name != FORK {
-            return self.application.read(name, arguments).await;
-        }
-        let input: ForkInput = serde_json::from_value(arguments)
-            .map_err(|_| HandError::Invalid("invalid fork arguments".into()))?;
-        let result = self.application.fork_repository(input).await?;
-        serde_json::to_value(result).map_err(|_| HandError::InvalidResponse)
+        self.dispatch(name, arguments, policy)
+            .await
+            .map_err(|error| classify_github_agent_denial(provider, error))
     }
 
     async fn execute_traced(
@@ -144,32 +196,82 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         arguments: Value,
         started: Instant,
     ) -> (Result<Value, HandError>, RuntimePolicy) {
-        let account_id = arguments
-            .get("account_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let account_id = tool_account(&arguments);
         let provider = self.application.provider();
         let local = matches!(name, "authorize_local_git" | "push_local_git");
         let policy_result = self.current_policy(local.then_some(account_id)).await;
-        let policy_unavailable = policy_result.is_err();
+        let unavailable = policy_result.is_err();
         let policy = policy_result.unwrap_or_default();
         let result = self
             .telemetry
-            .instrument_tool(provider.id(), name, started, async {
-                if policy_unavailable && (local || policy.is_source_mutation(provider, name)) {
-                    Err(HandError::Runtime(
-                        "owner-local Git mutation policy unavailable; operation denied",
-                    ))
-                } else if let Some(denial) = policy.denial(provider, name) {
-                    Err(HandError::Invalid(denial.message(provider).into()))
-                } else {
-                    self.dispatch(name, arguments, &policy)
-                        .await
-                        .map_err(|error| classify_github_agent_denial(provider, error))
-                }
-            })
+            .instrument_tool(
+                provider.id(),
+                name,
+                started,
+                self.dispatch_with_policy(name, arguments, &policy, unavailable),
+            )
             .await;
         (result, policy)
+    }
+
+    fn workflow_reply(&self, provider: Provider, value: &Value) -> CallToolResult {
+        let mut reply = CallToolResult::success(vec![ContentBlock::text(
+            value["result"].as_str().unwrap_or_default(),
+        )]);
+        let metadata = serde_json::json!({"fastmcp":{"wrap_result":true},"io.modelcontextprotocol/serverInfo":{"name":provider.id(),"version":self.version}});
+        reply.meta = Some(MetaObject(metadata.as_object().unwrap().clone()));
+        reply
+    }
+
+    fn append_guidance(
+        &self,
+        reply: &mut CallToolResult,
+        policy: &RuntimePolicy,
+        provider: Provider,
+        name: &str,
+    ) {
+        let Some(guidance) = policy
+            .guidance(provider, name)
+            .filter(|_| self.policy.is_some())
+        else {
+            return;
+        };
+        reply.content.push(ContentBlock::text(guidance));
+        let mut metadata = serde_json::json!({"local_first_guidance":true,"remote_source_mutations_enabled":policy.remote_source_mutations_enabled});
+        if provider == Provider::GitLab {
+            metadata["local_git_transport_enabled"] =
+                serde_json::json!(policy.local_git_transport_enabled);
+        }
+        let mut meta = serde_json::Map::new();
+        meta.insert(format!("koba/{}-workflow", provider.id()), metadata);
+        reply.meta = Some(MetaObject(meta));
+    }
+
+    fn tool_reply(&self, name: &str, value: Value, policy: &RuntimePolicy) -> CallToolResult {
+        let provider = self.application.provider();
+        let mut reply = if name == workflow::TOOL {
+            self.workflow_reply(provider, &value)
+        } else {
+            CallToolResult::success(vec![ContentBlock::text(value.to_string())])
+        };
+        reply.structured_content = Some(value);
+        self.append_guidance(&mut reply, policy, provider, name);
+        reply
+    }
+
+    fn error_reply(&self, name: &str, error: HandError) -> CallToolResult {
+        let mut message = error.to_string();
+        if (name == FORK || name == self.application.provider().create_tool())
+            && matches!(
+                error.root_cause(),
+                HandError::Transport
+                    | HandError::InvalidResponse
+                    | HandError::UpstreamStatus(500..=599)
+            )
+        {
+            message.push_str("; inspect the exact destination before retrying");
+        }
+        CallToolResult::error(vec![ContentBlock::text(message)])
     }
 }
 
@@ -256,32 +358,10 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         let policy = self.current_policy(None).await.unwrap_or_default();
         let mut tools: Vec<Tool> = catalog(provider)
             .into_iter()
-            .filter(|tool| {
-                tool.name == FORK
-                    || tool.name == self.application.provider().create_tool()
-                    || self.application.read_tools().contains(&tool.name.as_ref())
-                    || LocalOperation::TOOLS.contains(&tool.name.as_ref())
-                    || MutationOperation::tools(provider).contains(&tool.name.as_ref())
-                    || AccountOperation::tools(provider).contains(&tool.name.as_ref())
-                    || ReviewOperation::tools(self.application.provider())
-                        .contains(&tool.name.as_ref())
-                    || CiOperation::tools(self.application.provider()).contains(&tool.name.as_ref())
-                    || Collaboration::tools(self.application.provider())
-                        .contains(&tool.name.as_ref())
-            })
+            .filter(|tool| self.supported_operations().any(|name| name == tool.name))
             .collect();
         if self.policy.is_some() {
-            for tool in &mut tools {
-                if let Some(prefix) = policy.description_prefix(provider, &tool.name) {
-                    tool.description = Some(
-                        format!(
-                            "{prefix} {}",
-                            tool.description.as_deref().unwrap_or_default()
-                        )
-                        .into(),
-                    );
-                }
-            }
+            apply_policy_descriptions(&mut tools, &policy, provider);
         }
         tools.push(workflow::tool());
         Ok(ListToolsResult::with_all_items(tools))
@@ -293,74 +373,33 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
-        let name = if request.name == workflow::TOOL {
-            workflow::TOOL
-        } else if request.name == FORK {
-            FORK
-        } else if request.name == self.application.provider().create_tool() {
-            self.application.provider().create_tool()
-        } else {
-            self.application
-                .read_tools()
-                .iter()
-                .chain(Collaboration::tools(self.application.provider()))
-                .chain(CiOperation::tools(self.application.provider()))
-                .chain(ReviewOperation::tools(self.application.provider()))
-                .chain(AccountOperation::tools(self.application.provider()))
-                .chain(MutationOperation::tools(self.application.provider()))
-                .chain(LocalOperation::TOOLS)
-                .copied()
-                .find(|name| *name == request.name)
-                .unwrap_or("unknown_tool")
-        };
+        let name = self
+            .supported_operations()
+            .find(|name| *name == request.name)
+            .unwrap_or("unknown_tool");
         let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let provider = self.application.provider();
         let (result, policy) = self.execute_traced(name, arguments, started).await;
         let reply = match result {
-            Ok(value) => {
-                let mut reply = if name == workflow::TOOL {
-                    let mut r = CallToolResult::success(vec![ContentBlock::text(
-                        value["result"].as_str().unwrap_or_default(),
-                    )]);
-                    let metadata = serde_json::json!({"fastmcp":{"wrap_result":true},"io.modelcontextprotocol/serverInfo":{"name":provider.id(),"version":self.version}});
-                    r.meta = Some(MetaObject(metadata.as_object().unwrap().clone()));
-                    r
-                } else {
-                    CallToolResult::success(vec![ContentBlock::text(value.to_string())])
-                };
-                reply.structured_content = Some(value);
-                if let Some(guidance) = policy
-                    .guidance(provider, name)
-                    .filter(|_| self.policy.is_some())
-                {
-                    reply.content.push(ContentBlock::text(guidance));
-                    let mut metadata = serde_json::json!({"local_first_guidance":true,"remote_source_mutations_enabled":policy.remote_source_mutations_enabled});
-                    if provider == Provider::GitLab {
-                        metadata["local_git_transport_enabled"] =
-                            serde_json::json!(policy.local_git_transport_enabled);
-                    }
-                    let mut meta = serde_json::Map::new();
-                    meta.insert(format!("koba/{}-workflow", provider.id()), metadata);
-                    reply.meta = Some(rmcp::model::MetaObject(meta));
-                }
-                reply
-            }
-            Err(error) => {
-                let mut message = error.to_string();
-                if (name == FORK || name == self.application.provider().create_tool())
-                    && matches!(
-                        error.root_cause(),
-                        HandError::Transport
-                            | HandError::InvalidResponse
-                            | HandError::UpstreamStatus(500..=599)
-                    )
-                {
-                    message.push_str("; inspect the exact destination before retrying");
-                }
-                CallToolResult::error(vec![ContentBlock::text(message)])
-            }
+            Ok(value) => self.tool_reply(name, value, &policy),
+            Err(error) => self.error_reply(name, error),
         };
         Ok(CallToolResponse::Complete(reply))
+    }
+}
+
+fn tool_account(arguments: &Value) -> &str {
+    arguments
+        .get("account_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn apply_policy_descriptions(tools: &mut [Tool], policy: &RuntimePolicy, provider: Provider) {
+    for tool in tools {
+        if let Some(prefix) = policy.description_prefix(provider, &tool.name) {
+            let description = tool.description.as_deref().unwrap_or_default();
+            tool.description = Some(format!("{prefix} {description}").into());
+        }
     }
 }
 

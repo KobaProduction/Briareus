@@ -1,4 +1,103 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-exec cargo run --locked --quiet --manifest-path scripts/quality-native/Cargo.toml -- --mode staged
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+bootstrap_git() {
+    "$git_bin" -c core.fsmonitor=false "$@"
+}
+
+guarded_git() {
+    "$scratch/guard" "$git_bin" -c core.fsmonitor=false "$@"
+}
+
+require_clean_checkout() {
+    local untracked
+    guarded_git diff --no-ext-diff --no-textconv --quiet -- ||
+        fail 'Stage all source changes before validation; working tree differs.'
+    untracked=$(guarded_git ls-files --others --exclude-standard) ||
+        fail 'Cannot verify untracked files for staged validation.'
+    [[ -z "$untracked" ]] ||
+        fail 'Stage all source changes before validation; untracked files are present.'
+}
+
+external_cache() {
+    [[ "$1" == /* ]] || fail 'CARGO_TARGET_DIR must be an absolute cache path.'
+    local target
+    target=$(realpath -m -- "$1") || fail 'Cannot resolve the external build cache.'
+    case "$target" in
+        "$worktree"|"$worktree"/*|/workspace/projects|/workspace/projects/*)
+            fail 'Staged lint needs an external Cargo target; select the managed SSD cache.'
+            ;;
+    esac
+    printf '%s\n' "$target"
+}
+
+prepare_guard() {
+    local source="$1" entry mode stage file
+    entry=$(bootstrap_git ls-files --stage -- "$source") || fail 'Cannot inspect staged network guard.'
+    [[ "$entry" != *$'\n'* ]] || fail 'Staged network guard is conflicted.'
+    IFS=$' \t' read -r mode guard_oid stage file <<< "$entry"
+    [[ ( "$mode" == 100644 || "$mode" == 100755 ) && "$stage" == 0 &&
+       "$file" == "$source" && "$guard_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+        fail 'Staged network guard must be a tracked regular file.'
+    bootstrap_git cat-file blob "$guard_oid" > "$scratch/guard.rs"
+    # Compile a dependency-free guard directly, never through rustup's proxy.
+    "$local_rustc" --edition 2024 --crate-name briareus_offline \
+        -o "$scratch/guard" "$scratch/guard.rs"
+}
+
+guarded_cargo() {
+    "$scratch/guard" "$cargo_bin" "$@"
+}
+
+cleanup() {
+    rm -rf -- "${scratch:?private guard directory not set}"
+}
+
+# Until the kernel guard is installed, Git may inspect local objects only.
+export GIT_ALLOW_PROTOCOL=
+export GIT_NO_LAZY_FETCH=1
+export GIT_NO_REPLACE_OBJECTS=1
+git_bin=$(type -P git) || fail 'The provisioned Git executable is required.'
+[[ "$git_bin" == /* && -x "$git_bin" ]] || fail 'Cannot resolve an absolute Git executable.'
+cd "$(bootstrap_git rev-parse --show-toplevel)"
+worktree=$(pwd -P)
+manifest=scripts/quality-native/Cargo.toml
+guard_source=scripts/quality-native/src/bin/briareus-offline.rs
+local_rustc=/workspace/toolchains/rust/rustup/toolchains/1.95.0-x86_64-unknown-linux-gnu/bin/rustc
+[[ -x "$local_rustc" ]] ||
+    fail 'The provisioned Briareus Rust compiler is required for the offline hook.'
+cargo_bin=$(type -P cargo) || fail 'The provisioned Briareus Cargo executable is required.'
+[[ "$cargo_bin" == /* && -x "$cargo_bin" ]] || fail 'Cannot resolve an absolute Cargo executable.'
+
+bootstrap_cache=$(external_cache "${CARGO_TARGET_DIR:-/workspace/caches/server/data}")
+if [[ -z "${CARGO_TARGET_DIR:-}" && ! -d "$bootstrap_cache" ]]; then
+    fail 'The managed Briareus SSD is unavailable; set CARGO_TARGET_DIR to an external cache.'
+fi
+mkdir -p -- "$bootstrap_cache"
+scratch=$(mktemp -d -- "$bootstrap_cache/.briareus-offline.XXXXXXXX")
+trap cleanup EXIT
+export TMPDIR="$scratch"
+export CARGO_NET_OFFLINE=true
+export RUSTUP_AUTO_INSTALL=0
+prepare_guard "$guard_source"
+require_clean_checkout
+tree=$(guarded_git write-tree)
+[[ "$(guarded_git rev-parse "$tree:$guard_source")" == "$guard_oid" ]] ||
+    fail 'Staged network guard changed before checking the commit.'
+
+if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
+    command -v jq >/dev/null ||
+        fail 'Set CARGO_TARGET_DIR to an external build cache, or install jq for cache discovery.'
+    CARGO_TARGET_DIR=$(guarded_cargo metadata --locked --offline --no-deps --format-version 1 \
+        --manifest-path "$manifest" | jq -er '.build_directory // .target_directory')
+fi
+CARGO_TARGET_DIR=$(external_cache "$CARGO_TARGET_DIR")
+export CARGO_TARGET_DIR
+guarded_cargo run --locked --offline --quiet --manifest-path "$manifest" --bin briareus-staged
+require_clean_checkout
+[[ "$(guarded_git write-tree)" == "$tree" ]] || fail 'Git index changed while checking the commit.'

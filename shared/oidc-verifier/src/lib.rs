@@ -257,17 +257,21 @@ impl<'a> SignedJwt<'a> {
         {
             return Err(INVALID);
         }
-        let bytes = URL_SAFE_NO_PAD.decode(header).map_err(|_| INVALID)?;
-        let header: ProtectedHeader = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        if header.kid.is_empty() || !header.crit.is_empty() || header.b64 == Some(false) {
-            return Err(INVALID);
-        }
         Ok(Self {
-            header,
+            header: Self::parse_header(header)?,
             input,
             payload,
             signature,
         })
+    }
+
+    fn parse_header(encoded: &str) -> Result<ProtectedHeader, TokenError> {
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| INVALID)?;
+        let header: ProtectedHeader = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if header.kid.is_empty() || !header.crit.is_empty() || header.b64 == Some(false) {
+            return Err(INVALID);
+        }
+        Ok(header)
     }
 
     fn verify(&self, jwk: &Value) -> Result<Value, TokenError> {

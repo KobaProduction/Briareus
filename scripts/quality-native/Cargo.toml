@@ -1,5 +1,6 @@
 [package]
 name = "briareus-quality"
+default-run = "briareus-quality"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"

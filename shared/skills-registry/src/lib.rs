@@ -257,6 +257,19 @@ fn validate_skill(name: &str, skill: &Skill, budget: &mut SnapshotBudget) -> Res
     Ok(())
 }
 
+fn validate_package_skills(
+    name: &str,
+    package: &Package,
+    budget: &mut SnapshotBudget,
+) -> Result<()> {
+    validate_package(name, package)?;
+    for (name, skill) in &package.skills {
+        budget.record_skill()?;
+        validate_skill(name, skill, budget)?;
+    }
+    Ok(())
+}
+
 impl Snapshot {
     pub(crate) fn validate(&self) -> Result<()> {
         self.source.validate()?;
@@ -268,11 +281,7 @@ impl Snapshot {
         }
         let mut budget = SnapshotBudget::default();
         for (name, package) in &self.packages {
-            validate_package(name, package)?;
-            for (name, skill) in &package.skills {
-                budget.record_skill()?;
-                validate_skill(name, skill, &mut budget)?;
-            }
+            validate_package_skills(name, package, &mut budget)?;
         }
         if budget.skill_count == 0 {
             Err(SkillError::Metadata)
@@ -376,6 +385,34 @@ mod chunk_read_tests {
             name: "fixture".into(),
             description: String::new(),
             files: BTreeMap::from([(path.to_owned(), Blob::new(data).unwrap())]),
+        }
+    }
+
+    #[test]
+    fn empty_package_snapshot_retains_its_validation_error() {
+        let mut snapshot = empty_package_snapshot();
+        assert_eq!(snapshot.validate(), Err(SkillError::Metadata));
+        snapshot.commit = None;
+        assert_eq!(snapshot.validate(), Err(SkillError::InvalidSource));
+    }
+
+    fn empty_package_snapshot() -> Snapshot {
+        let source = SourceSpec {
+            id: "fixture".into(),
+            kind: SourceKind::Github,
+            repository: "Example/Workflow".into(),
+            marketplace_root: String::new(),
+        };
+        let package = Package {
+            name: "bundle".into(),
+            version: "1".into(),
+            description: String::new(),
+            skills: BTreeMap::new(),
+        };
+        Snapshot {
+            source,
+            commit: Some("a".repeat(40)),
+            packages: BTreeMap::from([("bundle".into(), package)]),
         }
     }
 

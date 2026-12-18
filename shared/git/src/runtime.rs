@@ -361,11 +361,18 @@ impl GitHandSession {
         let (listener, registry) = self.bind_private_listener().await?;
         let config = self.settings.telemetry_config(&self.id)?;
         let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-        let handler = SourceControlMcp::new(
-            SourceControl::new(self.accounts, provider)?,
-            telemetry.clone(),
-        )
-        .with_policy(self.policy);
+        let (router, id) = self.into_router(provider, &telemetry)?;
+        serve_git_hand(listener, router, registry, telemetry, &id).await
+    }
+
+    fn into_router<P: SourceControlProvider + 'static>(
+        self,
+        provider: P,
+        telemetry: &Telemetry,
+    ) -> RuntimeResult<(axum::Router, String)> {
+        let application = SourceControl::new(self.accounts, provider)?;
+        let handler =
+            SourceControlMcp::new(application, telemetry.clone()).with_policy(self.policy);
         let router = private_mcp_router(
             handler,
             self.identity,
@@ -377,7 +384,7 @@ impl GitHandSession {
         } else {
             router
         };
-        serve_git_hand(listener, router, registry, telemetry, &self.id).await
+        Ok((router, self.id))
     }
 }
 

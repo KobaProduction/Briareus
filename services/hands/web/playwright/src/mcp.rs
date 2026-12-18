@@ -1282,16 +1282,24 @@ mod tests {
             ExternalError::Unsupported,
             ExternalError::StaleTarget,
         ] {
-            let category = external_failure_detail(&error);
-            let failure = Failure::Session(SessionError::Browser(error));
-            assert_eq!(failure.safe_diagnostics(), ("external", category));
-            assert!(
-                failure.expected(),
-                "known external session state is caller rejection"
-            );
-            let result: Result<CallToolResult> = Err(failure);
-            assert!(matches!(tool_outcome(&result), Err(HandError::Invalid(_))));
+            assert_known_external_rejection_remains_invalid(error);
         }
+        assert_external_state_unavailable_remains_transport_error();
+    }
+
+    fn assert_known_external_rejection_remains_invalid(error: ExternalError) {
+        let category = external_failure_detail(&error);
+        let failure = Failure::Session(SessionError::Browser(error));
+        assert_eq!(failure.safe_diagnostics(), ("external", category));
+        assert!(
+            failure.expected(),
+            "known external session state is caller rejection"
+        );
+        let result: Result<CallToolResult> = Err(failure);
+        assert!(matches!(tool_outcome(&result), Err(HandError::Invalid(_))));
+    }
+
+    fn assert_external_state_unavailable_remains_transport_error() {
         let failure = Failure::Session(SessionError::Browser(ExternalError::StateUnavailable));
         assert_eq!(
             failure.safe_diagnostics(),

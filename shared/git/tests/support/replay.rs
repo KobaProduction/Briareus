@@ -2,6 +2,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
+    http::request::Parts,
     response::Response,
 };
 use briareus_git::{
@@ -15,8 +16,11 @@ use briareus_hand_core::{
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
 use rmcp::{
-    ServiceExt,
-    model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams},
+    RoleClient, ServiceExt,
+    model::{
+        CallToolRequestParams, CallToolResult, GetPromptRequestParams, ReadResourceRequestParams,
+    },
+    service::RunningService,
     transport::streamable_http_client::{
         StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
     },
@@ -130,53 +134,13 @@ fn query(raw: &str) -> Vec<(String, String)> {
     pairs.sort();
     pairs
 }
-async fn handler(State(s): State<Arc<Fixture>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
-    let path = parts.uri.path();
-    if path.starts_with("/internal/") {
-        s.panel_requests.fetch_add(1, Ordering::SeqCst);
-        s.differences
-            .lock()
-            .unwrap()
-            .push("unexpected legacy Panel callback".into());
-        return response(
-            404,
-            json!({"message":"unsupported private route"}),
-            &Default::default(),
-        );
-    }
-    let raw = to_bytes(body, 1024 * 1024).await.unwrap();
-    let payload: Option<Value> = if raw.is_empty() {
-        None
-    } else {
-        Some(serde_json::from_slice(&raw).unwrap())
-    };
-    let expected = s.pending.lock().unwrap().pop_front();
-    let Some(e) = expected else {
-        s.differences
-            .lock()
-            .unwrap()
-            .push(format!("unexpected {} {}", parts.method, path));
-        return response(
-            500,
-            json!({"message":"unexpected request"}),
-            &Default::default(),
-        );
-    };
-    let method = parts.method.as_str();
-    let q = parts.uri.query().unwrap_or_default();
-    if method != e.method || path != e.path || query(q) != query(&e.query) || payload != e.payload {
-        s.differences.lock().unwrap().push(format!(
-            "request mismatch: expected {} {}?{} {:?}, actual {} {}?{} {:?}",
-            e.method, e.path, e.query, e.payload, method, path, q, payload
-        ));
-        return response(
-            500,
-            json!({"message":"request mismatch"}),
-            &Default::default(),
-        );
-    }
-    let auth = if s.provider == Provider::GitHub {
+fn record_rejection(s: &Fixture, detail: String, status: u16, message: &str) -> Response {
+    s.differences.lock().unwrap().push(detail);
+    response(status, json!({"message":message}), &Default::default())
+}
+
+fn fixture_authorized(provider: Provider, parts: &Parts) -> bool {
+    if provider == Provider::GitHub {
         parts
             .headers
             .get("authorization")
@@ -188,20 +152,202 @@ async fn handler(State(s): State<Arc<Fixture>>, request: Request) -> Response {
             .get("private-token")
             .and_then(|v| v.to_str().ok())
             == Some("fixture-token")
-    };
-    if !auth {
-        s.differences
-            .lock()
-            .unwrap()
-            .push("selected account transport authentication mismatch".into());
-        return response(
-            401,
-            json!({"message":"fixture auth mismatch"}),
-            &Default::default(),
-        );
     }
-    response(e.response.status, e.response.body, &e.response.headers)
 }
+
+fn replay_mismatch(parts: &Parts, payload: &Option<Value>, expected: &Exchange) -> Option<String> {
+    let path = parts.uri.path();
+    let method = parts.method.as_str();
+    let q = parts.uri.query().unwrap_or_default();
+    if method == expected.method
+        && path == expected.path
+        && query(q) == query(&expected.query)
+        && payload == &expected.payload
+    {
+        return None;
+    }
+    Some(format!(
+        "request mismatch: expected {} {}?{} {:?}, actual {} {}?{} {:?}",
+        expected.method, expected.path, expected.query, expected.payload, method, path, q, payload
+    ))
+}
+
+fn replay_response(s: &Fixture, parts: &Parts, payload: Option<Value>) -> Response {
+    let expected = s.pending.lock().unwrap().pop_front();
+    let Some(exchange) = expected else {
+        let detail = format!("unexpected {} {}", parts.method, parts.uri.path());
+        return record_rejection(s, detail, 500, "unexpected request");
+    };
+    if let Some(detail) = replay_mismatch(parts, &payload, &exchange) {
+        return record_rejection(s, detail, 500, "request mismatch");
+    }
+    if !fixture_authorized(s.provider, parts) {
+        let detail = "selected account transport authentication mismatch".into();
+        return record_rejection(s, detail, 401, "fixture auth mismatch");
+    }
+    let reply = exchange.response;
+    response(reply.status, reply.body, &reply.headers)
+}
+
+async fn handler(State(s): State<Arc<Fixture>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    if parts.uri.path().starts_with("/internal/") {
+        s.panel_requests.fetch_add(1, Ordering::SeqCst);
+        let detail = "unexpected legacy Panel callback".into();
+        return record_rejection(&s, detail, 404, "unsupported private route");
+    }
+    let raw = to_bytes(body, 1024 * 1024).await.unwrap();
+    let payload: Option<Value> = if raw.is_empty() {
+        None
+    } else {
+        Some(serde_json::from_slice(&raw).unwrap())
+    };
+    replay_response(&s, &parts, payload)
+}
+
+type FixtureClient = RunningService<RoleClient, ()>;
+
+struct FixtureRuntime {
+    state: Arc<Fixture>,
+    client: FixtureClient,
+    server: tokio::task::JoinHandle<()>,
+    upstream: tokio::task::JoinHandle<()>,
+}
+
+fn fixture_state(provider: Provider, origin: String, pending: VecDeque<Exchange>) -> Arc<Fixture> {
+    Arc::new(Fixture {
+        provider,
+        origin,
+        pending: Mutex::new(pending),
+        differences: Mutex::new(Vec::new()),
+        policy_enabled: AtomicBool::new(true),
+        account_enabled: AtomicBool::new(true),
+        account_requests: AtomicUsize::new(0),
+        panel_requests: AtomicUsize::new(0),
+    })
+}
+
+fn fixture_telemetry(provider: Provider) -> Telemetry {
+    Telemetry::start(TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "fixture".into(),
+        scope: provider.id().into(),
+        namespace: "briareus".into(),
+        metric_interval: Duration::from_secs(30),
+    })
+    .unwrap()
+}
+
+async fn start_fixture_listener(router: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (uri, server)
+}
+
+async fn connect_fixture(
+    router: Router,
+    state: Arc<Fixture>,
+    upstream: tokio::task::JoinHandle<()>,
+) -> FixtureRuntime {
+    let (uri, server) = start_fixture_listener(router).await;
+    let client = ()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(uri).reinit_on_expired_session(false),
+        ))
+        .await
+        .unwrap();
+    FixtureRuntime {
+        state,
+        client,
+        server,
+        upstream,
+    }
+}
+
+fn fixture_mcp_router<P: SourceControlProvider + 'static>(
+    state: &Arc<Fixture>,
+    make: &impl Fn(&str) -> P,
+) -> Router {
+    let provider = state.provider;
+    let directory = OwnerFixtureDirectory(state.clone());
+    let telemetry = fixture_telemetry(provider);
+    let mcp = SourceControlMcp::new(
+        SourceControl::new(directory, make(&state.origin)).unwrap(),
+        telemetry,
+    )
+    .with_policy(owner_policy_fixture(state.clone()));
+    let identity = ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap();
+    private_mcp_router(
+        mcp,
+        identity,
+        "test".into(),
+        PrivateMcpSettings::from_csv(None, None),
+    )
+}
+
+async fn start_fixture<P: SourceControlProvider + 'static>(
+    provider: Provider,
+    make: &impl Fn(&str) -> P,
+    pending: VecDeque<Exchange>,
+) -> FixtureRuntime {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let state = fixture_state(provider, origin, pending);
+    let router = Router::new().fallback(handler).with_state(state.clone());
+    let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    connect_fixture(fixture_mcp_router(&state, make), state, upstream).await
+}
+
+impl FixtureRuntime {
+    async fn stop(self) {
+        self.client.cancel().await.unwrap();
+        self.server.abort();
+        self.upstream.abort();
+    }
+}
+
+fn fixture_call(name: &str, arguments: &Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name.to_owned())
+        .with_arguments(arguments.as_object().unwrap().clone())
+}
+
+fn case_differences(state: &Fixture, reply: CallToolResult, expected: &Value) -> Vec<String> {
+    let mut differences = std::mem::take(&mut *state.differences.lock().unwrap());
+    let left = state.pending.lock().unwrap().len();
+    if left != 0 {
+        differences.push(format!("{left} upstream calls not made"));
+    }
+    if reply.is_error.unwrap_or(false) {
+        differences.push(format!("MCP error: {:?}", reply.content));
+    } else if reply.structured_content.as_ref() != Some(expected) {
+        differences.push(format!(
+            "output mismatch: expected {} actual {}",
+            expected,
+            reply.structured_content.unwrap_or(Value::Null)
+        ));
+    }
+    differences
+}
+
+async fn replay_case<P: SourceControlProvider + 'static>(
+    provider: Provider,
+    make: &impl Fn(&str) -> P,
+    case: Case,
+) -> Option<String> {
+    let runtime = start_fixture(provider, make, case.requests.into()).await;
+    let reply = runtime
+        .client
+        .call_tool(fixture_call(&case.tool, &case.arguments))
+        .await
+        .unwrap();
+    let differences = case_differences(&runtime.state, reply, &case.expected);
+    runtime.stop().await;
+    (!differences.is_empty()).then(|| format!("{}: {}", case.tool, differences.join("; ")))
+}
+
 pub async fn replay<P: SourceControlProvider + 'static>(
     provider: Provider,
     make: impl Fn(&str) -> P,
@@ -211,79 +357,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
     let mut failures = Vec::new();
     let total = cases.len();
     for case in cases {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let state = Arc::new(Fixture {
-            provider,
-            origin: origin.clone(),
-            pending: Mutex::new(case.requests.into()),
-            differences: Mutex::new(Vec::new()),
-            policy_enabled: AtomicBool::new(true),
-            account_enabled: AtomicBool::new(true),
-            account_requests: AtomicUsize::new(0),
-            panel_requests: AtomicUsize::new(0),
-        });
-        let router = Router::new().fallback(handler).with_state(state.clone());
-        let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let directory = OwnerFixtureDirectory(state.clone());
-        let telemetry = Telemetry::start(TelemetryConfig {
-            endpoint: String::new(),
-            bearer_token: String::new(),
-            environment: "test".into(),
-            service_name: "fixture".into(),
-            scope: provider.id().into(),
-            namespace: "briareus".into(),
-            metric_interval: Duration::from_secs(30),
-        })
-        .unwrap();
-        let mcp = SourceControlMcp::new(
-            SourceControl::new(directory, make(&origin)).unwrap(),
-            telemetry,
-        )
-        .with_policy(owner_policy_fixture(state.clone()));
-        let identity = ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap();
-        let router = private_mcp_router(
-            mcp,
-            identity,
-            "test".into(),
-            PrivateMcpSettings::from_csv(None, None),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = ()
-            .serve(StreamableHttpClientTransport::from_config(
-                StreamableHttpClientTransportConfig::with_uri(uri).reinit_on_expired_session(false),
-            ))
-            .await
-            .unwrap();
-        let reply = client
-            .call_tool(
-                CallToolRequestParams::new(case.tool.clone())
-                    .with_arguments(case.arguments.as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
-        let mut differences = std::mem::take(&mut *state.differences.lock().unwrap());
-        let left = state.pending.lock().unwrap().len();
-        if left != 0 {
-            differences.push(format!("{left} upstream calls not made"));
-        }
-        if reply.is_error.unwrap_or(false) {
-            differences.push(format!("MCP error: {:?}", reply.content));
-        } else if reply.structured_content.as_ref() != Some(&case.expected) {
-            differences.push(format!(
-                "output mismatch: expected {} actual {}",
-                case.expected,
-                reply.structured_content.unwrap_or(Value::Null)
-            ));
-        }
-        if !differences.is_empty() {
-            failures.push(format!("{}: {}", case.tool, differences.join("; ")));
-        }
-        client.cancel().await.unwrap();
-        server.abort();
-        upstream.abort();
+        failures.extend(replay_case(provider, &make, case).await);
     }
     println!(
         "{}: {}/{} provider wire contract cases passed",
@@ -294,61 +368,7 @@ pub async fn replay<P: SourceControlProvider + 'static>(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The baseline records the public MCP contract, not executable retired code.
-/// Exercise the real provider adapter with independent owner policy and Gateway-owned audit.
-pub async fn surface<P: SourceControlProvider + 'static>(
-    provider: Provider,
-    make: impl Fn(&str) -> P,
-    catalog: &str,
-    workflow: &str,
-) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let state = Arc::new(Fixture {
-        provider,
-        origin: origin.clone(),
-        pending: Mutex::new(VecDeque::new()),
-        differences: Mutex::new(Vec::new()),
-        policy_enabled: AtomicBool::new(true),
-        account_enabled: AtomicBool::new(true),
-        account_requests: AtomicUsize::new(0),
-        panel_requests: AtomicUsize::new(0),
-    });
-    let router = Router::new().fallback(handler).with_state(state.clone());
-    let upstream = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let telemetry = Telemetry::start(TelemetryConfig {
-        endpoint: String::new(),
-        bearer_token: String::new(),
-        environment: "test".into(),
-        service_name: "fixture".into(),
-        scope: provider.id().into(),
-        namespace: "briareus".into(),
-        metric_interval: Duration::from_secs(30),
-    })
-    .unwrap();
-    let mcp = SourceControlMcp::new(
-        SourceControl::new(OwnerFixtureDirectory(state.clone()), make(&origin)).unwrap(),
-        telemetry,
-    )
-    .with_policy(owner_policy_fixture(state.clone()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let uri = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let router = private_mcp_router(
-        mcp,
-        ServiceIdentity::new(provider.id(), provider.id(), "svc").unwrap(),
-        "test".into(),
-        PrivateMcpSettings::from_csv(None, None),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = ()
-        .serve(StreamableHttpClientTransport::from_config(
-            StreamableHttpClientTransportConfig::with_uri(uri).reinit_on_expired_session(false),
-        ))
-        .await
-        .unwrap();
-    let expected: Value = serde_json::from_str(workflow).unwrap();
-    let baseline: Value = serde_json::from_str(catalog).unwrap();
-    let tools = client.list_all_tools().await.unwrap();
+fn assert_catalog(tools: &[rmcp::model::Tool], baseline: &Value, expected: &Value) {
     let expected_tools = baseline["tools"]
         .as_array()
         .unwrap()
@@ -362,6 +382,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         .map(|t| (t.name.as_ref(), serde_json::to_value(t).unwrap()))
         .collect();
     assert_eq!(actual_map, expected_map);
+}
+
+async fn assert_resource_listings(client: &FixtureClient, expected: &Value) {
     assert_eq!(
         serde_json::to_value(client.list_all_resources().await.unwrap()).unwrap(),
         expected["resources"]
@@ -374,6 +397,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         serde_json::to_value(client.list_all_prompts().await.unwrap()).unwrap(),
         expected["prompts"]
     );
+}
+
+async fn assert_resource_contents(client: &FixtureClient, expected: &Value) {
     for (uri, contents) in expected["contents"].as_object().unwrap() {
         let result = client
             .read_resource(ReadResourceRequestParams::new(uri))
@@ -381,6 +407,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
             .unwrap();
         assert_eq!(&serde_json::to_value(result.contents).unwrap(), contents);
     }
+}
+
+async fn assert_workflow_reply(client: &FixtureClient, expected: &Value) {
     let result = client
         .call_tool(CallToolRequestParams::new("read_project_workflow"))
         .await
@@ -393,6 +422,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         serde_json::to_value(&result.content[0]).unwrap()["text"],
         expected["text"]
     );
+}
+
+async fn assert_workflow_prompt(client: &FixtureClient, expected: &Value) {
     let prompt = client
         .get_prompt(GetPromptRequestParams::new("project_workflow"))
         .await
@@ -405,6 +437,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
         prompt.description.as_deref(),
         expected["prompt"]["description"].as_str()
     );
+}
+
+async fn assert_cross_path_rejected(client: &FixtureClient, provider: Provider) {
     assert!(
         client
             .read_resource(ReadResourceRequestParams::new(format!(
@@ -414,6 +449,9 @@ pub async fn surface<P: SourceControlProvider + 'static>(
             .await
             .is_err()
     );
+}
+
+async fn assert_public_accounts(client: &FixtureClient) {
     let accounts = client
         .call_tool(CallToolRequestParams::new("accounts"))
         .await
@@ -422,18 +460,19 @@ pub async fn surface<P: SourceControlProvider + 'static>(
     let public = accounts.structured_content.unwrap();
     assert_eq!(public["count"], 2);
     assert!(!public.to_string().contains("fixture-token"));
-    state.policy_enabled.store(false, Ordering::SeqCst);
-    let updated = client.list_all_tools().await.unwrap();
-    let find = |v: &[rmcp::model::Tool]| {
-        v.iter()
-            .find(|t| t.name == "create_branch")
-            .unwrap()
-            .description
-            .clone()
-    };
-    assert_ne!(find(&tools), find(&updated));
-    let before = state.account_requests.load(Ordering::SeqCst);
-    for (name, args) in [
+}
+
+fn action_description(tools: &[rmcp::model::Tool]) -> Option<std::borrow::Cow<'_, str>> {
+    tools
+        .iter()
+        .find(|t| t.name == "create_branch")
+        .unwrap()
+        .description
+        .clone()
+}
+
+fn policy_mutation_checks() -> [(&'static str, Value); 3] {
+    [
         (
             "create_branch",
             json!({"account_id":"fixture","repository":"team/repo","branch":"feature"}),
@@ -446,19 +485,26 @@ pub async fn surface<P: SourceControlProvider + 'static>(
             "push_local_git",
             json!({"account_id":"fixture","repository":"team/repo","destination":"projects/repo"}),
         ),
-    ] {
-        let reply = client
-            .call_tool(
-                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
-            )
-            .await
-            .unwrap();
+    ]
+}
+
+async fn assert_policy_denials(client: &FixtureClient, state: &Fixture) {
+    let before = state.account_requests.load(Ordering::SeqCst);
+    for (name, args) in policy_mutation_checks() {
+        let reply = client.call_tool(fixture_call(name, &args)).await.unwrap();
         assert!(
             reply.is_error.unwrap_or(false),
             "{name} bypassed live policy"
         );
     }
     assert_eq!(state.account_requests.load(Ordering::SeqCst), before);
+}
+
+async fn assert_disabled_account_denied(
+    client: &FixtureClient,
+    state: &Fixture,
+    provider: Provider,
+) {
     state.account_enabled.store(false, Ordering::SeqCst);
     let (name, args) = match provider {
         Provider::GitHub => (
@@ -470,20 +516,53 @@ pub async fn surface<P: SourceControlProvider + 'static>(
             json!({"account_id":"fixture","project":"team/repo"}),
         ),
     };
-    let denied = client
-        .call_tool(
-            CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
+    let denied = client.call_tool(fixture_call(name, &args)).await.unwrap();
     assert!(denied.is_error.unwrap_or(false));
+}
+
+fn assert_no_legacy_callbacks(state: &Fixture) {
     assert!(state.differences.lock().unwrap().is_empty());
     assert_eq!(
         state.panel_requests.load(Ordering::SeqCst),
         0,
         "Gateway owns public MCP audit; no Panel callback should be emitted"
     );
-    client.cancel().await.unwrap();
-    server.abort();
-    upstream.abort();
+}
+
+async fn assert_surface_workflow(client: &FixtureClient, expected: &Value, provider: Provider) {
+    assert_resource_listings(client, expected).await;
+    assert_resource_contents(client, expected).await;
+    assert_workflow_reply(client, expected).await;
+    assert_workflow_prompt(client, expected).await;
+    assert_cross_path_rejected(client, provider).await;
+    assert_public_accounts(client).await;
+}
+
+async fn assert_enforced_surface(runtime: &FixtureRuntime, tools: &[rmcp::model::Tool]) {
+    let state = &runtime.state;
+    let client = &runtime.client;
+    state.policy_enabled.store(false, Ordering::SeqCst);
+    let updated = client.list_all_tools().await.unwrap();
+    assert_ne!(action_description(tools), action_description(&updated));
+    assert_policy_denials(client, state).await;
+    assert_disabled_account_denied(client, state, state.provider).await;
+    assert_no_legacy_callbacks(state);
+}
+
+/// The baseline records the public MCP contract, not executable retired code.
+/// Exercise the real provider adapter with independent owner policy and Gateway-owned audit.
+pub async fn surface<P: SourceControlProvider + 'static>(
+    provider: Provider,
+    make: impl Fn(&str) -> P,
+    catalog: &str,
+    workflow: &str,
+) {
+    let runtime = start_fixture(provider, &make, VecDeque::new()).await;
+    let expected: Value = serde_json::from_str(workflow).unwrap();
+    let baseline: Value = serde_json::from_str(catalog).unwrap();
+    let tools = runtime.client.list_all_tools().await.unwrap();
+    assert_catalog(&tools, &baseline, &expected);
+    assert_surface_workflow(&runtime.client, &expected, provider).await;
+    assert_enforced_surface(&runtime, &tools).await;
+    runtime.stop().await;
 }

@@ -52,6 +52,7 @@ impl DiagnosticPolicy {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn from_legacy_flags(flags: (bool, bool)) -> Self {
         match flags {
             (true, true) => Self::All,

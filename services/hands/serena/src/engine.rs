@@ -59,11 +59,8 @@ async fn read_ack(stream: &mut UnixStream) -> Result<Ack> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn validate_ack(ack: Ack) -> Result<Ack> {
-    if ack.ok && ack.reason.is_none() {
-        return Ok(ack);
-    }
-    let rejection = match ack.reason.as_deref() {
+fn ack_rejection(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
         Some("tools_unprovisioned") => {
             Some("Shared Serena tools are not provisioned; ask the operator")
         }
@@ -74,8 +71,14 @@ fn validate_ack(ack: Ack) -> Result<Ack> {
         Some("busy") => Some("Serena engine project session is busy; no operation was dispatched"),
         Some("invalid_project") => Some("invalid project_id or project folder"),
         _ => None,
-    };
-    if let Some(message) = rejection {
+    }
+}
+
+fn validate_ack(ack: Ack) -> Result<Ack> {
+    if ack.ok && ack.reason.is_none() {
+        return Ok(ack);
+    }
+    if let Some(message) = ack_rejection(ack.reason.as_deref()) {
         return Err(Rejected(message).into());
     }
     anyhow::bail!("Serena engine request failed")

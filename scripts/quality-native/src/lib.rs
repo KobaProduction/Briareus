@@ -100,42 +100,54 @@ pub fn fingerprint(root: &Path) -> Result<String> {
     sha.update((index.len() as u64).to_le_bytes());
     sha.update(index);
     for name in inputs(root)? {
-        let path = root.join(&name);
-        let relative = Path::new(&name);
-        ensure!(
-            relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_))),
-            "Invalid source path in Git index"
-        );
-        sha.update((name.len() as u64).to_le_bytes());
-        sha.update(name.as_bytes());
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                bail!("Symlink source is not supported by the native quality receipt: {name}");
-            }
-            Ok(meta) if meta.is_file() => {
-                sha.update(b"F");
-                sha.update(meta.len().to_le_bytes());
-                let mut file = fs::File::open(path)?;
-                let mut buffer = [0; 65536];
-                let mut count = 0u64;
-                loop {
-                    let n = file.read(&mut buffer)?;
-                    if n == 0 {
-                        break;
-                    }
-                    count += n as u64;
-                    sha.update(&buffer[..n]);
-                }
-                ensure!(count == meta.len(), "Source changed while hashing: {name}");
-            }
-            Ok(_) => bail!("Unsupported tracked source type: {name}"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => sha.update(b"M"),
-            Err(e) => return Err(e.into()),
-        }
+        hash_source(&mut sha, root, &name)?;
     }
     Ok(format!("{:x}", sha.finalize()))
+}
+
+fn hash_source(sha: &mut Sha256, root: &Path, name: &str) -> Result<()> {
+    validate_source_path(name)?;
+    sha.update((name.len() as u64).to_le_bytes());
+    sha.update(name.as_bytes());
+    let path = root.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("Symlink source is not supported by the native quality receipt: {name}");
+        }
+        Ok(meta) if meta.is_file() => hash_file(sha, &path, name, meta.len())?,
+        Ok(_) => bail!("Unsupported tracked source type: {name}"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => sha.update(b"M"),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn validate_source_path(name: &str) -> Result<()> {
+    ensure!(
+        Path::new(name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid source path in Git index"
+    );
+    Ok(())
+}
+
+fn hash_file(sha: &mut Sha256, path: &Path, name: &str, len: u64) -> Result<()> {
+    sha.update(b"F");
+    sha.update(len.to_le_bytes());
+    let mut file = fs::File::open(path)?;
+    let mut buffer = [0; 65536];
+    let mut count = 0u64;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        count += n as u64;
+        sha.update(&buffer[..n]);
+    }
+    ensure!(count == len, "Source changed while hashing: {name}");
+    Ok(())
 }
 
 fn zeros(value: &str) -> bool {
@@ -151,6 +163,10 @@ pub fn hook_paths(root: &Path, mode: Mode, stdin: &str) -> Result<BTreeSet<Strin
         return paths(&git(root, &["diff", "--cached", "--name-only", "-z"])?);
     }
     ensure!(mode == Mode::Push, "Invalid hook mode");
+    push_paths(root, stdin)
+}
+
+fn push_paths(root: &Path, stdin: &str) -> Result<BTreeSet<String>> {
     ensure!(
         git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty(),
         "Push validation requires a clean tracked working tree."
@@ -158,33 +174,41 @@ pub fn hook_paths(root: &Path, mode: Mode, stdin: &str) -> Result<BTreeSet<Strin
     let head = git_text(root, &["rev-parse", "HEAD"])?;
     let mut changed = BTreeSet::new();
     for line in stdin.lines() {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        let [_, local, _, remote] = fields.as_slice() else {
-            bail!("Malformed pre-push ref input")
-        };
-        if zeros(local) {
-            continue;
-        }
-        ensure!(
-            *local == head,
-            "Check out the outgoing commit before push validation."
-        );
-        if zeros(remote) {
-            // Creating a branch must require a native receipt, even with no diff.
-            changed.insert("scripts/quality-native/Cargo.toml".into());
-        } else {
-            ensure!(
-                matches!(remote.len(), 40 | 64) && remote.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Invalid remote commit in pre-push input"
-            );
-            changed.extend(paths(&git(
-                root,
-                &["diff", "--name-only", "-z", remote, local, "--"],
-            )?)?);
-        }
+        changed.extend(push_ref_paths(root, &head, line)?);
     }
     Ok(changed)
 }
+
+fn push_ref_paths(root: &Path, head: &str, line: &str) -> Result<BTreeSet<String>> {
+    let fields: Vec<_> = line.split_whitespace().collect();
+    let [_, local, _, remote] = fields.as_slice() else {
+        bail!("Malformed pre-push ref input");
+    };
+    if zeros(local) {
+        return Ok(BTreeSet::new());
+    }
+    ensure!(
+        *local == head,
+        "Check out the outgoing commit before push validation."
+    );
+    if zeros(remote) {
+        // Creating a branch must require a native receipt, even with no diff.
+        return Ok(BTreeSet::from(["scripts/quality-native/Cargo.toml".into()]));
+    }
+    remote_diff_paths(root, remote, local)
+}
+
+fn remote_diff_paths(root: &Path, remote: &str, local: &str) -> Result<BTreeSet<String>> {
+    ensure!(
+        matches!(remote.len(), 40 | 64) && remote.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid remote commit in pre-push input"
+    );
+    paths(&git(
+        root,
+        &["diff", "--name-only", "-z", remote, local, "--"],
+    )?)
+}
+
 pub fn receipt_path(root: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(git_text(root, &["rev-parse", "--absolute-git-dir"])?).join(RECEIPT))
 }
@@ -218,10 +242,14 @@ pub fn record(root: &Path, before: &str, backend: Backend, tests: bool) -> Resul
     if tests {
         saved.insert(backend.key(), before.into());
     }
+    persist_receipts(root, before, &saved)
+}
+
+fn persist_receipts(root: &Path, before: &str, saved: &BTreeMap<String, String>) -> Result<()> {
     let path = receipt_path(root)?;
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().context("Receipt parent missing")?)?;
-    tmp.write_all(&serde_json::to_vec(&saved)?)?;
+    tmp.write_all(&serde_json::to_vec(saved)?)?;
     tmp.as_file().sync_all()?;
     ensure!(
         fingerprint(root)? == before,
@@ -278,25 +306,29 @@ fn forbidden_python_source_or_manifest(path: &str) -> bool {
         || name.ends_with(".pyi")
         || name.ends_with(".pyx")
         || name.ends_with(".ipynb")
-        || matches!(
-            name.as_str(),
-            "pyproject.toml"
-                | "uv.lock"
-                | "uv.toml"
-                | "ruff.toml"
-                | ".ruff.toml"
-                | "mypy.ini"
-                | ".mypy.ini"
-                | "pytest.ini"
-                | "tox.ini"
-                | "pipfile"
-                | "pipfile.lock"
-                | "poetry.lock"
-                | "setup.cfg"
-                | ".python-version"
-        )
+        || is_python_config(&name)
         || name == "requirements.txt"
         || (name.starts_with("requirements-") && name.ends_with(".txt"))
+}
+
+fn is_python_config(name: &str) -> bool {
+    matches!(
+        name,
+        "pyproject.toml"
+            | "uv.lock"
+            | "uv.toml"
+            | "ruff.toml"
+            | ".ruff.toml"
+            | "mypy.ini"
+            | ".mypy.ini"
+            | "pytest.ini"
+            | "tox.ini"
+            | "pipfile"
+            | "pipfile.lock"
+            | "poetry.lock"
+            | "setup.cfg"
+            | ".python-version"
+    )
 }
 
 pub fn verify_implementation_language(root: &Path) -> Result<()> {
@@ -372,15 +404,7 @@ fn fixture_executable(output: &[u8], binary: &str) -> Result<PathBuf> {
 }
 
 fn build_runtime_fixture(root: &Path, fixture: RuntimeFixture) -> Result<PathBuf> {
-    let args = [
-        "build",
-        "--locked",
-        "--manifest-path",
-        fixture.manifest,
-        "--bin",
-        fixture.binary,
-        "--message-format=json-render-diagnostics",
-    ];
+    let args = fixture_build_args(fixture);
     println!("> cargo {}", args.join(" "));
     std::io::stdout().flush()?;
     let output = Command::new("cargo")
@@ -394,6 +418,18 @@ fn build_runtime_fixture(root: &Path, fixture: RuntimeFixture) -> Result<PathBuf
     // Cargo supplies the actual artifact location. Do not guess its target
     // directory or disable the Server toolchain/cache decorator.
     fixture_executable(&bytes, fixture.binary)
+}
+
+fn fixture_build_args(fixture: RuntimeFixture) -> [&'static str; 7] {
+    [
+        "build",
+        "--locked",
+        "--manifest-path",
+        fixture.manifest,
+        "--bin",
+        fixture.binary,
+        "--message-format=json-render-diagnostics",
+    ]
 }
 
 fn native_runtime_contracts_with(
@@ -416,43 +452,30 @@ fn native_runtime_contracts_with(
 
 fn native_runtime_contracts(root: &Path) -> Result<()> {
     native_runtime_contracts_with(root, build_runtime_fixture, |root, env| {
-        // Real Gateway/API cross-process acceptance is owned by native Rust.
-        // Run only after all four Cargo-reported fixture binaries exist.
-        run_with_env(
+        // Browser/persistence and the native Hand relay are separate contracts.
+        runtime_contract(root, &["--test", "native_control_panel_runtime"], env)?;
+        runtime_contract(
             root,
-            "cargo",
             &[
-                "test",
-                "--locked",
-                "--manifest-path",
-                "services/gateway/Cargo.toml",
-                "--test",
-                "native_control_panel_runtime",
-                "--",
-                "--ignored",
-                "--nocapture",
-            ],
-            env,
-        )?;
-        // The real native Hand relay remains separate from the Gateway/API
-        // browser and persistence contract. Both run against built binaries.
-        run_with_env(
-            root,
-            "cargo",
-            &[
-                "test",
-                "--locked",
-                "--manifest-path",
-                "services/gateway/Cargo.toml",
                 "--lib",
                 "native_hands::real_server_and_gitlab_hands_preserve_native_tools_across_gateway_restart",
-                "--",
-                "--ignored",
-                "--nocapture",
             ],
             env,
         )
     })
+}
+
+fn runtime_contract(root: &Path, selector: &[&str], env: &[(&str, PathBuf)]) -> Result<()> {
+    let args = &[
+        "test",
+        "--locked",
+        "--manifest-path",
+        "services/gateway/Cargo.toml",
+    ][..];
+    let mut command = args.to_vec();
+    command.extend_from_slice(selector);
+    command.extend(["--", "--ignored", "--nocapture"]);
+    run_with_env(root, "cargo", &command, env)
 }
 
 fn api_database_checks(root: &Path, backend: Backend) -> Result<()> {
@@ -463,7 +486,7 @@ fn api_database_checks(root: &Path, backend: Backend) -> Result<()> {
     Ok(())
 }
 
-pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
+fn project_artifact_checks(root: &Path) -> Result<()> {
     native_validation::check_docs(root)?;
     marketplace::update(root, true)?;
     native_checks(root, "scripts/brand-native/Cargo.toml")?;
@@ -479,7 +502,11 @@ pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
     cargo(root, "test", compose, &[])?;
     cargo(root, "run", compose, &["--", "--check"])?;
     native_validation::validate_locks(root)?;
-    cargo(root, "run", compose, &["--", "--validate"])?;
+    cargo(root, "run", compose, &["--", "--validate"])
+}
+
+pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
+    project_artifact_checks(root)?;
     native_runtime_contracts(root)?;
     // Shared Deny/Ask/Allow admission applies independently of provider rules.
     native_checks(root, "shared/tool-permissions/Cargo.toml")?;
