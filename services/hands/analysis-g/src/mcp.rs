@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     backend::{Backend, Connection},
-    catalog::{CatalogEntry, adapt_result},
+    catalog::{Catalog, CatalogEntry, adapt_result},
     confidence,
     vocabulary::VocabularyMode,
 };
@@ -71,18 +71,35 @@ fn project_result_for_entry(
     }
 }
 
+fn public_call_parts(
+    catalog: &Catalog,
+    request: CallToolRequestParams,
+) -> Result<(&CatalogEntry, serde_json::Map<String, Value>), ErrorData> {
+    let entry = catalog
+        .get(request.name.as_ref())
+        .ok_or_else(|| ErrorData::invalid_params("Unknown public tool", None))?;
+    Ok((entry, request.arguments.unwrap_or_default()))
+}
+
+fn confidence_read_target(
+    input: &confidence::WriteInput,
+) -> Result<serde_json::Map<String, Value>, ErrorData> {
+    confidence::read_selector(&confidence::ReadInput {
+        project_id: input.project_id.clone(),
+        program: input.program.clone(),
+        address: input.address.clone(),
+    })
+}
+
 impl Analyzer {
+    // Discovery refresh may recover a newer Ghidra catalog after rollout.
+    // Never replay an already dispatched native mutation.
     async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
-        // Discovery refresh may recover a newer Ghidra catalog after rollout.
-        // Never replay an already dispatched native mutation.
         if needs_catalog_refresh(&request) {
             self.backend.refresh_catalog().await?;
         }
         let (connection, catalog) = self.backend.current_connection_catalog().await?;
-        let entry = catalog
-            .get(request.name.as_ref())
-            .ok_or_else(|| ErrorData::invalid_params("Unknown public tool", None))?;
-        let args = request.arguments.unwrap_or_default();
+        let (entry, args) = public_call_parts(&catalog, request)?;
         if entry.native_name == confidence::READ_ROUTE {
             return self.read_confidence(&connection, args).await;
         }
@@ -134,11 +151,7 @@ impl Analyzer {
         args: serde_json::Map<String, Value>,
     ) -> Result<CallToolResult, ErrorData> {
         let input = confidence::parse_write(args)?;
-        let target = confidence::read_selector(&confidence::ReadInput {
-            project_id: input.project_id.clone(),
-            program: input.program.clone(),
-            address: input.address.clone(),
-        })?;
+        let target = confidence_read_target(&input)?;
         let prior = self.read_documentation(connection, target.clone()).await?;
         if prior.is_error == Some(true) {
             return Ok(prior);
@@ -464,7 +477,20 @@ mod tests {
         }
 
         fn base_tools() -> Vec<Tool> {
-            let mut tools = vec![
+            let mut tools = Self::seed_tools();
+            tools.extend(Self::query_tools());
+            let names = [
+                "get_function_callers",
+                "get_function_callees",
+                "get_xrefs_to",
+                "get_xrefs_from",
+            ];
+            tools.extend(names.into_iter().map(Self::reference_tool));
+            tools
+        }
+
+        fn seed_tools() -> Vec<Tool> {
+            vec![
                 native_tool(
                     "list_functions",
                     "function",
@@ -480,14 +506,19 @@ mod tests {
                     .unwrap()
                     .clone(),
                 ),
-            ];
-            for name in [
+            ]
+        }
+
+        fn query_tools() -> impl Iterator<Item = Tool> {
+            [
                 "get_function_count",
                 "list_functions_enhanced",
                 "search_functions",
                 "search_functions_enhanced",
-            ] {
-                tools.push(native_tool(
+            ]
+            .into_iter()
+            .map(|name| {
+                native_tool(
                     name,
                     "function",
                     json!({
@@ -495,31 +526,26 @@ mod tests {
                         "offset":{"type":"integer"}, "limit":{"type":"integer"}
                     }),
                     json!(["project_id", "program"]),
-                ));
-            }
-            for name in [
-                "get_function_callers",
-                "get_function_callees",
-                "get_xrefs_to",
-                "get_xrefs_from",
-            ] {
-                let category = if name.starts_with("get_function") {
-                    "function"
-                } else {
-                    "reference"
-                };
-                tools.push(native_tool(
-                    name,
-                    category,
-                    json!({
-                        "project_id":{"type":"string"}, "program":{"type":"string"},
-                        "name":{"type":"string"}, "address":{"type":"string"},
-                        "offset":{"type":"integer"}, "limit":{"type":"integer"}
-                    }),
-                    json!(["project_id", "program"]),
-                ));
-            }
-            tools
+                )
+            })
+        }
+
+        fn reference_tool(name: &str) -> Tool {
+            let category = if name.starts_with("get_function") {
+                "function"
+            } else {
+                "reference"
+            };
+            native_tool(
+                name,
+                category,
+                json!({
+                    "project_id":{"type":"string"}, "program":{"type":"string"},
+                    "name":{"type":"string"}, "address":{"type":"string"},
+                    "offset":{"type":"integer"}, "limit":{"type":"integer"}
+                }),
+                json!(["project_id", "program"]),
+            )
         }
 
         fn catalog_tools(&self) -> Vec<Tool> {
@@ -565,44 +591,58 @@ mod tests {
                     json!({"job_id":args["job_id"],"output":"{\"functions\": []}","state":"succeeded"}),
                 ));
             }
-            if matches!(
-                request.name.as_ref(),
-                "get_function_callers" | "get_function_callees"
-            ) {
-                if args.get("name").and_then(Value::as_str).is_none() {
-                    return CallToolResponse::Complete(CallToolResult::error(vec![
-                        ContentBlock::text("missing selector"),
-                    ]));
-                }
-                return CallToolResponse::Complete(CallToolResult::structured(json!({
-                    "functions":[{"function_name":"native_f", "address":"0x1000"}]
-                })));
+            if let Some(result) = Self::reference_reply(request.name.as_ref(), &args) {
+                return result;
             }
-            if matches!(request.name.as_ref(), "get_xrefs_to" | "get_xrefs_from") {
-                if args.get("address").and_then(Value::as_str).is_none() {
-                    return CallToolResponse::Complete(CallToolResult::error(vec![
-                        ContentBlock::text("missing address"),
-                    ]));
-                }
-                return CallToolResponse::Complete(CallToolResult::structured(
-                    json!({"references":[]}),
-                ));
-            }
-            if !matches!(
-                request.name.as_ref(),
-                "list_functions_enhanced"
-                    | "search_functions"
-                    | "search_functions_enhanced"
-                    | "list_functions"
-                    | "get_function_count"
-            ) || !args.contains_key("program")
-                || !args.contains_key("project_id")
-            {
+            if !Self::valid_listing(request.name.as_ref(), &args) {
                 return CallToolResponse::Complete(CallToolResult::error(vec![
                     ContentBlock::text("native selector error"),
                 ]));
             }
             self.concurrent_listing(&args).await
+        }
+
+        fn reference_reply(
+            name: &str,
+            args: &serde_json::Map<String, Value>,
+        ) -> Option<CallToolResponse> {
+            match name {
+                "get_function_callers" | "get_function_callees" => Some(Self::call_reply(args)),
+                "get_xrefs_to" | "get_xrefs_from" => Some(Self::xref_reply(args)),
+                _ => None,
+            }
+        }
+
+        fn call_reply(args: &serde_json::Map<String, Value>) -> CallToolResponse {
+            if args.get("name").and_then(Value::as_str).is_none() {
+                return CallToolResponse::Complete(CallToolResult::error(vec![
+                    ContentBlock::text("missing selector"),
+                ]));
+            }
+            CallToolResponse::Complete(CallToolResult::structured(json!({
+                "functions":[{"function_name":"native_f", "address":"0x1000"}]
+            })))
+        }
+
+        fn xref_reply(args: &serde_json::Map<String, Value>) -> CallToolResponse {
+            if args.get("address").and_then(Value::as_str).is_none() {
+                return CallToolResponse::Complete(CallToolResult::error(vec![
+                    ContentBlock::text("missing address"),
+                ]));
+            }
+            CallToolResponse::Complete(CallToolResult::structured(json!({"references":[]})))
+        }
+
+        fn valid_listing(name: &str, args: &serde_json::Map<String, Value>) -> bool {
+            matches!(
+                name,
+                "list_functions_enhanced"
+                    | "search_functions"
+                    | "search_functions_enhanced"
+                    | "list_functions"
+                    | "get_function_count"
+            ) && args.contains_key("program")
+                && args.contains_key("project_id")
         }
 
         async fn concurrent_listing(
@@ -784,9 +824,8 @@ mod tests {
             assert_eq!(missing["results"]["firmware_read"]["status"], "not_found");
         }
 
-        async fn assert_retired_and_incomplete_calls_never_reach_native(&self) {
-            let count = self.native.calls.load(Ordering::SeqCst);
-            let rejected = [
+        fn retired_requests() -> [(&'static str, Value); 7] {
+            [
                 ("load_tool_group", json!({"group":"analysis"})),
                 ("list_tool_groups", json!({})),
                 ("check_tools", json!({"tools":"list_actions"})),
@@ -803,8 +842,12 @@ mod tests {
                     "get_xrefs_to",
                     json!({"project_id":"alpha","program":"a.elf","address":"mem:1000"}),
                 ),
-            ];
-            for (name, args) in rejected {
+            ]
+        }
+
+        async fn assert_retired_and_incomplete_calls_never_reach_native(&self) {
+            let count = self.native.calls.load(Ordering::SeqCst);
+            for (name, args) in Self::retired_requests() {
                 let response = self
                     .client
                     .peer()
@@ -917,6 +960,10 @@ mod tests {
                 )
                 .await;
             assert!(refs.is_object());
+            self.assert_invalid_reference_never_reaches_native().await;
+        }
+
+        async fn assert_invalid_reference_never_reaches_native(&self) {
             let called = self.native.calls.load(Ordering::SeqCst);
             let invalid = self
                 .client
@@ -963,8 +1010,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn command_and_standard_facades_use_same_native_owner_without_cross_talk() {
+    async fn start_vocabulary_backends() -> (Native, Backend, Backend, JoinHandle<()>) {
         let native = Native::new();
         let router = private_mcp_router(
             native.clone(),
@@ -975,19 +1021,35 @@ mod tests {
         let (url, native_task) = serve_loopback(router).await;
         let command = Backend::new(url.clone()).unwrap();
         let standard = Backend::with_mode(url, VocabularyMode::Standard).unwrap();
-        let (mut client_a, task_a) = start_public(command.clone()).await;
-        let (mut client_b, task_b) = start_public(standard.clone()).await;
+        (native, command, standard, native_task)
+    }
+
+    async fn assert_vocabulary_facade_names(
+        client_a: &RunningService<RoleClient, ()>,
+        client_b: &RunningService<RoleClient, ()>,
+    ) {
         let names_a = client_a.peer().list_all_tools().await.unwrap();
         let names_b = client_b.peer().list_all_tools().await.unwrap();
         assert!(names_a.iter().any(|tool| tool.name == "query_actions"));
         assert!(!names_a.iter().any(|tool| tool.name == "query_functions"));
         assert!(names_b.iter().any(|tool| tool.name == "query_functions"));
         assert!(!names_b.iter().any(|tool| tool.name == "query_actions"));
+    }
+
+    fn vocabulary_fixture_requests() -> (CallToolRequestParams, CallToolRequestParams) {
         let args = json!({"kind":"list","project_id":"alpha","program":"a.elf"});
         let request_a = CallToolRequestParams::new("query_actions")
             .with_arguments(args.as_object().unwrap().clone());
         let request_b = CallToolRequestParams::new("query_functions")
             .with_arguments(args.as_object().unwrap().clone());
+        (request_a, request_b)
+    }
+
+    async fn assert_vocabulary_facade_calls(
+        client_a: &RunningService<RoleClient, ()>,
+        client_b: &RunningService<RoleClient, ()>,
+    ) {
+        let (request_a, request_b) = vocabulary_fixture_requests();
         let (a, b) = tokio::join!(
             client_a.peer().call_tool(request_a),
             client_b.peer().call_tool(request_b)
@@ -1000,6 +1062,15 @@ mod tests {
             b.unwrap().structured_content.unwrap()["functions"][0]["function_name"],
             "native_f"
         );
+    }
+
+    #[tokio::test]
+    async fn command_and_standard_facades_use_same_native_owner_without_cross_talk() {
+        let (native, command, standard, native_task) = start_vocabulary_backends().await;
+        let (mut client_a, task_a) = start_public(command.clone()).await;
+        let (mut client_b, task_b) = start_public(standard.clone()).await;
+        assert_vocabulary_facade_names(&client_a, &client_b).await;
+        assert_vocabulary_facade_calls(&client_a, &client_b).await;
         assert_eq!(native.calls.load(Ordering::SeqCst), 2);
         let _ = client_a.close_with_timeout(Duration::from_secs(2)).await;
         let _ = client_b.close_with_timeout(Duration::from_secs(2)).await;
