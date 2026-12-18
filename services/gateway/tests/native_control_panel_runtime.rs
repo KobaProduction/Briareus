@@ -5,8 +5,8 @@
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::State,
-    http::{Request, StatusCode},
+    extract::{Query, State},
+    http::{HeaderMap, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -75,6 +75,7 @@ struct IdentityIssuer {
     n: String,
     e: String,
     state: Mutex<Mutable>,
+    appium_checked: tokio::sync::Notify,
 }
 impl IdentityIssuer {
     fn sign(&self, updates: Value) -> String {
@@ -308,6 +309,44 @@ fn add_project_role(s: &IdentityIssuer, body: &Value) -> Response {
     Json(json!({"creationDate":"2026-11-01T00:00:00Z"})).into_response()
 }
 
+fn fixture_service_authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.strip_prefix("Bearer ") == Some(SERVICE_TOKEN))
+}
+
+async fn fixture_appium_profiles(headers: HeaderMap) -> Response {
+    if !fixture_service_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"revision": 1, "profiles": [{
+        "id": "fixture-appium",
+        "platform": "android",
+        "server_url": "http://127.0.0.1:1",
+        "device_id": "fixture-device",
+        "device_name": "Synthetic device",
+        "app_id": "fixture.app",
+        "activity": null
+    }]}))
+    .into_response()
+}
+
+async fn fixture_appium_check(
+    State(state): State<Arc<IdentityIssuer>>,
+    headers: HeaderMap,
+    Query(args): Query<HashMap<String, String>>,
+) -> Response {
+    if !fixture_service_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if args.get("profile_id").map(String::as_str) != Some("fixture-appium") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    state.appium_checked.notify_one();
+    Json(json!({"profile_id": "fixture-appium", "ready": true})).into_response()
+}
+
 struct Issuer {
     state: Arc<IdentityIssuer>,
     task: JoinHandle<()>,
@@ -321,6 +360,8 @@ impl Issuer {
             .route("/oauth/v2/keys", get(jwks))
             .route("/authorize", get(auth_get))
             .route("/token", post(issuer_post))
+            .route("/internal/appium/profiles", get(fixture_appium_profiles))
+            .route("/internal/appium/profiles/check", get(fixture_appium_check))
             .fallback(post(issuer_post))
             .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -342,6 +383,7 @@ fn issuer_identity(address: std::net::SocketAddr) -> IdentityIssuer {
         n: URL_SAFE_NO_PAD.encode(pubkey.n().to_bytes_be()),
         e: URL_SAFE_NO_PAD.encode(pubkey.e().to_bytes_be()),
         state: Mutex::new(Mutable::default()),
+        appium_checked: tokio::sync::Notify::new(),
     }
 }
 
@@ -425,7 +467,8 @@ fn common_env(dir: &std::path::Path) -> Env {
     ]
 }
 
-fn api_env(mut env: Env, dir: &std::path::Path, gateway_port: u16, api_port: u16) -> Env {
+fn api_env(mut env: Env, dir: &std::path::Path, ports: (u16, u16), issuer: &Issuer) -> Env {
+    let (gateway_port, api_port) = ports;
     let key: [u8; 32] = rand::random();
     env.extend([
         ("CONTROL_PANEL_DATABASE_BACKEND", "sqlite".into()),
@@ -435,6 +478,10 @@ fn api_env(mut env: Env, dir: &std::path::Path, gateway_port: u16, api_port: u16
         ),
         ("BRIAREUS_ENCRYPTION_KEY", URL_SAFE.encode(key)),
         ("CONTROL_PANEL_TEST_GATEWAY_ORIGIN", origin(gateway_port)),
+        (
+            "CONTROL_PANEL_TEST_APPIUM_ORIGIN",
+            issuer.state.origin.clone(),
+        ),
         ("BIND_HOST", "127.0.0.1".into()),
         ("PORT", api_port.to_string()),
     ]);
@@ -485,7 +532,7 @@ impl Fixture {
         let gateway_port = free_port();
         let api_port = free_port();
         let common = common_env(dir.path());
-        let api_env = api_env(common.clone(), dir.path(), gateway_port, api_port);
+        let api_env = api_env(common.clone(), dir.path(), (gateway_port, api_port), &issuer);
         let gateway_env = gateway_env(common, &issuer, gateway_port, api_port);
         Self {
             _dir: dir,
@@ -510,7 +557,14 @@ impl Fixture {
     async fn api(&self) -> Process {
         let bin = std::env::var("BRIAREUS_TEST_API_BINARY")
             .expect("Prebuilt API binary is mandatory for isolated cross-runtime acceptance");
-        start_process(&bin, &self.api_env, self.api_port, &self.client).await
+        let process = start_process(&bin, &self.api_env, self.api_port, &self.client).await;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.issuer.state.appium_checked.notified(),
+        )
+            .await
+            .expect("API worker did not contact the synthetic Appium fixture");
+        process
     }
     async fn get(&self, route: &str, token: Option<&str>) -> reqwest::Response {
         let mut req = self

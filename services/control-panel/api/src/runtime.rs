@@ -49,14 +49,14 @@ async fn gateway_service_identity(token: &ServiceToken) -> anyhow::Result<Gatewa
     match std::env::var("CONTROL_PANEL_TEST_GATEWAY_ORIGIN") {
         Err(std::env::VarError::NotPresent) => Ok(GatewayIdentity::connect(token).await?),
         Ok(origin) => {
-            require_isolated_gateway_test_origin(&origin)?;
+            require_isolated_test_origin(&origin)?;
             Ok(GatewayIdentity::connect_at(token, &origin).await?)
         }
         Err(_) => anyhow::bail!("invalid test identity transport"),
     }
 }
 
-fn require_isolated_gateway_test_origin(origin: &str) -> anyhow::Result<()> {
+pub(crate) fn require_isolated_test_origin(origin: &str) -> anyhow::Result<()> {
     let url = url::Url::parse(origin)?;
     let isolated = env("DEPLOYMENT_ENVIRONMENT", "") == "test"
         && env("CONTROL_PANEL_DATABASE_BACKEND", "") == "sqlite"

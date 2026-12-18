@@ -64,13 +64,39 @@ async fn collect_health(client: &ManagementClient) -> Result<HealthSnapshot, Api
     })
 }
 
-async fn current_health(state: &AdminState) -> Result<HealthSnapshot, ApiError> {
-    let client = ManagementClient::new(&state.core.token)?;
+// Supply an Appium mock only in the native loopback API fixture. A rejected
+// candidate must not fall through to the production Hand.
+fn fixture_origin() -> Result<Option<String>, ApiError> {
+    let origin = match std::env::var("CONTROL_PANEL_TEST_APPIUM_ORIGIN") {
+        Ok(origin) => origin,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(_) => return Err(ApiError::unavailable()),
+    };
+    if !origin.starts_with("http://127.0.0.1:") {
+        return Err(ApiError::unavailable());
+    }
+    let gateway = std::env::var("CONTROL_PANEL_TEST_GATEWAY_ORIGIN")
+        .map_err(|_| ApiError::unavailable())?;
+    crate::runtime::require_isolated_test_origin(&gateway).map_err(|_| ApiError::unavailable())?;
+    crate::runtime::require_isolated_test_origin(&origin).map_err(|_| ApiError::unavailable())?;
+    Ok(Some(origin))
+}
+
+async fn current_health(
+    state: &AdminState,
+    fixture: &Result<Option<String>, ApiError>,
+) -> Result<HealthSnapshot, ApiError> {
+    let origin = fixture.as_ref().map_err(|_| ApiError::unavailable())?;
+    let token = &state.core.token;
+    let client = match origin {
+        Some(origin) => ManagementClient::new_at(token, origin),
+        None => ManagementClient::new(token),
+    }?;
     collect_health(&client).await
 }
 
-async fn publish_health(state: &AdminState) {
-    match current_health(state).await {
+async fn publish_health(state: &AdminState, fixture: &Result<Option<String>, ApiError>) {
+    match current_health(state, fixture).await {
         Ok(snapshot) => {
             state
                 .publish("appium.health", "snapshot", json!(snapshot))
@@ -89,11 +115,12 @@ async fn publish_health(state: &AdminState) {
 }
 
 pub(crate) async fn run_health_projection(state: AdminState) {
+    let fixture = fixture_origin();
     let mut cadence = tokio::time::interval(INTERVAL);
     cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         cadence.tick().await;
-        publish_health(&state).await;
+        publish_health(&state, &fixture).await;
     }
 }
 
