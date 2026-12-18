@@ -64,23 +64,27 @@ fn schema() -> Value {
     json!({
         "type":"object", "additionalProperties":false,
         "required":["kind","project_id","program"],
-        "properties":{
-            "kind":{"type":"string","enum":["count","list","search","search_advanced"]},
-            "project_id":{"type":"string","description":"Exact saved Ghidra project ID"},
-            "program":{"type":"string","description":"Exact required program name"},
-            "limit":{"type":"integer","minimum":1,"maximum":1000,"default":100},
-            "offset":{"type":"integer","minimum":0,"maximum":1000000,"default":0},
-            "name_pattern":{"type":"string"},
-            "comment_pattern":{"type":"string"},
-            "calling_convention":{"type":"string"},
-            "sort_by":{"type":"string","description":"Native function sort selector"},
-            "has_custom_name":{"type":"boolean"},
-            "is_external":{"type":"boolean"},
-            "is_thunk":{"type":"boolean"},
-            "regex":{"type":"boolean"},
-            "min_xrefs":{"type":"integer","minimum":0},
-            "max_xrefs":{"type":"integer","minimum":0}
-        }
+        "properties": schema_properties()
+    })
+}
+
+fn schema_properties() -> Value {
+    json!({
+        "kind":{"type":"string","enum":["count","list","search","search_advanced"]},
+        "project_id":{"type":"string","description":"Exact saved Ghidra project ID"},
+        "program":{"type":"string","description":"Exact required program name"},
+        "limit":{"type":"integer","minimum":1,"maximum":1000,"default":100},
+        "offset":{"type":"integer","minimum":0,"maximum":1000000,"default":0},
+        "name_pattern":{"type":"string"},
+        "comment_pattern":{"type":"string"},
+        "calling_convention":{"type":"string"},
+        "sort_by":{"type":"string","description":"Native function sort selector"},
+        "has_custom_name":{"type":"boolean"},
+        "is_external":{"type":"boolean"},
+        "is_thunk":{"type":"boolean"},
+        "regex":{"type":"boolean"},
+        "min_xrefs":{"type":"integer","minimum":0},
+        "max_xrefs":{"type":"integer","minimum":0}
     })
 }
 
@@ -134,21 +138,25 @@ fn accepts(kind: Kind, key: &str) -> bool {
         Kind::Count => false,
         Kind::List => matches!(key, "limit" | "offset"),
         Kind::Search => matches!(key, "name_pattern" | "comment_pattern" | "limit" | "offset"),
-        Kind::Advanced => matches!(
-            key,
-            "name_pattern"
-                | "calling_convention"
-                | "has_custom_name"
-                | "is_external"
-                | "is_thunk"
-                | "regex"
-                | "min_xrefs"
-                | "max_xrefs"
-                | "sort_by"
-                | "limit"
-                | "offset"
-        ),
+        Kind::Advanced => accepts_advanced(key),
     }
+}
+
+fn accepts_advanced(key: &str) -> bool {
+    matches!(
+        key,
+        "name_pattern"
+            | "calling_convention"
+            | "has_custom_name"
+            | "is_external"
+            | "is_thunk"
+            | "regex"
+            | "min_xrefs"
+            | "max_xrefs"
+            | "sort_by"
+            | "limit"
+            | "offset"
+    )
 }
 
 fn valid(key: &str, value: &Value) -> bool {
