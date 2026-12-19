@@ -384,20 +384,20 @@ mod tests {
             .iter()
             .copied()
             .chain([APPIUM, GATEWAY])
-            .map(|name| {
-                let dependencies = expected(name)
-                    .iter()
-                    .map(|child| format!("{}/{child}", layout.parent()))
-                    .collect();
-                (
-                    name.into(),
-                    Owner {
-                        directory: name.into(),
-                        dependencies,
-                    },
-                )
-            })
+            .map(|name| (name.into(), fixture_owner(name, layout)))
             .collect()
+    }
+
+    fn fixture_owner(name: &str, layout: Layout) -> Owner {
+        let dependencies = expected(name)
+            .iter()
+            .map(|child| format!("{}/{child}", layout.parent()))
+            .collect();
+        Owner {
+            watch_inputs: None,
+            directory: name.into(),
+            dependencies,
+        }
     }
 
     #[test]
@@ -435,6 +435,7 @@ mod tests {
         owners.insert(
             unknown.clone(),
             Owner {
+                watch_inputs: None,
                 directory: unknown,
                 dependencies: BTreeSet::from([format!("{ROOT}/{DISCOVERY}")]),
             },
