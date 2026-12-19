@@ -16,13 +16,18 @@ COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/se
 COPY services/hands/ghidra/Cargo.toml services/hands/ghidra/Cargo.toml
 COPY services/hands/ghidra/Cargo.lock services/hands/ghidra/Cargo.lock
 COPY services/hands/ghidra/src/ services/hands/ghidra/src/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/hands/ghidra/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-ghidra-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-ghidra-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/ghidra/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-ghidra /out/briareus-ghidra
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/services/hands/ghidra/target/release/briareus-ghidra /usr/local/bin/briareus-ghidra
+COPY --from=build /out/briareus-ghidra /usr/local/bin/briareus-ghidra
 USER 1000:1000
 ENV PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000

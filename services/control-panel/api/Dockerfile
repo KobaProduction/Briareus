@@ -29,14 +29,19 @@ COPY services/control-panel/api/Cargo.lock services/control-panel/api/Cargo.lock
 COPY services/control-panel/api/src/ services/control-panel/api/src/
 COPY services/control-panel/api/contracts/ services/control-panel/api/contracts/
 COPY services/control-panel/api/migrations/ services/control-panel/api/migrations/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/control-panel/api/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-control-panel-api-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-control-panel-api-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/control-panel/api/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-control-panel-api /out/briareus-control-panel-api
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /workspace /home/briareus && chown -R 1000:1000 /workspace /home/briareus
-COPY --from=build /src/services/control-panel/api/target/release/briareus-control-panel-api /usr/local/bin/briareus-control-panel-api
+COPY --from=build /out/briareus-control-panel-api /usr/local/bin/briareus-control-panel-api
 USER 1000:1000
 ENV PORT=8000 BIND_HOST=0.0.0.0 HOME=/home/briareus
 EXPOSE 8000

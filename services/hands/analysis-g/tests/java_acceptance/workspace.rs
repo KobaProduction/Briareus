@@ -289,7 +289,9 @@ impl JavaFixture {
         assert_listed_copy(&listed, &name);
         let replay = client.call("project_transfer_copy", request).await;
         assert_eq!(replay["state"], "succeeded");
-        client.call("project_session", close_args(destination)).await;
+        client
+            .call("project_session", close_args(destination))
+            .await;
     }
 
     fn copy_fixture_args(&self, destination: &str, id: &str, name: &str) -> Value {
@@ -329,7 +331,9 @@ impl JavaFixture {
         client.call("project_session", open_args(restored_id)).await;
         client.open_program(restored_id, &self.program_name).await;
         self.verify_restored_annotation(restored_id, address).await;
-        client.call("project_session", close_args(restored_id)).await;
+        client
+            .call("project_session", close_args(restored_id))
+            .await;
         client
             .call("project_session", open_args(&self.project_id))
             .await;

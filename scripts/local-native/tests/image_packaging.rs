@@ -104,6 +104,48 @@ fn collect_service_dockerfile(
 }
 
 #[test]
+fn rust_images_isolate_cargo_caches_and_export_runtime_files() {
+    let mut ids = std::collections::BTreeSet::new();
+    for path in service_dockerfiles(&root()) {
+        let recipe = fs::read_to_string(&path).unwrap();
+        if !recipe.contains("cargo build") {
+            continue;
+        }
+        for mount in recipe.lines().filter(|s| s.contains("--mount=type=cache,")) {
+            let fields = mount.split_once("id=").unwrap().1;
+            let id = fields.split_once(',').unwrap().0;
+            assert!(ids.insert(id.to_owned()), "duplicate cache ID {id}");
+        }
+        assert!(
+            recipe.contains("/cargo/registry,sharing=locked"),
+            "{path:?}"
+        );
+        assert!(recipe.contains("target,sharing=locked"), "{path:?}");
+        assert_runtime_exports(&recipe, &path);
+    }
+    assert!(!ids.is_empty());
+}
+
+fn assert_runtime_exports(recipe: &str, path: &Path) {
+    let installed: Vec<_> = recipe
+        .lines()
+        .filter(|line| line.contains("install -D"))
+        .flat_map(str::split_whitespace)
+        .filter(|word| word.starts_with("/out/"))
+        .collect();
+    let mut exports = 0;
+    for line in recipe.lines() {
+        if let Some(copy) = line.strip_prefix("COPY --from=build ") {
+            let source = copy.split_whitespace().next().unwrap();
+            assert!(source.starts_with("/out/"), "{path:?}: {line}");
+            assert!(installed.contains(&source), "{path:?}: {source}");
+            exports += 1;
+        }
+    }
+    assert!(exports > 0, "{path:?}");
+}
+
+#[test]
 fn shared_telemetry_docker_images_include_every_source_module() {
     let root = root();
     let mut consumers = 0;

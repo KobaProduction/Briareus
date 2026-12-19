@@ -21,13 +21,18 @@ COPY services/hands/observability/grafana/Cargo.toml services/hands/observabilit
 COPY services/hands/observability/grafana/Cargo.lock services/hands/observability/grafana/Cargo.lock
 COPY services/hands/observability/grafana/upstream-tools.json services/hands/observability/grafana/upstream-tools.json
 COPY services/hands/observability/grafana/src/ services/hands/observability/grafana/src/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/hands/observability/grafana/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-grafana-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-grafana-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/observability/grafana/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-grafana /out/briareus-grafana
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/services/hands/observability/grafana/target/release/briareus-grafana /usr/local/bin/briareus-grafana
+COPY --from=build /out/briareus-grafana /usr/local/bin/briareus-grafana
 USER 10001:10001
 ENV PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000

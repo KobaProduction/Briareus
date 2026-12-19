@@ -15,13 +15,18 @@ COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
 COPY services/hands/infrastructure/coolify/Cargo.toml services/hands/infrastructure/coolify/Cargo.toml
 COPY services/hands/infrastructure/coolify/Cargo.lock services/hands/infrastructure/coolify/Cargo.lock
 COPY services/hands/infrastructure/coolify/src/ services/hands/infrastructure/coolify/src/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/hands/infrastructure/coolify/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-coolify-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-coolify-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/infrastructure/coolify/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-coolify /out/briareus-coolify
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/services/hands/infrastructure/coolify/target/release/briareus-coolify /usr/local/bin/briareus-coolify
+COPY --from=build /out/briareus-coolify /usr/local/bin/briareus-coolify
 USER 10001:10001
 ENV PORT=8000 BIND_HOST=0.0.0.0
 EXPOSE 8000

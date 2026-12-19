@@ -1,0 +1,52 @@
+name: Hand selection CI
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        required: true
+        type: string
+      candidates:
+        required: true
+        type: string
+    outputs:
+      owners:
+        value: ${{ jobs.select.outputs.owners }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      owners: ${{ steps.paths.outputs.owners }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+          DIRECTORY: ${{ inputs.directory }}
+          CANDIDATES: ${{ inputs.candidates }}
+        run: |
+          # Missing history, manual runs and shared changes keep full group coverage.
+          read -ra all <<< "$CANDIDATES"
+          selected=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BEFORE=$(git merge-base "$BEFORE" "$AFTER" || true)
+          fi
+          if [[ -n "$BEFORE" ]] && git diff --quiet --no-renames "$BEFORE" "$AFTER" -- shared/ .github/workflows/; then
+            for owner in "${all[@]}"; do
+              if ! git diff --quiet --no-renames "$BEFORE" "$AFTER" -- "$DIRECTORY/$owner/"; then
+                selected+=("$owner")
+              fi
+            done
+          fi
+          if (( ${#selected[@]} == 0 )); then selected=("${all[@]}"); fi
+          printf 'owners=%s\n' "$(jq -cn --args '$ARGS.positional' "${selected[@]}")" >> "$GITHUB_OUTPUT"

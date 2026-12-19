@@ -259,7 +259,10 @@ pub fn route(mut arguments: Arguments) -> Result<(String, Arguments), ErrorData>
     Ok((NATIVE_ID.into(), native))
 }
 
-fn add_required_identity(arguments: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+fn add_required_identity(
+    arguments: &mut Arguments,
+    native: &mut Arguments,
+) -> Result<(), ErrorData> {
     for key in ["job_id", "project_id"] {
         let value = text(arguments.remove(key).ok_or_else(reject)?)?;
         if key == "job_id" && uuid::Uuid::parse_str(value.as_str().unwrap()).is_err() {
@@ -270,7 +273,10 @@ fn add_required_identity(arguments: &mut Arguments, native: &mut Arguments) -> R
     Ok(())
 }
 
-fn add_optional_timeout(arguments: &mut Arguments, native: &mut Arguments) -> Result<(), ErrorData> {
+fn add_optional_timeout(
+    arguments: &mut Arguments,
+    native: &mut Arguments,
+) -> Result<(), ErrorData> {
     if let Some(value) = arguments.remove("timeout_seconds") {
         native.insert(
             "timeout_seconds".into(),

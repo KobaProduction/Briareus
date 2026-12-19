@@ -13,6 +13,7 @@ on:
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - '.github/workflows/rust-analyzer.yaml'
+      - '.github/workflows/select-hands.yaml'
   push:
     branches: [v1]
     paths:
@@ -25,6 +26,7 @@ on:
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - '.github/workflows/rust-analyzer.yaml'
+      - '.github/workflows/select-hands.yaml'
   workflow_dispatch:
 
 permissions:
@@ -35,13 +37,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select:
+    uses: ./.github/workflows/select-hands.yaml
+    with:
+      directory: services/hands
+      candidates: analysis-r analysis-g ghidra
+
   native-build:
+    needs: select
     name: Validate ${{ matrix.owner }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        owner: [analysis-r, analysis-g, ghidra]
+        owner: ${{ fromJSON(needs.select.outputs.owners) }}
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain

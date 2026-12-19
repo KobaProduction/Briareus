@@ -5,7 +5,9 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
-COPY . ./
+COPY index.html tsconfig.json vite.config.ts ./
+COPY public/ public/
+COPY src/ src/
 RUN bun run build
 
 

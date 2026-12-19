@@ -20,15 +20,20 @@ COPY services/hands/svc/gitlab/Cargo.toml services/hands/svc/gitlab/Cargo.toml
 COPY services/hands/svc/gitlab/Cargo.lock services/hands/svc/gitlab/Cargo.lock
 COPY services/hands/svc/gitlab/build.rs services/hands/svc/gitlab/build.rs
 COPY services/hands/svc/gitlab/src/ services/hands/svc/gitlab/src/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --release --locked --manifest-path services/hands/svc/gitlab/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-gitlab-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-gitlab-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/svc/gitlab/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-gitlab /out/briareus-gitlab
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git shellcheck curl ca-certificates netcat-openbsd \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 briareus && useradd -u 1000 -g 1000 -m -d /home/briareus briareus \
     && mkdir -p /workspace && chown 1000:1000 /workspace
-COPY --from=build /src/services/hands/svc/gitlab/target/release/briareus-gitlab /usr/local/bin/briareus-gitlab
+COPY --from=build /out/briareus-gitlab /usr/local/bin/briareus-gitlab
 USER 1000:1000
 ENV HOME=/home/briareus PORT=8000 BIND_HOST=0.0.0.0
 WORKDIR /workspace

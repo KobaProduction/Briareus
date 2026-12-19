@@ -14,8 +14,14 @@ COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
 COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
 COPY services/hands/server/Cargo.toml services/hands/server/Cargo.lock services/hands/server/build.rs services/hands/server/
 COPY services/hands/server/src/ services/hands/server/src/
-ENV CARGO_BUILD_JOBS=2
-RUN cargo build --locked --release --manifest-path services/hands/server/Cargo.toml
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN --mount=type=cache,id=briareus-v1-server-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=briareus-v1-server-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/server/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-server /out/briareus-server \
+    && install -D -m 0755 /cargo-target/release/briareus-toolchain /out/briareus-toolchain
 
 # Python/uv remain project tools, not the Server MCP runtime.
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
@@ -41,8 +47,8 @@ RUN set -eu; \
     rm /tmp/sccache.tar.gz; \
     /usr/local/bin/sccache --version
 RUN mkdir -p /var/lib/briareus/control-panel /workspace /browser/profile /home/agent /home/briareus && chown -R 1000:1000 /var/lib/briareus /workspace /browser /home/agent /home/briareus
-COPY --from=build /src/services/hands/server/target/release/briareus-server /usr/local/bin/briareus-server
-COPY --from=build /src/services/hands/server/target/release/briareus-toolchain /usr/local/bin/briareus-toolchain
+COPY --from=build /out/briareus-server /usr/local/bin/briareus-server
+COPY --from=build /out/briareus-toolchain /usr/local/bin/briareus-toolchain
 COPY services/hands/server/entrypoint.sh /usr/local/bin/briareus-server-entrypoint
 COPY services/hands/server/jvm-cache.sh /usr/local/lib/briareus/jvm-cache.sh
 ENV HOME=/home/briareus PORT=8000 BIND_HOST=0.0.0.0

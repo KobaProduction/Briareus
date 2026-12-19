@@ -14,6 +14,7 @@ on:
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
+      - '.github/workflows/select-hands.yaml'
   push:
     branches: [v1]
     paths:
@@ -27,6 +28,7 @@ on:
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
+      - '.github/workflows/select-hands.yaml'
   workflow_dispatch:
 
 permissions:
@@ -37,7 +39,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select:
+    uses: ./.github/workflows/select-hands.yaml
+    with:
+      directory: services/hands/svc
+      candidates: github gitlab
+
   native-contracts:
+    needs: select
     name: Validate Git libraries and GitHub/GitLab Hands
     runs-on: ubuntu-latest
     steps:
@@ -55,12 +64,15 @@ jobs:
             cargo test --manifest-path "$owner/Cargo.toml"
             cargo clippy --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings
           done
-      - name: Format, test, lint and build GitHub and GitLab Hands
+      - name: Format, test, lint and build affected providers
+        env:
+          PROVIDERS: ${{ needs.select.outputs.owners }}
         run: |
-          for provider in github gitlab; do
+          providers=$(jq -er '.[]' <<< "$PROVIDERS")
+          while read -r provider; do
             owner="services/hands/svc/$provider"
             cargo fmt --check --manifest-path "$owner/Cargo.toml"
             cargo test --locked --manifest-path "$owner/Cargo.toml"
             cargo clippy --locked --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings
             cargo build --locked --manifest-path "$owner/Cargo.toml"
-          done
+          done <<< "$providers"
