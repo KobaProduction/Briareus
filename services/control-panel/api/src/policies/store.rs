@@ -103,6 +103,10 @@ pub struct Policies {
     cipher: CredentialCipher,
 }
 impl Policies {
+    pub(crate) fn resource_draft_database(&self) -> &Database {
+        &self.db
+    }
+
     pub fn new(db: Database, cipher: CredentialCipher) -> Self {
         Self { db, cipher }
     }

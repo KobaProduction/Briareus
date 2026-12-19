@@ -2,6 +2,7 @@
 mod account_management;
 mod dashboard;
 mod gateway_audit;
+mod resource_controls;
 mod workspace_files;
 
 pub use account_management::ProviderAccountAdminClients;
@@ -51,6 +52,7 @@ pub struct AdminState {
     pub provider_account_admin: Option<ProviderAccountAdminClients>,
     pub settings_lock: Arc<Mutex<()>>,
     pub coverage_wake: Arc<tokio::sync::Notify>,
+    resource_drafts: Arc<tokio::sync::OnceCell<resource_controls::Store>>,
     verification: account_management::CandidateVerificationAdmission,
 }
 impl AdminState {
@@ -66,6 +68,7 @@ impl AdminState {
             provider_account_admin: None,
             settings_lock: Arc::new(Mutex::new(())),
             coverage_wake: Arc::new(tokio::sync::Notify::new()),
+            resource_drafts: Default::default(),
             verification: Default::default(),
         }
     }
@@ -232,7 +235,7 @@ fn section_owner(section: &str) -> Option<&'static str> {
 }
 
 fn section_session_required(section: &str) -> bool {
-    matches!(section, "skills" | "appium")
+    matches!(section, "skills" | "appium" | "resource-controls")
 }
 
 fn authorized_admin_session(headers: &HeaderMap, section: &str) -> bool {
@@ -284,6 +287,7 @@ pub fn router(s: AdminState) -> Router {
         .route("/admin/api/bootstrap", get(bootstrap))
         .merge(account_management::routes())
         .merge(dashboard::routes())
+        .merge(resource_controls::routes())
         .merge(gateway_audit::routes())
         .merge(workspace_files::routes())
         .merge(crate::admin_settings::routes())

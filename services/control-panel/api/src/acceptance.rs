@@ -40,6 +40,7 @@ use tokio_tungstenite::{
 };
 
 use crate::schema_fixture;
+mod resource_controls;
 
 const ORIGIN: &str = "https://panel.fixture.test";
 const TOKEN: &str = "fixture-user";

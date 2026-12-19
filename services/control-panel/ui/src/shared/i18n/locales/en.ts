@@ -1,4 +1,28 @@
 export default {
+  resources: {
+    "title": "Container resources",
+    "hint": "Set all four limits for this node’s selected service. Site defaults are never guessed.",
+    "service": "Service",
+    "provider-chromium": "Provider Chromium",
+    "provider-serena": "Provider Serena MCP",
+    "hand-server": "Hand Server",
+    "node": "Node",
+    "revision": "Draft revision",
+    "cpu_millicores": "CPU, millicores (1000 = 1 core)",
+    "memory_mib": "Memory, MiB",
+    "pids_limit": "Process limit (PIDs)",
+    "shm_mib": "/dev/shm size, MiB",
+    "observed": "Observed",
+    "unknown": "unknown",
+    "shmHint": "Changing /dev/shm size requires recreating the container.",
+    "save": "Save draft",
+    "saved": "Draft saved. Running container limits have not changed.",
+    "failed": "Could not load resource settings.",
+    "saveFailed": "Draft not saved. Reload if someone else changed it.",
+    "unavailable": "Apply unavailable: the panel has no authorized container resource controller.",
+    "apply": "Apply to container",
+    "reload": "Reload"
+  },
   analyzerG: {
     title: "Analyzer-G",
     description: "Command and standard terminology for public Analyzer-G MCP tools.",
