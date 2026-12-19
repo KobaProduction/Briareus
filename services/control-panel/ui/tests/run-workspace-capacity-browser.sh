@@ -33,6 +33,21 @@ curl --noproxy '*' --silent --fail --retry 20 --retry-connrefused --retry-delay 
 "$browser" --headless=new --disable-background-networking --disable-component-update \
   --no-first-run --no-default-browser-check --remote-debugging-address=127.0.0.1 \
   --remote-debugging-port=9328 --user-data-dir="$profile/chrome" \
-  --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=127.0.0.1 "$path" >"$profile/chrome.log" 2>&1 &
+  --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=127.0.0.1 about:blank >"$profile/chrome.log" 2>&1 &
 chrome_pid=$!
-bun tests/workspace-capacity-cdp.ts
+cdp='http://127.0.0.1:9328'
+if ! curl --noproxy '*' --silent --fail --retry 20 --retry-connrefused --retry-delay 1 "$cdp/json/version" -o /dev/null; then
+  echo 'Disposable Chromium did not start its loopback CDP listener' >&2
+  exit 1
+fi
+encoded_path=$(bun -e 'console.log(encodeURIComponent(process.argv[1]))' "$path")
+curl --noproxy '*' --silent --show-error --fail --max-time 5 -X PUT \
+  "$cdp/json/new?$encoded_path" -o /dev/null
+if ! bun tests/workspace-capacity-cdp.ts; then
+  curl --noproxy '*' --silent --fail --max-time 2 "$cdp/json/list" | bun -e '
+    const pages = (await Bun.stdin.json()).filter(target => target.type === "page");
+    console.error("Disposable CDP pages: " + pages.map(target => target.url === process.argv[1]
+      ? "fixture" : target.url === "about:blank" ? "blank" : "other").join(","));
+  ' "$path" || true
+  exit 1
+fi
