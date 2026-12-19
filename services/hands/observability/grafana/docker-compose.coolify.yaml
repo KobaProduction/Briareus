@@ -50,7 +50,7 @@ services:
       timeout: 3s
     image: "briareus-v1-grafana:local"
     init: true
-    mem_limit: 256m
+    mem_limit: "${GRAFANA_HAND_MEMORY_LIMIT:-256m}"
     networks:
       - default
     read_only: true

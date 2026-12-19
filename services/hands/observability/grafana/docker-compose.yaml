@@ -22,7 +22,7 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
-    mem_limit: "256m"
+    mem_limit: "${GRAFANA_HAND_MEMORY_LIMIT:-256m}"
     environment:
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
