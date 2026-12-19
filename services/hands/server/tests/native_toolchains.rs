@@ -118,7 +118,8 @@ for a in "$@"; do
     if [ "$a" = metadata ]; then
         build="$PWD/target"
         if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
-            build="$BRIAREUS_SERVER_CACHE_ROOT/builds/cargo/ab/0123456789abcd"
+            cache="${BRIAREUS_SERVER_CACHE_ROOT:-$(dirname "$(dirname "$PWD")")/caches/server/data}"
+        build="$cache/builds/cargo/ab/0123456789abcd"
         fi
         target="${CARGO_TARGET_DIR:-$PWD/target}"
         printf '{"workspace_root":"%s","target_directory":"%s","build_directory":"%s"}\n' "$PWD" "$target" "$build"
@@ -265,6 +266,28 @@ fn cargo_build_uses_managed_ssd_build_and_target_directories() {
     fixture.fake_cargo();
     assert_managed_cargo_build(&fixture);
     assert_explicit_cargo_targets(&fixture);
+}
+
+#[test]
+fn managed_cargo_routes_when_terminal_environment_is_scrubbed() {
+    let fixture = Fixture::new();
+    fixture.fake_cargo();
+    let result = fixture
+        .command("cargo", &["build"])
+        .env_remove("BRIAREUS_SERVER_WORKSPACE")
+        .env_remove("BRIAREUS_SERVER_CACHE_ROOT")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(
+        stdout(&result).starts_with(
+            &fixture
+                .cache
+                .join("builds/cargo/{workspace-path-hash}")
+                .to_string_lossy()
+                .to_string()
+        )
+    );
 }
 
 #[test]

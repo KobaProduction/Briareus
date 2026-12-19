@@ -131,9 +131,14 @@ managed SSD. Intermediate and final Cargo output are then on the SSD, not
 in the project checkout. Copy any deliverable that must survive cache
 eviction to an explicitly retained artifact path. Workspace roots remain
 isolated across checkouts/worktrees.
-Explicit target/build directories, Cargo config files, unsupported versions
-or ambiguous invocation options retain native behavior. This conservative
-fallback is intentional; it does not pretend to cover every custom toolchain.
+When the cache lives on a separate filesystem, ordinary Cargo builds also
+recover the canonical workspace/cache paths from their directory layout if a
+nested shell clears environment defaults. Explicit target/build paths are
+accepted only on that SSD; ambiguous Cargo configuration or unsupported
+metadata must fail closed instead of silently compiling to the workspace
+volume. The decorator cannot intercept absolute native compiler invocations,
+container processes outside its PATH, or arbitrary shell writes; it is not
+a filesystem quota or security sandbox.
 Cargo's existing registry and rustup toolchain are reused. The decorator
 obtains the resolved native build directory from Cargo metadata and records
 its canonical workspace owner and last-use timestamp under the private

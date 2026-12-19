@@ -121,19 +121,29 @@ struct Managed {
     cwd: PathBuf,
 }
 
+fn inferred_workspace(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .filter(|dir| dir.file_name() == Some(OsStr::new("projects")))
+        .filter_map(Path::parent)
+        .find(|root| root.join("caches/server/data").is_dir())
+        .map(Path::to_path_buf)
+}
+
 impl Managed {
     fn current() -> Option<Self> {
-        let workspace = PathBuf::from(env::var_os("BRIAREUS_SERVER_WORKSPACE")?)
+        let cwd = env::current_dir().ok()?.canonicalize().ok()?;
+        let workspace = env::var_os("BRIAREUS_SERVER_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| inferred_workspace(&cwd))?
             .canonicalize()
             .ok()?;
         let projects = workspace.join("projects").canonicalize().ok()?;
-        let cwd = env::current_dir().ok()?.canonicalize().ok()?;
-        let cache = PathBuf::from(env::var_os("BRIAREUS_SERVER_CACHE_ROOT")?);
+        let cache = env::var_os("BRIAREUS_SERVER_CACHE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace.join("caches/server/data"));
         if !cache.is_absolute() || !cache.is_dir() {
             return None;
         }
-        // Package leases follow the effective shared store even when a
-        // command runs outside projects. Cargo build routing is scoped below.
         Some(Self {
             projects,
             cache: cache.canonicalize().ok()?,
@@ -888,6 +898,74 @@ fn clear_inherited_build_directory(command: &mut Command) {
     clear_inherited_target_directory(command);
 }
 
+fn require_ssd_destination(context: &Managed, path: &OsStr) -> Result<()> {
+    let value = PathBuf::from(path);
+    let absolute = if value.is_absolute() {
+        value
+    } else {
+        context.cwd.join(value)
+    };
+    let parent = absolute
+        .ancestors()
+        .find(|p| p.exists())
+        .context("Cargo build destination has no existing ancestor")?;
+    ensure!(
+        parent.metadata()?.dev() == context.cache.metadata()?.dev(),
+        "Cargo build destination is not on the designated SSD"
+    );
+    Ok(())
+}
+
+fn require_native_cargo_configuration(
+    native: &Native,
+    args: &Args<'_>,
+    context: &Managed,
+) -> Result<()> {
+    ensure!(
+        !args.has("--config")
+            && !args.has_prefix("-Z")
+            && !args.has_prefix("-C")
+            && !cargo_config_present(context, native),
+        "Cargo custom configuration requires a reviewed SSD build path"
+    );
+    Ok(())
+}
+
+fn require_native_cargo_destinations(args: &Args<'_>, context: &Managed) -> Result<()> {
+    let target = env::var_os("CARGO_TARGET_DIR")
+        .or_else(|| args.value("--target-dir"))
+        .context("Cargo requires an explicit SSD target when automatic routing is unavailable")?;
+    require_ssd_destination(context, &target)?;
+    for path in [
+        env::var_os("CARGO_BUILD_BUILD_DIR"),
+        env::var_os("CARGO_BUILD_TARGET_DIR"),
+        args.value("--build-dir"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        require_ssd_destination(context, &path)?;
+    }
+    Ok(())
+}
+
+fn reject_native_cargo_output(native: &Native, args: &Args<'_>, context: &Managed) -> Result<()> {
+    let verb = args.verb().unwrap_or_default();
+    if !context.cwd.starts_with(&context.projects)
+        || !managed_cargo_verb(verb)
+        || matches!(verb, "clean" | "metadata")
+        || args.has("--help")
+        || args.has("-h")
+    {
+        return Ok(());
+    }
+    if context.projects.metadata()?.dev() == context.cache.metadata()?.dev() {
+        return Ok(());
+    }
+    require_native_cargo_configuration(native, args, context)?;
+    require_native_cargo_destinations(args, context)
+}
+
 fn cargo_route(
     native: &Native,
     args: &Args<'_>,
@@ -898,7 +976,7 @@ fn cargo_route(
     if let Some(plan) = cargo_plan(native, args, context) {
         return managed_cargo_route(plan, args, context, command);
     }
-    // Explicit native build paths do not inherit an outer managed default.
+    reject_native_cargo_output(native, args, context)?;
     clear_inherited_build_directory(command);
     Ok(None)
 }
