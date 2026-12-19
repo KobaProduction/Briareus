@@ -270,8 +270,15 @@ fn canonical_cache_mount(value: &str) -> bool {
     let ["--mount=type=cache", id, target, "sharing=locked"] = parts.as_slice() else {
         return false;
     };
-    id.strip_prefix("id=").is_some_and(normal_relative)
+    id.strip_prefix("id=").is_some_and(valid_cache_id)
         && target.strip_prefix("target=/").is_some_and(normal_relative)
+}
+
+fn valid_cache_id(id: &str) -> bool {
+    let Some(prefix) = id.strip_suffix("-${TARGETARCH}") else {
+        return normal_relative(id);
+    };
+    !prefix.contains('/') && normal_relative(prefix)
 }
 
 fn has_docker_parser_override(comment: &str) -> bool {
@@ -493,6 +500,19 @@ mod tests {
             &[DISCOVERY],
             Layout::Grouped
         ));
+    }
+
+    #[test]
+    fn only_a_literal_architecture_suffix_is_allowed_in_cache_ids() {
+        assert!(valid_cache_id("briareus-v1-ghidra-rust-1.95-${TARGETARCH}"));
+        for id in [
+            "-${TARGETARCH}",
+            "../x-${TARGETARCH}",
+            "x-${OTHER}",
+            "x-${TARGETARCH}-y",
+        ] {
+            assert!(!valid_cache_id(id), "{id}");
+        }
     }
 
     #[test]
