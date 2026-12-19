@@ -198,3 +198,87 @@ fn literal_line_breaks_are_not_misclassified_as_webhook_matches() {
     let delta = release(&["shared/mcp-runtime/src/nested\nfile.rs"], &[]);
     assert!(checked(snap, &delta).is_err());
 }
+
+fn folder_rules(owner: &str) -> Rules {
+    Rules::from_owner(&owners()[owner], Profile::Folders).unwrap()
+}
+
+fn package_location(package: &str) -> String {
+    let candidate = format!("shared/hand-required/{package}");
+    let owner = &owners()["services/control-panel/api"];
+    if owner.dependencies.contains(&candidate) {
+        candidate
+    } else {
+        format!("shared/{package}")
+    }
+}
+
+#[test]
+fn positive_folder_rules_are_real_scoped_directories() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut matched = 0;
+    for owner in owners().values() {
+        let Some(rules) = Rules::from_owner(owner, Profile::Folders) else {
+            continue;
+        };
+        matched += 1;
+        for line in rules.text().lines() {
+            let dir = line.strip_suffix("/**").expect("folder pattern");
+            assert!(root.join(dir).is_dir() && dir.contains('/'));
+            assert!(!dir.starts_with('!') && !dir.contains('*'));
+        }
+    }
+    assert_eq!(matched, 16);
+}
+
+#[test]
+fn folder_rules_preserve_shared_consumer_boundaries() {
+    let core = format!("{}/Cargo.toml", package_location("hand-core"));
+    let runtime = format!("{}/Cargo.toml", package_location("mcp-runtime"));
+    let discovery = format!("{}/Cargo.toml", package_location("service-discovery"));
+    assert_eq!(count(Profile::Folders, &core), 14);
+    assert_eq!(count(Profile::Folders, &runtime), 15);
+    assert_eq!(count(Profile::Folders, &discovery), 16);
+    assert_eq!(count(Profile::Folders, "shared/telemetry/Cargo.toml"), 15);
+    assert_eq!(
+        count(Profile::Folders, "shared/provider-accounts/Cargo.toml"),
+        6
+    );
+    assert_eq!(
+        count(Profile::Folders, "shared/hand-required-other/src/lib.rs"),
+        0
+    );
+    assert_eq!(count(Profile::Folders, "docs/operations/README.md"), 0);
+}
+
+#[test]
+fn only_full_consumers_may_use_a_verified_grouped_folder() {
+    let api = folder_rules("services/control-panel/api").text();
+    let appium = folder_rules(APPIUM).text();
+    let gateway = folder_rules("services/gateway").text();
+    let grouped = "shared/hand-required/**";
+    let moved = package_location("mcp-runtime").contains("/hand-required/");
+    assert_eq!(
+        api.lines().filter(|line| *line == grouped).count(),
+        usize::from(moved)
+    );
+    assert!(!appium.lines().any(|line| line == grouped));
+    assert!(!gateway.lines().any(|line| line == grouped));
+    assert!(!appium.contains("hand-core/"));
+    assert!(!gateway.contains("mcp-runtime/"));
+}
+
+#[test]
+fn folder_enrollment_checks_exact_saved_order_and_expected_rule() {
+    let rules = folder_rules(APPIUM);
+    let path = format!("{}/Cargo.toml", package_location("mcp-runtime"));
+    let delta = release(&[&path], &[&path]);
+    let mut p = policy();
+    p[0]["profile"] = json!("folders");
+    let out =
+        audit::audit_with_profiles(snapshot(&rules.text()), owners(), &delta, Some(p)).unwrap();
+    let r = &out["applications"][0];
+    assert!(!has(r, "errors", "wrong_watch_paths"));
+    assert_eq!(r["watch_expectation"]["net_match"], true);
+    assert!(has(r, "errors", "missing_expected_webhook"));
+}

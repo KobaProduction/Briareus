@@ -258,7 +258,21 @@ pub fn owners(root: &Path) -> Result<BTreeMap<String, Owner>> {
         let owner = compose_owner(&root, &compose, &mut cache)?;
         result.insert(owner.directory.clone(), owner);
     }
+    bind_grouped_watch_inputs(&root, &mut result);
     Ok(result)
+}
+
+fn bind_grouped_watch_inputs(root: &Path, owners: &mut BTreeMap<String, Owner>) {
+    if root.join(foundation::ROOT).symlink_metadata().is_err() {
+        return;
+    }
+    let proof = foundation::VerifiedFoundation::check(root, owners).ok();
+    for owner in owners.values_mut() {
+        let compact = proof.as_ref().and_then(|p| p.compact_candidate(owner));
+        if let Some(inputs) = owner.watch_inputs.as_mut() {
+            inputs.bind_grouping(proof.is_some(), compact);
+        }
+    }
 }
 
 /// Validate the exact Hand foundation source and packaging without live deployment state.

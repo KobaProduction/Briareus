@@ -1,4 +1,4 @@
-//! An explicitly enrolled resource may watch only the inputs copied into its image.
+//! Audited source inputs and scoped positive folder watches for enrolled resources.
 use super::Owner;
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -10,11 +10,13 @@ pub enum Profile {
     Owner,
     Packaged,
     Relocation,
+    Folders,
 }
 
 #[derive(Clone, Debug)]
 pub struct Inputs {
     files: BTreeSet<String>,
+    folders: Option<BTreeSet<String>>,
     python_ignores: bool,
     relocation_safe: bool,
 }
@@ -40,6 +42,17 @@ const RENAMES: &[(&str, &str)] = &[
 ];
 
 impl Inputs {
+    pub(super) fn bind_grouping(&mut self, verified: bool, compact: Option<String>) {
+        if !verified {
+            self.folders = None;
+        } else if let Some(compact) = compact
+            && let Some(folders) = self.folders.as_mut()
+        {
+            folders.retain(|rule| !descendant(rule, super::foundation::ROOT));
+            folders.insert(compact);
+        }
+    }
+
     pub(super) fn discover(root: &Path, owner: &Owner) -> Option<Self> {
         let dir = root.join(&owner.directory);
         if !eligible_compose(root, &dir, owner) {
@@ -49,10 +62,12 @@ impl Inputs {
         let ignores = fs::read_to_string(dir.join("Dockerfile.dockerignore")).ok()?;
         let python_ignores = exclusion_policy(&ignores)?;
         let files = copy_sources(&dockerfile, owner)?;
+        let folders = package_folders(root, owner, &files);
         (plan_eligible(root, owner, &files)
             && files.iter().all(|p| exposed_by_include(p, &ignores)))
         .then_some(Self {
             files,
+            folders,
             python_ignores,
             relocation_safe: exclusive_renames(root),
         })
@@ -244,6 +259,38 @@ fn plan_eligible(root: &Path, owner: &Owner, files: &BTreeSet<String>) -> bool {
     })
 }
 
+fn package_folders(
+    root: &Path,
+    owner: &Owner,
+    files: &BTreeSet<String>,
+) -> Option<BTreeSet<String>> {
+    files
+        .iter()
+        .map(|input| package_folder(root, owner, input))
+        .collect()
+}
+
+fn package_folder(root: &Path, owner: &Owner, input: &str) -> Option<String> {
+    let dir = owner
+        .dependencies
+        .iter()
+        .filter(|dir| descendant(input, dir))
+        .max_by_key(|dir| dir.len())?;
+    if !private_dependency_root(dir) || !regular_repo_directory(root, dir) {
+        return None;
+    }
+    Some(format!("{dir}/**"))
+}
+
+fn private_dependency_root(dir: &str) -> bool {
+    valid_source(dir) && (dir.starts_with("shared/") || dir.starts_with("contracts/"))
+}
+
+fn regular_repo_directory(root: &Path, dir: &str) -> bool {
+    let path = root.join(dir);
+    path.is_dir() && path.canonicalize().is_ok_and(|real| real == path)
+}
+
 #[derive(Debug)]
 pub struct Rules {
     owner: String,
@@ -252,16 +299,24 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn from_owner(owner: &Owner, profile: Profile) -> Option<Self> {
-        let mut rules = Self {
+    fn own_directory(owner: &Owner) -> Self {
+        Self {
             owner: owner.directory.clone(),
             includes: BTreeSet::new(),
             exclusions: vec![],
-        };
+        }
+    }
+
+    pub fn from_owner(owner: &Owner, profile: Profile) -> Option<Self> {
+        let mut rules = Self::own_directory(owner);
         if profile == Profile::Owner {
             return Some(rules);
         }
         let inputs = owner.watch_inputs.as_ref()?;
+        if profile == Profile::Folders {
+            rules.includes = inputs.folders.clone()?;
+            return Some(rules);
+        }
         rules.includes = inputs.files.clone();
         if profile == Profile::Relocation {
             rules.add_relocation(inputs)?;
@@ -386,4 +441,43 @@ fn drop_patterns(python: bool) -> Vec<Exclusion> {
         list.extend([Name("__pycache__"), PythonBytecode]);
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grouped_inputs() -> Inputs {
+        Inputs {
+            files: BTreeSet::new(),
+            folders: Some(BTreeSet::from([
+                "shared/hand-required/hand-core/**".into(),
+                "shared/hand-required/mcp-runtime/**".into(),
+                "shared/hand-required/service-discovery/**".into(),
+                "shared/telemetry/**".into(),
+            ])),
+            python_ignores: false,
+            relocation_safe: true,
+        }
+    }
+
+    #[test]
+    fn compaction_removes_only_verified_foundation_children() {
+        let mut inputs = grouped_inputs();
+        inputs.bind_grouping(true, Some("shared/hand-required/**".into()));
+        assert_eq!(
+            inputs.folders.unwrap(),
+            BTreeSet::from([
+                "shared/hand-required/**".into(),
+                "shared/telemetry/**".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn unverified_grouping_has_no_folder_profile() {
+        let mut inputs = grouped_inputs();
+        inputs.bind_grouping(false, None);
+        assert!(inputs.folders.is_none());
+    }
 }

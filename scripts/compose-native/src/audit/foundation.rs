@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-const ROOT: &str = "shared/hand-required";
+pub(super) const ROOT: &str = "shared/hand-required";
 const CORE: &str = "hand-core";
 const MCP: &str = "mcp-runtime";
 const DISCOVERY: &str = "service-discovery";
@@ -107,7 +107,6 @@ fn check_flat_members(root: &Path) -> Result<()> {
 }
 
 pub(super) struct VerifiedFoundation {
-    #[cfg(test)]
     layout: Layout,
 }
 
@@ -119,10 +118,7 @@ impl VerifiedFoundation {
             check_packaging(root, name, layout)
                 .with_context(|| format!("Check Hand foundation packaging for {name}"))?;
         }
-        Ok(Self {
-            #[cfg(test)]
-            layout,
-        })
+        Ok(Self { layout })
     }
 
     #[cfg(test)]
@@ -133,7 +129,6 @@ impl VerifiedFoundation {
             .collect()
     }
 
-    #[cfg(test)]
     pub(super) fn compact_candidate(&self, owner: &Owner) -> Option<String> {
         (self.layout == Layout::Grouped && expected(&owner.directory) == FULL)
             .then(|| format!("{ROOT}/**"))
