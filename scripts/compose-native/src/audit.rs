@@ -1,4 +1,5 @@
 //! Read-only release audit: saved deployment settings, Git ranges and runtime evidence.
+mod enrollment;
 pub mod watch;
 use crate::{deployment_owner_paths, object, read};
 use anyhow::{Context, Result, ensure};
@@ -339,7 +340,7 @@ struct Application {
     base_directory: String,
     docker_compose_location: Option<String>,
     watch_paths: Option<String>,
-    #[serde(default)]
+    #[serde(skip)]
     watch_profile: watch::Profile,
     environment_id: Option<Value>,
     destination_id: Option<Value>,
@@ -817,8 +818,22 @@ pub fn audit(
     source: &BTreeMap<String, Owner>,
     changes: &Changes,
 ) -> Result<Value> {
-    let snapshot: Snapshot =
+    audit_with_profiles(snapshot, source, changes, None)
+}
+
+/// Enroll only reviewed identities named in a separate operator policy, not provider fields.
+pub fn audit_with_profiles(
+    snapshot: Value,
+    source: &BTreeMap<String, Owner>,
+    changes: &Changes,
+    profiles: Option<Value>,
+) -> Result<Value> {
+    let mut snapshot: Snapshot =
         serde_json::from_value(snapshot).context("Invalid deployment snapshot")?;
+    if let Some(policy) = profiles {
+        enrollment::apply(&mut snapshot, policy)?;
+        ensure_safe_paths(changes)?;
+    }
     let reports = collect_inventory(&snapshot, source, changes)?;
     Ok(inventory_value(&snapshot, changes, reports))
 }
@@ -866,6 +881,18 @@ fn inventory_value(snapshot: &Snapshot, changes: &Changes, reports: InventoryRep
             "Range-only matches require provider-specific filtering evidence.",
             "History completeness and runtime identity require independent evidence.",
             "Other repositories require their own owner contracts."]})
+}
+
+fn ensure_safe_paths(changes: &Changes) -> Result<()> {
+    ensure!(
+        changes
+            .net
+            .iter()
+            .chain(&changes.introduced)
+            .all(|p| !p.contains(['\n', '\r'])),
+        "Cannot audit watch paths containing line breaks"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

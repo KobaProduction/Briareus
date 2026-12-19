@@ -81,8 +81,15 @@ fn snapshot(saved: &str) -> Value {
        "applications":[{"uuid":"fixture","name":"Appium","base_directory":format!("/{APPIUM}"),
         "git_repository":"KobaProduction/Briareus","git_branch":"v1","environment_id":1,"destination_id":2,
         "is_auto_deploy_enabled":true,"docker_compose_location":"/docker-compose.coolify.yaml",
-        "watch_profile":"packaged","watch_paths":saved}],
+        "watch_paths":saved}],
         "histories":{"fixture":{"complete":true,"deployments":[]}}})
+}
+fn policy() -> Value {
+    json!([{"uuid":"fixture","git_repository":"KobaProduction/Briareus","git_branch":"v1",
+        "base_directory":format!("/{APPIUM}"),"environment_id":1,"destination_id":2,"profile":"packaged"}])
+}
+fn checked(snap: Value, changes: &Changes) -> anyhow::Result<Value> {
+    audit::audit_with_profiles(snap, owners(), changes, Some(policy()))
 }
 fn release(net: &[&str], added: &[&str]) -> Changes {
     let set = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
@@ -94,7 +101,7 @@ fn release(net: &[&str], added: &[&str]) -> Changes {
     }
 }
 fn row(saved: &str, changes: &Changes) -> Value {
-    audit::audit(snapshot(saved), owners(), changes).unwrap()["applications"][0].clone()
+    checked(snapshot(saved), changes).unwrap()["applications"][0].clone()
 }
 fn has(row: &Value, key: &str, value: &str) -> bool {
     row[key].as_array().unwrap().iter().any(|v| v == value)
@@ -132,9 +139,62 @@ fn irrelevant_shared_documents_do_not_mask_unexpected_webhook_or_restart() {
         json!([{"commit":"b".repeat(40),"status":"finished","is_webhook":true}]);
     snap["runtimes"] = json!({"fixture":{"before":[{"container_id":"c","image_id":"i"}],"after":[{"container_id":"d","image_id":"j"}],"window_verified":true}});
     let path = "shared/mcp-runtime/README.md";
-    let out = audit::audit(snap, owners(), &release(&[path], &[path])).unwrap();
+    let out = checked(snap, &release(&[path], &[path])).unwrap();
     let r = &out["applications"][0];
     assert!(has(r, "errors", "unexpected_webhook"));
     assert!(has(r, "errors", "unaffected_runtime_changed"));
     assert_eq!(r["dependency_consumer_candidate"], true);
+}
+
+#[test]
+fn profiles_are_not_trusted_from_application_data() {
+    let mut snap = snapshot(&appium_text());
+    snap["applications"][0]["watch_profile"] = json!("packaged");
+    let r = audit::audit(snap, owners(), &release(&[], &[])).unwrap();
+    assert!(has(&r["applications"][0], "errors", "wrong_watch_paths"));
+}
+
+#[test]
+fn wrong_duplicate_or_unselected_enrollment_fails_closed() {
+    let snap = snapshot(&appium_text());
+    let delta = release(&[], &[]);
+    for key in [
+        "git_repository",
+        "git_branch",
+        "environment_id",
+        "destination_id",
+        "base_directory",
+        "uuid",
+    ] {
+        let mut p = policy();
+        p[0][key] = json!("other");
+        assert!(
+            audit::audit_with_profiles(snap.clone(), owners(), &delta, Some(p)).is_err(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn missing_duplicate_or_unselected_policy_is_rejected() {
+    let snap = snapshot(&appium_text());
+    let delta = release(&[], &[]);
+    assert!(audit::audit_with_profiles(snap.clone(), owners(), &delta, Some(json!([]))).is_err());
+    let p = policy()[0].clone();
+    assert!(
+        audit::audit_with_profiles(snap.clone(), owners(), &delta, Some(json!([p, p]))).is_err()
+    );
+    let mut unscoped = snap;
+    unscoped
+        .as_object_mut()
+        .unwrap()
+        .remove("selected_application_ids");
+    assert!(checked(unscoped, &delta).is_err());
+}
+
+#[test]
+fn literal_line_breaks_are_not_misclassified_as_webhook_matches() {
+    let snap = snapshot(&appium_text());
+    let delta = release(&["shared/mcp-runtime/src/nested\nfile.rs"], &[]);
+    assert!(checked(snap, &delta).is_err());
 }

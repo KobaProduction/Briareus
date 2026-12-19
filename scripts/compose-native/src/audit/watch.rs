@@ -153,10 +153,16 @@ fn copy_sources(source: &str, owner: &Owner) -> Option<BTreeSet<String>> {
 fn unsupported_instruction(line: &str, op: &str) -> bool {
     op.eq_ignore_ascii_case("ADD")
         || op.eq_ignore_ascii_case("ONBUILD")
-        || line.starts_with("# escape=")
+        || is_parser_escape(line)
         || line
             .split_ascii_whitespace()
             .any(|word| word.starts_with("--mount=") && !word.starts_with("--mount=type=cache,"))
+}
+
+fn is_parser_escape(line: &str) -> bool {
+    line.strip_prefix('#')
+        .and_then(|s| s.split_once('='))
+        .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("escape"))
 }
 
 fn copy_line(line: &str, owner: &Owner, files: &mut BTreeSet<String>) -> Option<()> {
