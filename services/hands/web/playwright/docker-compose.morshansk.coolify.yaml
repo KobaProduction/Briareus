@@ -1,0 +1,77 @@
+# Morshansk emergency restore: keep the pre-cutover image, URLs and volume bindings.
+# Deploy only if the Morshansk Chromium cutover requires recovery.
+---
+networks:
+  default: {}
+services:
+  playwright-mcp-hand:
+    cap_drop:
+      - ALL
+    environment:
+      BIND_HOST: 0.0.0.0
+      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
+      BROWSER_CDP_URL: "http://chromium:9222"
+      BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
+      BROWSER_CONTROL_URL: "http://chromium:9001/RPC2"
+      BROWSER_PROFILE_PATH: /browser/profile
+      DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
+      OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
+      OTEL_ENDPOINT: "${OTEL_ENDPOINT:-}"
+      OTEL_METRIC_EXPORT_INTERVAL_MS: "${OTEL_METRIC_EXPORT_INTERVAL_MS:-30000}"
+      OTEL_NAMESPACE: "${OTEL_NAMESPACE:-briareus}"
+      OTEL_SERVICE_NAME: briareus-playwright
+      PORT: "8000"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_HOST: postgres
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
+      PRIVATE_MCP_ALLOWED_HOSTS: "playwright-mcp-hand:*,localhost:*,127.0.0.1:*"
+      PRIVATE_MCP_ALLOWED_ORIGINS: "http://playwright-mcp-hand:*,http://localhost:*"
+      RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
+      SERVER_MOUNT_PATH: /workspace
+      TMPDIR: /tmp/briareus-browser-transfers
+      TZ: "${TZ:-Europe/Moscow}"
+      VALKEY_NAMESPACE: "briareus:v1"
+      VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
+      VALKEY_URL: "redis://valkey:6379/0"
+      VALKEY_USERNAME: "${VALKEY_USERNAME:-default}"
+    healthcheck:
+      interval: 5s
+      retries: 20
+      start_period: 10s
+      test:
+        - CMD
+        - nc
+        - "-z"
+        - "-w"
+        - "1"
+        - 127.0.0.1
+        - "8000"
+      timeout: 3s
+    image: "briareus-playwright:sha256-d0ddaeb0b2bdd3f2c12187b6de5fa3eeed49820233fcdc77727c70bff0083833"
+    init: true
+    networks:
+      - default
+    pull_policy: never
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    stop_grace_period: 35s
+    user: "1000:1000"
+    volumes:
+      - source: workspace
+        target: /workspace
+        type: volume
+      - "browser-profile:/browser"
+      - "browser-transfers:/tmp/briareus-browser-transfers"
+volumes:
+  browser-profile:
+    external: true
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser"
+  browser-transfers:
+    external: true
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser-transfers"
+  workspace:
+    external: true
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"
