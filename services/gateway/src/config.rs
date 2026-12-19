@@ -618,7 +618,7 @@ impl GatewayConfig {
             provisioning_token: core.provisioning_token,
             websocket_max_bytes,
             audit_root,
-            detail_selection: read("GATEWAY_MCP_DETAIL_CAPTURE"),
+            detail_selection: read("GATEWAY_MCP_DETAIL_CAPTURE").filter(|s| !s.is_empty()),
             commit: source_commit(&read),
             telemetry,
         })

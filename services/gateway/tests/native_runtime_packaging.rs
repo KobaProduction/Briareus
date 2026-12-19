@@ -288,6 +288,17 @@ fn configuration_and_inner_layer_boundaries() {
     assert_browser_layer(&src);
 }
 
+#[test]
+fn gateway_detail_capture_requires_explicit_deployment_selection() {
+    for input in ["docker-compose.yaml", "docker-compose.coolify.yaml"] {
+        let config = model(input);
+        assert_eq!(
+            config["services"]["gateway"]["environment"]["GATEWAY_MCP_DETAIL_CAPTURE"],
+            "${GATEWAY_MCP_DETAIL_CAPTURE:-}"
+        );
+    }
+}
+
 fn assert_gateway_public_urls(env: &serde_json::Map<String, Value>, local: &Value) {
     assert_eq!(env["SERVICE_URL_GATEWAY_8000"], "/");
     assert_eq!(env["SERVICE_URL_GATEWAY"], "${SERVICE_URL_GATEWAY}");
