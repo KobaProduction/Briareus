@@ -268,15 +268,15 @@ async fn assert_current_revision(pool: &PgPool) {
 }
 
 async fn assert_fresh_table_count(pool: &PgPool) {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname=current_schema()",
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename",
     )
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await
     .unwrap();
     assert_eq!(
-        count, 2,
-        "0009 must retain only Panel snapshots and schema metadata"
+        tables,
+        ["cached_snapshots", "control_panel_schema", "workspace_admission"]
     );
 }
 
