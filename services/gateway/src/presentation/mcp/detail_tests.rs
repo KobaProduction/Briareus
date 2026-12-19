@@ -163,3 +163,73 @@ fn assert_unrecorded(id: u64) {
         "not_recorded"
     );
 }
+
+async fn fixture_hand(body: axum::body::Bytes) -> impl axum::response::IntoResponse {
+    assert_eq!(body.as_ref(), REQUEST.as_bytes());
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        ANSWER,
+    )
+}
+
+async fn hand_endpoint() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = axum::Router::new().route("/mcp", axum::routing::post(fixture_hand));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
+}
+
+fn relay_owner() -> briareus_oidc_verifier_rs::VerifiedPrincipal {
+    let mut principal = owner("owner");
+    principal.expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    principal
+}
+
+async fn invoke_hand(gateway: &super::McpGateway, url: String) {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    let service =
+        briareus_service_discovery_rs::ServiceIdentity::new("fixture", "Fixture", "svc").unwrap();
+    let request = Request::post("/svc/fixture/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(REQUEST))
+        .unwrap();
+    let response = gateway.handle(service, url, &relay_owner(), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    assert_eq!(bytes.as_ref(), ANSWER.as_bytes());
+}
+
+async fn verify_live_views(gateway: &super::McpGateway) {
+    let detail = gateway
+        .audit_detail(0, "owner".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_filtered(&detail);
+    let foreign = gateway.audit_detail(0, "other".into()).await.unwrap();
+    assert!(foreign.is_none());
+    let summary = gateway.audit_recent(None, 1).await.unwrap();
+    assert!(!summary.to_string().contains("structuredContent"));
+    assert_eq!(summary["records"][0]["tool"], "list_fixture");
+}
+
+#[tokio::test]
+async fn detail_real_relay_owner_receives_only_verified_projection() {
+    let dir = Temp::new();
+    let gateway = super::McpGateway::new(&dir.0, 65536)
+        .unwrap()
+        .with_details(Some(POLICY))
+        .unwrap();
+    let (url, task) = hand_endpoint().await;
+    invoke_hand(&gateway, url).await;
+    verify_live_views(&gateway).await;
+    task.abort();
+}
