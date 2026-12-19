@@ -46,3 +46,27 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 3
         run: bash tests/run-call-details-browser.sh
+
+  workspace-editor-browser:
+    name: Test-only workspace editor in disposable Chromium
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'quality-candidates/workspace-editor-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: services/control-panel/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+      - run: bun install --frozen-lockfile
+      - name: Typecheck the isolated Workspace browser driver
+        run: >-
+          ./node_modules/.bin/tsc --noEmit --strict --target ES2022
+          --module ESNext --moduleResolution bundler --lib ES2022,DOM
+          --skipLibCheck tests/cdp-driver.ts tests/workspace-capacity-cdp.ts
+      - name: Prepare the locked fixture Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Exercise empty Workspace editor through the local fixture
+        run: bash tests/run-workspace-capacity-browser.sh

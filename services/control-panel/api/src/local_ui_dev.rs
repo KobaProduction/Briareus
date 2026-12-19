@@ -23,7 +23,7 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
-    routing::{any, get, post},
+    routing::{get, post},
 };
 use briareus_grafana_policy::{Policy, PolicyUpdate, Snapshot, UpdateError};
 use serde::Deserialize;
@@ -41,6 +41,9 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::Mutex};
 use tower::ServiceExt;
+
+#[cfg(test)]
+mod workspace_acceptance;
 
 use crate::schema_fixture;
 
@@ -313,7 +316,10 @@ async fn forward_local_api(state: &LocalState, mut req: Request) -> Response {
 
 async fn api_proxy(State(state): State<LocalState>, mut req: Request) -> Response {
     let path = req.uri().path().to_owned();
-    if !path.starts_with("/api/") || !enforce_local_session(&state, &mut req) {
+    if !path.starts_with("/api/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !enforce_local_session(&state, &mut req) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     // Never contact arbitrary real providers from the synthetic local fixture.
@@ -516,6 +522,15 @@ async fn local_admin(
 }
 
 fn local_api_routes(admin: AdminState, credentials: Arc<Credentials>, origin: String) -> Router {
+    fixture_router(LocalState {
+        api: runtime::app(admin),
+        credentials,
+        public_origin: origin,
+        signed_in: Arc::new(AtomicBool::new(true)),
+    })
+}
+
+fn fixture_router(state: LocalState) -> Router {
     Router::new()
         .route("/api/identity/session", get(local_session))
         .route("/api/identity/login", get(local_login))
@@ -524,13 +539,10 @@ fn local_api_routes(admin: AdminState, credentials: Arc<Credentials>, origin: St
             "/health",
             get(|| async { Json(json!({"status":"ok","mode":"local-ui-dev"})) }),
         )
-        .route("/api/{*path}", any(api_proxy))
-        .with_state(LocalState {
-            api: runtime::app(admin),
-            credentials,
-            public_origin: origin,
-            signed_in: Arc::new(AtomicBool::new(true)),
-        })
+        // A named wildcard inserts path parameters that would leak into the
+        // inner API router. A fallback keeps the URI unaltered and inserts none.
+        .fallback(api_proxy)
+        .with_state(state)
 }
 
 fn report_local_api(origin: &str, state: &Path) {
