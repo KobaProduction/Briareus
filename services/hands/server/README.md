@@ -105,10 +105,18 @@ Help/version and unrelated operations pass through without decoration noise.
 A managed operation may emit a short stderr diagnostic; stdout remains native.
 
 `TERMINAL_CACHE_ROOT` selects the canonical cache path in Compose.
+`TERMINAL_REQUIRE_SEPARATE_CACHE_FS=true` is an explicit opt-in safeguard:
+startup and managed tool launches refuse a missing SSD or a cache directory
+on the workspace filesystem. It does not impose a quota on the shared ext4
+workspace, and direct shell commands or explicit custom build paths can still
+write project-local output. True aggregate byte/inode isolation needs a
+separately bounded filesystem or host-enforced project quota (issue #622).
+Do not enable it on a node until the separate cache mount is verified.
 Server supplies `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `BUN_INSTALL_CACHE_DIR`,
-`npm_config_cache`, `GOCACHE`, `GOMODCACHE`, `CCACHE_DIR`, `SCCACHE_DIR`
-and `PLATFORMIO_CACHE_DIR`. Existing per-command environment and native
-CLI overrides remain available. Bun/uv can now hardlink compatible package
+`npm_config_cache`, `GOCACHE`, `GOMODCACHE`, `CCACHE_DIR`, `SCCACHE_DIR`,
+`PLATFORMIO_CACHE_DIR`, `TMPDIR` and `GOTMPDIR`. The private SSD temporary
+build directory is created at startup. Existing per-command environment
+and native CLI overrides remain available. Bun/uv can now hardlink compatible package
 files into ordinary project-local node_modules/.venv; do not combine all
 installed environments. Use native copy mode for dependencies that mutate
 installed files or do not share the same trust domain. npm's download cache
@@ -117,9 +125,12 @@ stores; do not relocate whole HOME, Cargo credentials or Gradle configuration.
 
 For Cargo versions exposing `build_directory` in native metadata, supported
 build/test/check/run/doc/clippy/metadata/clean commands with default paths
-use `CARGO_BUILD_BUILD_DIR=<cache>/builds/cargo/{workspace-path-hash}`.
-The native target directory and final artifacts stay at their ordinary
-project path. Workspace roots remain isolated across checkouts/worktrees.
+use `CARGO_BUILD_BUILD_DIR=<cache>/builds/cargo/{workspace-path-hash}` and
+`CARGO_TARGET_DIR` pointing to the resolved per-workspace directory on the
+managed SSD. Intermediate and final Cargo output are then on the SSD, not
+in the project checkout. Copy any deliverable that must survive cache
+eviction to an explicitly retained artifact path. Workspace roots remain
+isolated across checkouts/worktrees.
 Explicit target/build directories, Cargo config files, unsupported versions
 or ambiguous invocation options retain native behavior. This conservative
 fallback is intentional; it does not pretend to cover every custom toolchain.
@@ -139,8 +150,10 @@ configured interval. V1 Compose enables it; a standalone binary defaults
 to disabled. Only registered intermediate directories whose canonical
 workspace no longer exists and whose owner record and entire tree have
 been inactive for at least 24 hours are eligible. Existing projects,
-unregistered workspace roots, shared package stores, ordinary target/release
-outputs, installed toolchains and other persisted data are never swept.
+unregistered workspace roots, shared package stores, project-local output,
+installed toolchains and other persisted data are never swept. Cargo output
+inside a managed orphan root is eligible only after its owning workspace is
+removed and the normal inactivity/lease checks pass.
 Each removal requires the exclusive Server lease, existing native
 `.cargo-lock` locks, Cargo cache marker, verified directory identity and
 visible same-UID process reference checks (cwd/exe/root/fds/maps).

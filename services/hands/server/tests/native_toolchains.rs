@@ -120,11 +120,12 @@ for a in "$@"; do
         if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
             build="$BRIAREUS_SERVER_CACHE_ROOT/builds/cargo/ab/0123456789abcd"
         fi
-        printf '{"workspace_root":"%s","target_directory":"%s/target","build_directory":"%s"}\n' "$PWD" "$PWD" "$build"
+        target="${CARGO_TARGET_DIR:-$PWD/target}"
+        printf '{"workspace_root":"%s","target_directory":"%s","build_directory":"%s"}\n' "$PWD" "$target" "$build"
         exit 0
     fi
 done
-printf '%s\n' "${CARGO_BUILD_BUILD_DIR:-native}"
+printf '%s\n' "${CARGO_BUILD_BUILD_DIR:-native}" "${CARGO_TARGET_DIR:-native}"
 printf '%s\n' "$@"
 "#);
     }
@@ -154,7 +155,7 @@ fn await_tool_readiness(child: &mut std::process::Child) {
     use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut ready = false;
-    for _ in 0..3 {
+    for _ in 0..6 {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         if line == "ready\n" {
@@ -228,11 +229,16 @@ fn assert_managed_cargo_build(fixture: &Fixture) {
         .unwrap();
     assert!(result.status.success(), "{}", stderr(&result));
     let expected = fixture.cache.join("builds/cargo/{workspace-path-hash}");
+    let target = fixture.cache.join("builds/cargo/ab/0123456789abcd");
     assert_eq!(
         stdout(&result),
-        format!("{}\nbuild\n--release\n", expected.display())
+        format!(
+            "{}\n{}\nbuild\n--release\n",
+            expected.display(),
+            target.display()
+        )
     );
-    assert!(stderr(&result).contains("managed build"));
+    assert!(stderr(&result).contains("managed SSD output"));
 }
 
 fn assert_explicit_cargo_targets(fixture: &Fixture) {
@@ -254,11 +260,24 @@ fn assert_explicit_cargo_targets(fixture: &Fixture) {
 }
 
 #[test]
-fn cargo_build_uses_native_separate_build_dir_without_redirecting_target() {
+fn cargo_build_uses_managed_ssd_build_and_target_directories() {
     let fixture = Fixture::new();
     fixture.fake_cargo();
     assert_managed_cargo_build(&fixture);
     assert_explicit_cargo_targets(&fixture);
+}
+
+#[test]
+fn managed_cargo_fails_closed_when_separate_build_ssd_is_required() {
+    let fixture = Fixture::new();
+    fixture.fake_cargo();
+    let result = fixture
+        .command("cargo", &["build"])
+        .env("BRIAREUS_SERVER_REQUIRE_SEPARATE_CACHE_FS", "1")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("managed build SSD unavailable"));
 }
 
 #[test]
@@ -273,7 +292,10 @@ fn metadata_stdout_is_native_json() {
     let json: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
         json["target_directory"],
-        f.project.join("target").to_string_lossy().as_ref()
+        f.cache
+            .join("builds/cargo/ab/0123456789abcd")
+            .to_string_lossy()
+            .as_ref()
     );
 }
 
@@ -353,10 +375,12 @@ fn nested_cargo_explicit_paths_do_not_inherit_the_managed_default() {
         .command("cargo", &["build", "--target-dir", "/custom"])
         .env("CARGO_BUILD_BUILD_DIR", &managed)
         .env("BRIAREUS_SERVER_CARGO_DEFAULT", &managed)
+        .env("CARGO_TARGET_DIR", "/ssd/stale-managed")
+        .env("BRIAREUS_SERVER_CARGO_TARGET_DEFAULT", "/ssd/stale-managed")
         .output()
         .unwrap();
     assert!(result.status.success());
-    assert!(stdout(&result).starts_with("native\n"));
+    assert!(stdout(&result).starts_with("native\nnative\n"));
 }
 
 #[test]

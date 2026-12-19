@@ -9,7 +9,10 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::ExitStatusExt,
+    },
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -97,6 +100,22 @@ fn cache_policy_environment(env: &mut BTreeMap<String, String>, settings: &Setti
     );
 }
 
+fn populate_build_temp_environment(
+    env: &mut BTreeMap<String, String>,
+    settings: &Settings,
+    root: &Path,
+) {
+    if settings.require_separate_cache_fs {
+        env.insert(
+            "BRIAREUS_SERVER_REQUIRE_SEPARATE_CACHE_FS".into(),
+            "1".into(),
+        );
+    }
+    for key in ["TMPDIR", "GOTMPDIR"] {
+        env.insert(key.into(), root.join("tmp").to_string_lossy().into_owned());
+    }
+}
+
 fn populate_cache_environment(
     env: &mut BTreeMap<String, String>,
     settings: &Settings,
@@ -112,6 +131,7 @@ fn populate_cache_environment(
         root.to_string_lossy().into_owned(),
     );
     cache_policy_environment(env, settings);
+    populate_build_temp_environment(env, settings, root);
     for (key, name) in cache_directory_names() {
         env.insert(key.into(), root.join(name).to_string_lossy().into_owned());
     }
@@ -252,12 +272,35 @@ fn configure_native_build_defaults(env: &mut BTreeMap<String, String>, workspace
     configure_cmake_cache(env);
 }
 
+fn check_cache_filesystem(settings: &Settings, workspace: &Path) -> Result<()> {
+    if !settings.require_separate_cache_fs {
+        return Ok(());
+    }
+    let cache = settings
+        .cache_root
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("separate build SSD is required"))?;
+    anyhow::ensure!(
+        cache.metadata()?.dev() != workspace.metadata()?.dev(),
+        "separate build SSD unavailable: cache shares workspace filesystem"
+    );
+    Ok(())
+}
+
 impl ProcessRuntime {
     pub fn new(workspace: Workspace, settings: Settings) -> Result<Self> {
+        check_cache_filesystem(&settings, workspace.root())?;
         std::fs::create_dir_all(workspace.resolve("projects", false)?)?;
         std::fs::create_dir_all(&settings.home)?;
         if let Some(cache) = &settings.cache_root {
             std::fs::create_dir_all(cache)?;
+            let temp = cache.join("tmp");
+            std::fs::create_dir_all(&temp)?;
+            anyhow::ensure!(
+                temp.symlink_metadata()?.is_dir(),
+                "invalid temporary build directory"
+            );
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700))?;
         }
         Ok(Self {
             workspace,
@@ -668,5 +711,42 @@ mod environment_contract_tests {
         configure_gradle_home(&mut env);
         assert_eq!(env["GRADLE_USER_HOME"], "/custom");
         assert_eq!(env["PATH"], "/custom/bin");
+    }
+
+    #[test]
+    fn temporary_compilation_uses_private_cache_unless_explicitly_overridden() {
+        let mut env = BTreeMap::new();
+        populate_cache_environment(
+            &mut env,
+            &Settings::default(),
+            Path::new("/workspace"),
+            Path::new("/ssd/cache"),
+        );
+        assert_eq!(env["TMPDIR"], "/ssd/cache/tmp");
+        assert_eq!(env["GOTMPDIR"], "/ssd/cache/tmp");
+        apply_environment_overrides(
+            &mut env,
+            Some(BTreeMap::from([("TMPDIR".into(), "/explicit".into())])),
+        )
+        .unwrap();
+        assert_eq!(env["TMPDIR"], "/explicit");
+    }
+
+    #[test]
+    fn separate_cache_guard_rejects_an_unmounted_ssd() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let settings = Settings {
+            cache_root: Some(cache),
+            require_separate_cache_fs: true,
+            ..Settings::default()
+        };
+        let error = check_cache_filesystem(&settings, root.path()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cache shares workspace filesystem")
+        );
     }
 }

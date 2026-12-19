@@ -7,6 +7,7 @@ pub struct Settings {
     pub workspace_root: PathBuf,
     pub home: PathBuf,
     pub cache_root: Option<PathBuf>,
+    pub require_separate_cache_fs: bool,
     pub shell: String,
     pub path: String,
     pub lang: String,
@@ -124,6 +125,7 @@ impl Settings {
         self.workspace_root = absolute("SERVER_MOUNT_PATH", "/workspace")?;
         self.home = absolute("TERMINAL_HOME", "/home/agent")?;
         self.cache_root = cache_root()?;
+        self.require_separate_cache_fs = flag("TERMINAL_REQUIRE_SEPARATE_CACHE_FS", false)?;
         self.shell = read("TERMINAL_SHELL", "/bin/bash").trim().into();
         self.path = terminal_path();
         self.lang = read("TERMINAL_LANG", "C.UTF-8").trim().into();
