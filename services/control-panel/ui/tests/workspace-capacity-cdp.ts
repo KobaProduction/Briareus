@@ -1,7 +1,7 @@
 import { CdpDriver, ensure, until } from "./cdp-driver"
 
 const origin = "http://127.0.0.1:5193"
-const fixtureUrl = origin + "/admin/settings/workspace-capacity"
+const fixtureUrl = origin + "/admin/#settings/workspace-capacity"
 const panel = 'section[aria-labelledby="workspace-capacity-title"]'
 const input = "#workspace-capacity-count"
 const save = panel + ' button[type="submit"]'
@@ -129,6 +129,7 @@ const fixture = await EmptyWorkspaceFixture.connect()
 const reserved: string[] = []
 try {
   await driver.viewport(1365, 900)
+  ensure(await driver.evaluate<boolean>('location.hash === "#settings/workspace-capacity"'), "Fixture did not open the Workspace settings route")
   await assertScope(driver)
   await growInBrowser(driver, fixture)
   await reserveEmptyFixture(fixture, reserved)

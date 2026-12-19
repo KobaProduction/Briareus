@@ -28,7 +28,7 @@ grep -q '"mode":"local-ui-dev"' "$profile/health.json"
 VITE_CONTROL_PANEL_DEV_BACKEND=http://127.0.0.1:18093 CONTROL_PANEL_UI_PREVIEW=false \
   ./node_modules/.bin/vite --host 127.0.0.1 --port 5193 --strictPort >"$profile/vite.log" 2>&1 &
 ui_pid=$!
-path='http://127.0.0.1:5193/admin/settings/workspace-capacity'
+path='http://127.0.0.1:5193/admin/#settings/workspace-capacity'
 curl --noproxy '*' --silent --fail --retry 20 --retry-connrefused --retry-delay 1 "$path" -o /dev/null
 "$browser" --headless=new --disable-background-networking --disable-component-update \
   --no-first-run --no-default-browser-check --remote-debugging-address=127.0.0.1 \
