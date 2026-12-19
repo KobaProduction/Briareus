@@ -1,4 +1,4 @@
-//! Optional ephemeral inspection of individually selected tools for a single verified caller.
+//! Optional ephemeral inspection of individually selected tools for this configured node.
 //! No records are appended to the audit journal; its metadata-only contract is unchanged.
 use super::{audit::valid_name, detail_projection, result_stream::WireMode};
 use serde::Deserialize;
@@ -14,23 +14,48 @@ const MAX_ENTRIES: usize = 128;
 const MAX_RESPONSE: usize = 16 * 1024;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CaptureScope {
+    Node,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
-    subject: String,
-    service: String,
-    tools: Vec<String>,
+    node: String,
+    scope: Option<CaptureScope>,
+    service: Option<String>,
+    tools: Option<Vec<String>>,
 }
 
 impl Selection {
-    fn valid(&self) -> bool {
-        !self.subject.is_empty()
-            && self.subject.len() <= 256
-            && !self.subject.chars().any(char::is_control)
-            && valid_name(&self.service)
-            && !self.tools.is_empty()
-            && self.tools.len() <= 32
-            && self.tools.iter().all(|s| valid_name(s))
+    fn valid_for(&self, node: &str) -> bool {
+        !node.is_empty() && self.node == node && self.valid_scope()
     }
+
+    fn valid_scope(&self) -> bool {
+        match (&self.scope, &self.service, &self.tools) {
+            (Some(CaptureScope::Node), None, None) => true,
+            (None, Some(service), Some(tools)) => valid_name(service) && valid_tools(tools),
+            _ => false,
+        }
+    }
+
+    fn includes_service(&self, service: &str) -> bool {
+        self.service
+            .as_deref()
+            .is_none_or(|selected| selected == service)
+    }
+
+    fn includes_tool(&self, tool: &str) -> bool {
+        self.tools
+            .as_ref()
+            .is_none_or(|selected| selected.iter().any(|name| name == tool))
+    }
+}
+
+fn valid_tools(tools: &[String]) -> bool {
+    !tools.is_empty() && tools.len() <= 32 && tools.iter().all(|tool| valid_name(tool))
 }
 
 struct Entry {
@@ -49,11 +74,11 @@ struct Cache {
 pub(super) struct DetailStore(Option<Arc<Cache>>);
 
 impl DetailStore {
-    pub(super) fn configure(raw: Option<&str>) -> anyhow::Result<Self> {
+    pub(super) fn configure(node: &str, raw: Option<&str>) -> anyhow::Result<Self> {
         let Some(raw) = raw else {
             return Ok(Self::default());
         };
-        let selection = parse_selection(raw)
+        let selection = parse_selection(node, raw)
             .ok_or_else(|| anyhow::anyhow!("Invalid MCP detail capture selection"))?;
         let cache = Arc::new(Cache {
             selection,
@@ -63,13 +88,11 @@ impl DetailStore {
         Ok(Self(Some(cache)))
     }
 
-    pub(super) fn bind(&self, subject: &str, service: &str, id: u64) -> Option<Binding> {
+    pub(super) fn bind(&self, service: &str, id: u64) -> Option<Binding> {
         let cache = self.0.as_ref()?;
-        (cache.selection.subject == subject && cache.selection.service == service).then(|| {
-            Binding {
-                cache: cache.clone(),
-                id,
-            }
+        cache.selection.includes_service(service).then(|| Binding {
+            cache: cache.clone(),
+            id,
         })
     }
 
@@ -101,12 +124,12 @@ fn start_sweeper(cache: &Arc<Cache>) {
     });
 }
 
-fn parse_selection(raw: &str) -> Option<Selection> {
+fn parse_selection(node: &str, raw: &str) -> Option<Selection> {
     if raw.len() > 8192 {
         return None;
     }
     let selection: Selection = serde_json::from_str(raw).ok()?;
-    selection.valid().then_some(selection)
+    selection.valid_for(node).then_some(selection)
 }
 
 fn purge(entries: &mut VecDeque<Entry>, now: Instant) {
@@ -138,7 +161,7 @@ pub(super) struct Binding {
 
 impl Binding {
     pub(super) fn request(&self, tool: &str, value: &Value) -> bool {
-        if !self.cache.selection.tools.iter().any(|name| name == tool) {
+        if !self.cache.selection.includes_tool(tool) {
             return false;
         }
         let Ok(mut entries) = self.cache.entries.lock() else {
@@ -174,11 +197,11 @@ mod retention {
     use super::*;
     #[tokio::test]
     async fn detail_expired_and_displaced_entries_are_not_readable() {
-        let config = r#"{"subject":"owner","service":"fixture","tools":["list_fixture"]}"#;
-        let store = DetailStore::configure(Some(config)).unwrap();
+        let config = r#"{"node":"fixture-node","service":"fixture","tools":["list_fixture"]}"#;
+        let store = DetailStore::configure("fixture-node", Some(config)).unwrap();
         for id in 0..=MAX_ENTRIES as u64 {
             store
-                .bind("owner", "fixture", id)
+                .bind("fixture", id)
                 .unwrap()
                 .request("list_fixture", &json!({}));
         }

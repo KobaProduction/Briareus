@@ -7,6 +7,7 @@ mod detail_projection;
 #[cfg(test)]
 mod detail_tests;
 mod journal;
+mod journal_actor;
 mod result_stream;
 mod session;
 use crate::{
@@ -662,22 +663,26 @@ impl McpGateway {
         })
     }
 
-    pub(crate) fn with_details(mut self, selection: Option<&str>) -> anyhow::Result<Self> {
-        self.details = detail::DetailStore::configure(selection)?;
+    pub(crate) fn with_details(
+        mut self,
+        node: &str,
+        selection: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        self.details = detail::DetailStore::configure(node, selection)?;
         Ok(self)
     }
 
-    pub(crate) async fn audit_detail(
-        &self,
-        id: u64,
-        subject: String,
-    ) -> Result<Option<serde_json::Value>, ()> {
-        let authorized = self
-            .audit_journal
-            .owns_tool(id, subject)
-            .await
-            .map_err(|_| ())?;
-        Ok(authorized.then(|| self.details.lookup(id)))
+    pub(crate) async fn audit_detail(&self, id: u64) -> Result<Option<serde_json::Value>, ()> {
+        let actor = self.audit_journal.tool_actor(id).await.map_err(|_| ())?;
+        Ok(actor.map(|actor| {
+            let mut view = self.details.lookup(id);
+            view["actor"] = actor;
+            view
+        }))
+    }
+
+    pub(crate) async fn audit_actors(&self, ids: Vec<u64>) -> Result<Vec<serde_json::Value>, ()> {
+        self.audit_journal.tool_actors(ids).await.map_err(|_| ())
     }
 
     pub fn with_audit_telemetry(mut self, telemetry: GatewayTelemetry) -> Self {
@@ -814,11 +819,10 @@ impl McpGateway {
             admission.surface.service_id.clone(),
         );
         if let Some(tap) = audit.as_mut() {
-            tap.bind_details(self.details.bind(
-                admission.authority.owner.subject(),
-                &admission.surface.service_id,
-                admission.ticket.id(),
-            ));
+            tap.bind_details(
+                self.details
+                    .bind(&admission.surface.service_id, admission.ticket.id()),
+            );
         }
         audit
     }

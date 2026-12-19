@@ -1,7 +1,10 @@
 //! Composition root: resolve configuration, construct adapters and own listener lifecycle.
 use crate::{
     application::node_registration::{NodeRole, ensure_node_role},
-    config::{GatewayConfig, GatewayMode, IdentityConfig, PrivateIdentityConfig, RuntimeConfig},
+    config::{
+        DetailCaptureConfig, GatewayConfig, GatewayMode, IdentityConfig, PrivateIdentityConfig,
+        RuntimeConfig,
+    },
     infrastructure::{
         discovery::GatewayDirectory, oidc_client, telemetry::GatewayTelemetry,
         zitadel::ZitadelRoleProvisioner,
@@ -427,11 +430,11 @@ fn build_gateway_directory(
 fn prepare_mcp_services(
     path: &std::path::Path,
     telemetry: &GatewayTelemetry,
-    selection: Option<String>,
+    capture: DetailCaptureConfig,
 ) -> anyhow::Result<McpGateway> {
     mandatory_mcp_journal(path)?
         .with_audit_telemetry(telemetry.clone())
-        .with_details(selection.as_deref())
+        .with_details(&capture.node, capture.selection.as_deref())
 }
 
 fn prepare_gateway_auth(
@@ -476,7 +479,7 @@ async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<Gatew
         &telemetry,
     )
     .await?;
-    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_selection)?;
+    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_capture)?;
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());
     let launch = GatewayLaunch::new(runtime, config.commit, config.websocket_max_bytes);
     Ok(launch.finish(dependencies, telemetry, shutdown_guard))

@@ -13,7 +13,10 @@ use axum::http::Method;
 use briareus_oidc_verifier_rs::VerifiedPrincipal;
 use serde_json::{Value, json};
 
-use super::audit::ToolObservation;
+use super::{
+    audit::ToolObservation,
+    journal_actor::{self, Authors},
+};
 
 const MAX_RECORD_BYTES: usize = 2048;
 const COMPLETION_RESERVE: u64 = 512;
@@ -40,6 +43,7 @@ struct JournalFile {
     pending: u64,
     poisoned: bool,
     calls: Vec<IndexedCall>,
+    authors: Authors,
     tool_count: usize,
 }
 #[derive(Clone)]
@@ -217,19 +221,25 @@ fn open_locked_journal(path: &Path) -> Result<File, JournalError> {
     Ok(file)
 }
 
-fn replay_journal(file: &File, bytes: u64) -> Result<Vec<IndexedCall>, JournalError> {
+#[derive(Default)]
+struct Replay {
+    calls: Vec<IndexedCall>,
+    authors: Authors,
+}
+
+fn replay_journal(file: &File, bytes: u64) -> Result<Replay, JournalError> {
     let mut reader = BufReader::new(file.try_clone().map_err(|_| JournalError)?);
-    let mut calls = Vec::new();
+    let mut replay = Replay::default();
     let mut offset = 0u64;
     while offset < bytes {
-        offset += replay_next_record(&mut reader, &mut calls, offset)?;
+        offset += replay_next_record(&mut reader, &mut replay, offset)?;
     }
-    Ok(calls)
+    Ok(replay)
 }
 
 fn replay_next_record(
     reader: &mut BufReader<File>,
-    calls: &mut Vec<IndexedCall>,
+    replay: &mut Replay,
     offset: u64,
 ) -> Result<u64, JournalError> {
     let mut line = Vec::new();
@@ -240,11 +250,15 @@ fn replay_next_record(
         return Err(JournalError);
     }
     let record = serde_json::from_slice(&line).map_err(|_| JournalError)?;
-    replay_record(calls, &record, offset);
+    replay_record(&mut replay.calls, &record, offset);
+    if record["event"] == "started" && record["id"].as_u64() == Some(offset) {
+        replay.authors.learn(&record);
+    }
     Ok(length as u64)
 }
 
-fn journal_from_file(file: File, bytes: u64, cap: u64, calls: Vec<IndexedCall>) -> AuditJournal {
+fn journal_from_file(file: File, bytes: u64, cap: u64, replay: Replay) -> AuditJournal {
+    let Replay { calls, authors } = replay;
     let tool_count = calls.iter().filter(|entry| entry.tool.is_some()).count();
     AuditJournal(Arc::new(Mutex::new(JournalFile {
         file,
@@ -253,6 +267,7 @@ fn journal_from_file(file: File, bytes: u64, cap: u64, calls: Vec<IndexedCall>) 
         pending: 0,
         poisoned: false,
         calls,
+        authors,
         tool_count,
     })))
 }
@@ -290,9 +305,11 @@ fn reserve_started_capacity(inner: &JournalFile, data_len: usize) -> Result<(), 
 fn append_started(inner: &mut JournalFile, mut value: Value) -> Result<u64, JournalError> {
     let id = inner.bytes;
     value["id"] = json!(id);
-    let data = serialize(value)?;
+    inner.authors.project(&mut value);
+    let data = serialize(value.clone())?;
     reserve_started_capacity(inner, data.len())?;
     inner.append(&data)?;
+    inner.authors.learn(&value);
     inner.calls.push(IndexedCall {
         started_at: id,
         completed_at: None,
@@ -428,19 +445,22 @@ fn recent_call(file: &mut File, call: &IndexedCall) -> Result<Value, JournalErro
     }))
 }
 
-fn owns_tool_record(inner: &JournalFile, id: u64, subject: &str) -> Result<bool, JournalError> {
+fn contains_tool(inner: &JournalFile, id: u64) -> Result<bool, JournalError> {
     if inner.poisoned {
         return Err(JournalError);
     }
     let Ok(index) = inner.calls.binary_search_by_key(&id, |c| c.started_at) else {
         return Ok(false);
     };
-    if subject.is_empty() || inner.calls[index].tool.is_none() {
-        return Ok(false);
+    Ok(inner.calls[index].tool.is_some())
+}
+
+fn tool_actor(inner: &JournalFile, id: u64) -> Result<Option<Value>, JournalError> {
+    if !contains_tool(inner, id)? {
+        return Ok(None);
     }
     let mut reader = inner.file.try_clone().map_err(|_| JournalError)?;
-    let start = read_record(&mut reader, id)?;
-    Ok(start.get("subject").and_then(Value::as_str) == Some(subject))
+    Ok(Some(journal_actor::actor(&read_record(&mut reader, id)?)))
 }
 
 fn recent_phase(completed: Option<&Value>, active: bool) -> &'static str {
@@ -536,11 +556,40 @@ impl AuditJournal {
 
     /// Persist only the validated tool name after the request body is parsed,
     /// before the upstream Hand starts executing that tool. Never persist args.
-    pub(super) async fn owns_tool(&self, id: u64, subject: String) -> Result<bool, JournalError> {
+    #[cfg(test)]
+    pub(super) async fn has_tool(&self, id: u64) -> Result<bool, JournalError> {
         let journal = self.clone();
         tokio::task::spawn_blocking(move || {
             let inner = journal.0.lock().map_err(|_| JournalError)?;
-            owns_tool_record(&inner, id, &subject)
+            contains_tool(&inner, id)
+        })
+        .await
+        .map_err(|_| JournalError)?
+    }
+
+    pub(super) async fn tool_actor(&self, id: u64) -> Result<Option<Value>, JournalError> {
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            tool_actor(&inner, id)
+        })
+        .await
+        .map_err(|_| JournalError)?
+    }
+
+    pub(super) async fn tool_actors(&self, ids: Vec<u64>) -> Result<Vec<Value>, JournalError> {
+        if ids.len() > 100 {
+            return Err(JournalError);
+        }
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            ids.into_iter()
+                .map(|id| {
+                    let actor = tool_actor(&inner, id)?.unwrap_or(Value::Null);
+                    Ok(json!({"id":id,"actor":actor}))
+                })
+                .collect()
         })
         .await
         .map_err(|_| JournalError)?

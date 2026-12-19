@@ -183,7 +183,9 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> R
         identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH => {
             return identity_route(&state, request).await;
         }
-        "/internal/audit/v1/detail" => return call_detail::route(&state, request).await,
+        "/internal/audit/v1/detail" | "/internal/audit/v1/actors" => {
+            return call_detail::route(&state, request).await;
+        }
         "/internal/audit/v1/recent" | "/internal/audit/v1/events" => {
             return audit::route(&state, request).await;
         }

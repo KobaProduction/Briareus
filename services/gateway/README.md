@@ -324,17 +324,32 @@ external archiving. Control Panel never mutates Gateway's journal.
 
 ### Optional read-only call inspection
 
-The separate private `POST /internal/audit/v1/detail?id=<start-byte-offset>`
-requires both the internal service credential and the caller's original
-Gateway-verifiable ticket/OIDC token in the request body. Only the subject
-that originated the identified call can read a detail. Unknown IDs and calls
-by other subjects return the same not-found response. Results are not cached
-by HTTP clients. The recent-list and durable journal contracts do not change.
+The separate private `POST /internal/audit/v1/detail?id=<start-byte-offset>&node=<canonical-node>`
+requires the internal service credential plus a Gateway-verifiable browser
+ticket/OIDC token in the request body. An operator with the exact configured
+node role may inspect that node's calls regardless of subject or client.
+The selector must match the receiving Gateway's configured node, never a
+caller-provided routing or authorization claim. Unknown IDs and mismatched
+nodes return not found. Results are not cached by HTTP clients. The
+recent-list still carries no account information. New identified calls can
+report a stable node-local technical account alias generated from an
+authenticated identity mapping kept in the existing protected journal. It
+does not reveal a username, raw subject, client ID or distinguish a user
+from a service without verified metadata. No label is inferred for historical
+records or when a bounded 4,096-account mapping is exhausted. An explicitly
+requested private `POST /internal/audit/v1/actors?node=<canonical-node>`
+accepts `{token, ids}` (1–100 unique offsets) under the same authorization;
+it returns only per-ID actor aliases or null without loading any call body.
+No actor labels are added to the realtime snapshot.
 
 A deployment may deliberately configure `GATEWAY_MCP_DETAIL_CAPTURE` with
 a bounded JSON selection, for example
-`{"subject":"synthetic-fixture","service":"fixture","tools":["list_fixture"]}`.
-Without a selection, no detail bodies are kept. For matches only, the Gateway
+`{"node":"example-node","service":"fixture","tools":["list_fixture"]}`.
+Its node must exactly match `BRIAREUS_NODE_ID`. Alternatively,
+`{"node":"example-node","scope":"node"}` explicitly captures the same safe
+projection for all tools on that node, without filtering by actor or service.
+Without a selection, no detail bodies are kept; node-wide details remain
+openable for each recorded call. For capture matches only, the Gateway
 temporarily keeps a **filtered JSON projection**, not the verbatim payload:
 bounded counters/pagination and specific booleans/enums, tool name, content
 types and safe result fields. Free text, command output, images, arbitrary

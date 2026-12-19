@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+rand = "=0.8.8"
 briareus-skills-contracts = { path = "../../shared/contracts/skills" }
 briareus-telemetry = { path = "../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
@@ -35,7 +36,6 @@ regex = "1"
 aws-lc-rs = "=1.19.0"
 base64 = "=0.22.1"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
-rand = "=0.8.8"
 rsa = "=0.9.10"
 sha2 = "=0.10.9"
 tower = { version = "0.5", features = ["util"] }

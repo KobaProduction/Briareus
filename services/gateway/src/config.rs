@@ -277,6 +277,11 @@ pub(crate) struct PrivateIdentityConfig {
     pub service_token: String,
     pub browser_client_id: String,
 }
+pub(crate) struct DetailCaptureConfig {
+    pub node: String,
+    pub selection: Option<String>,
+}
+
 pub(crate) struct GatewayConfig {
     pub runtime: RuntimeConfig,
     pub identity: Option<IdentityConfig>,
@@ -285,9 +290,16 @@ pub(crate) struct GatewayConfig {
     pub provisioning_token: Option<String>,
     pub websocket_max_bytes: usize,
     pub audit_root: std::path::PathBuf,
-    pub detail_selection: Option<String>,
+    pub detail_capture: DetailCaptureConfig,
     pub commit: String,
     pub telemetry: briareus_telemetry::TelemetryConfig,
+}
+
+fn build_detail_capture(node: &str, read: &impl Fn(&str) -> Option<String>) -> DetailCaptureConfig {
+    DetailCaptureConfig {
+        node: node.into(),
+        selection: read("GATEWAY_MCP_DETAIL_CAPTURE").filter(|s| !s.is_empty()),
+    }
 }
 
 fn source_commit(read: impl Fn(&str) -> Option<String>) -> String {
@@ -610,6 +622,7 @@ impl GatewayConfig {
         let websocket_max_bytes = websocket_limit(&read)?;
         let telemetry = telemetry_config(&core.directory.environment, &read)?;
         let audit_root = audit_root(core.runtime.mode, core.runtime.port, &read);
+        let detail_capture = build_detail_capture(&core.runtime.node, &read);
         Ok(Self {
             runtime: core.runtime,
             identity: core.identity,
@@ -618,7 +631,7 @@ impl GatewayConfig {
             provisioning_token: core.provisioning_token,
             websocket_max_bytes,
             audit_root,
-            detail_selection: read("GATEWAY_MCP_DETAIL_CAPTURE").filter(|s| !s.is_empty()),
+            detail_capture,
             commit: source_commit(&read),
             telemetry,
         })

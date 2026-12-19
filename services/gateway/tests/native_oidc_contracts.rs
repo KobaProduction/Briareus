@@ -216,6 +216,10 @@ impl Drop for Issuer {
 }
 
 async fn hand(Json(input): Json<Value>) -> Json<Value> {
+    if input["method"] == "tools/call" {
+        return Json(json!({"jsonrpc":"2.0","id":input["id"],
+            "result":{"isError":false,"structuredContent":{"count":3,"private":"never-retain"}}}));
+    }
     Json(json!({"jsonrpc":"2.0","id":input["id"],
         "result":{"protocolVersion":"2025-03-26","capabilities":{},
             "serverInfo":{"name":"Synthetic SigNoz","version":"1"}}}))
@@ -242,7 +246,7 @@ impl Drop for Hand {
     }
 }
 
-type GatewaySettings<'a> = (&'a str, &'a str, bool);
+type GatewaySettings<'a> = (&'a str, &'a str, bool, Option<&'a str>);
 
 fn start_gateway_process(
     issuer: &Issuer,
@@ -251,13 +255,16 @@ fn start_gateway_process(
     home: &std::path::Path,
     port: u16,
 ) -> Child {
-    let (algorithm, organization, identity) = settings;
+    let (algorithm, organization, identity, detail) = settings;
     let mut command = Command::new(env!("CARGO_BIN_EXE_briareus-gateway"));
     command.env_clear().envs(base_env(home, port));
     command.envs(oidc_env(issuer, hand, algorithm, organization));
     if identity {
         command.env("BRIAREUS_SERVICE_TOKEN", SERVICE_TOKEN);
         command.env("OIDC_CLIENT_ID", "fixture-panel-client");
+    }
+    if let Some(detail) = detail {
+        command.env("GATEWAY_MCP_DETAIL_CAPTURE", detail);
     }
     command
         .stdout(Stdio::null())
@@ -332,11 +339,14 @@ impl Gateway {
         organization: &str,
         identity: bool,
     ) -> Self {
+        Self::start_with(issuer, hand, (algorithm, organization, identity, None)).await
+    }
+
+    async fn start_with(issuer: &Issuer, hand: &Hand, settings: GatewaySettings<'_>) -> Self {
         let p = port();
         let home =
             std::env::temp_dir().join(format!("briareus-oidc-native-{}-{p}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
-        let settings = (algorithm, organization, identity);
         let proc = start_gateway_process(issuer, hand, settings, &home, p);
         let mut gateway = Self {
             proc,
@@ -821,4 +831,179 @@ async fn assert_rotation(issuer: &Issuer, gateway: &Gateway, claims: &Value, val
         StatusCode::UNAUTHORIZED,
         "old key revoked after refresh"
     );
+}
+
+const DETAIL_POLICY: &str = r#"{"node":"tambov","scope":"node"}"#;
+
+fn selected_tool(limit: u32) -> &'static str {
+    if limit == 5 {
+        "list_fixture"
+    } else {
+        "another_tool"
+    }
+}
+
+async fn selected_call(gateway: &Gateway, token: &str, limit: u32) {
+    let resp = gateway
+        .http
+        .post(format!("{}{RESOURCE}", gateway.url))
+        .header("host", PUBLIC_HOST)
+        .bearer_auth(token)
+        .json(&json!({"jsonrpc":"2.0","id":limit,"method":"tools/call",
+        "params":{"name":selected_tool(limit),"arguments":{"limit":limit,"secret":"never-retain"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let response: Value = resp.json().await.unwrap();
+    assert_eq!(
+        response["result"]["structuredContent"]["private"],
+        "never-retain"
+    );
+}
+
+async fn selected_rows(gateway: &Gateway) -> Vec<Value> {
+    let resp = gateway
+        .http
+        .get(format!("{}/internal/audit/v1/recent", gateway.url))
+        .header("host", PRIVATE_HOST)
+        .bearer_auth(SERVICE_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let data: Value = resp.json().await.unwrap();
+    data["records"].as_array().unwrap().clone()
+}
+
+async fn call_detail(gateway: &Gateway, node: &str, id: u64, token: &str) -> Response {
+    gateway
+        .private(&format!("/internal/audit/v1/detail?id={id}&node={node}"))
+        .json(&json!({"token":token}))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn assert_node_call(gateway: &Gateway, viewer: &str, id: u64, limit: u32) -> Value {
+    let response = call_detail(gateway, ROLE, id, viewer).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let detail: Value = response.json().await.unwrap();
+    assert_eq!(detail["id"], id);
+    assert_eq!(detail["node"], ROLE);
+    assert_eq!(
+        detail.pointer("/request/value/params/arguments/limit"),
+        Some(&json!(limit))
+    );
+    assert_eq!(
+        detail.pointer("/response/value/result/structuredContent/count"),
+        Some(&json!(3))
+    );
+    assert_eq!(detail.pointer("/request/filtered"), Some(&json!(true)));
+    assert!(!detail.to_string().contains("never-retain"));
+    detail["actor"].clone()
+}
+
+async fn assert_call_rejections(gateway: &Gateway, viewer: &str, foreign: &str) {
+    assert_eq!(
+        call_detail(gateway, "other", 0, viewer).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call_detail(gateway, ROLE, 0, foreign).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        detail_without_service_token(gateway, viewer).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn detail_without_service_token(gateway: &Gateway, viewer: &str) -> StatusCode {
+    gateway
+        .http
+        .post(format!(
+            "{}/internal/audit/v1/detail?id=0&node={ROLE}",
+            gateway.url
+        ))
+        .header("host", PRIVATE_HOST)
+        .json(&json!({"token":viewer}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn actor(issuer: &Issuer, subject: &str, client: &str, role: &str) -> String {
+    issuer.token(&overrides(
+        &issuer.claims(),
+        json!({"sub":subject,"client_id":client,"roles":[role]}),
+    ))
+}
+
+#[tokio::test]
+async fn node_detail_shows_two_actors_to_admitted_node_operator_only() {
+    let issuer = Issuer::start("RS256").await;
+    let hand = Hand::start().await;
+    let gateway =
+        Gateway::start_with(&issuer, &hand, ("RS256", "", true, Some(DETAIL_POLICY))).await;
+    selected_call(&gateway, &actor(&issuer, "actor-a", "client-a", ROLE), 5).await;
+    selected_call(&gateway, &actor(&issuer, "actor-b", "client-b", ROLE), 6).await;
+    let rows = selected_rows(&gateway).await;
+    assert_eq!(rows.len(), 2);
+    let viewer = actor(&issuer, "viewer", "panel-client", ROLE);
+    assert_two_actors(&gateway, &viewer, &rows).await;
+    let foreign = actor(&issuer, "foreign", "panel-client", "other");
+    assert_call_rejections(&gateway, &viewer, &foreign).await;
+    assert_actor_batch_rejections(&gateway, &viewer, &foreign).await;
+}
+
+async fn actor_batch(gateway: &Gateway, node: &str, token: &str, ids: &[u64]) -> Response {
+    gateway
+        .private(&format!("/internal/audit/v1/actors?node={node}"))
+        .json(&json!({"token":token,"ids":ids}))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn assert_two_actors(gateway: &Gateway, viewer: &str, rows: &[Value]) {
+    let ids = [
+        rows[0]["id"].as_u64().unwrap(),
+        rows[1]["id"].as_u64().unwrap(),
+    ];
+    assert!(rows.iter().all(|row| row.get("actor").is_none()));
+    let first = assert_node_call(gateway, viewer, ids[0], 6).await;
+    let second = assert_node_call(gateway, viewer, ids[1], 5).await;
+    assert_ne!(first, second);
+    assert_eq!(first["kind"], "oidc_account");
+    assert_eq!(first["label"].as_str().unwrap().len(), 40);
+    let response = actor_batch(gateway, ROLE, viewer, &[ids[0], ids[1], u64::MAX]).await;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let batch: Value = response.json().await.unwrap();
+    assert_batch_payload(&batch, ids, [first, second]);
+}
+
+fn assert_batch_payload(batch: &Value, ids: [u64; 2], actors: [Value; 2]) {
+    assert_eq!(
+        batch["records"],
+        json!([
+      {"id":ids[0],"actor":actors[0]},{"id":ids[1],"actor":actors[1]},{"id":u64::MAX,"actor":null}])
+    );
+    assert!(!batch.to_string().contains("actor-a"));
+    assert!(!batch.to_string().contains("response"));
+}
+
+async fn assert_actor_batch_rejections(gateway: &Gateway, viewer: &str, foreign: &str) {
+    for (node, token, ids, status) in [
+        ("other", viewer, &[0][..], StatusCode::NOT_FOUND),
+        (ROLE, foreign, &[0][..], StatusCode::FORBIDDEN),
+        (ROLE, viewer, &[0, 0][..], StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            actor_batch(gateway, node, token, ids).await.status(),
+            status
+        );
+    }
 }

@@ -8,7 +8,7 @@ use super::{
 use axum::{body::Bytes, http::Method};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
-const POLICY: &str = r#"{"subject":"owner","service":"fixture","tools":["list_fixture"]}"#;
+const POLICY: &str = r#"{"node":"fixture-node","service":"fixture","tools":["list_fixture"]}"#;
 const REQUEST: &str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_fixture","arguments":{"limit":5,"secret":"never-retain","unexpected-customer-name":123}}}"#;
 const ANSWER: &str = r#"{"jsonrpc":"2.0","id":9,"result":{"isError":false,"content":[{"type":"text","text":"never-retain"}],"structuredContent":{"result":{"count":3,"private":"never-retain"}}}}"#;
 
@@ -33,7 +33,7 @@ fn assert_filtered(detail: &Value) {
 
 async fn inspect_tap(store: &DetailStore, id: u64) {
     let mut tap = AuditTap::new(Default::default(), "fixture".into());
-    tap.bind_details(store.bind("owner", "fixture", id));
+    tap.bind_details(store.bind("fixture", id));
     let shared = tap.observer();
     {
         let mut probe = shared.lock().unwrap();
@@ -49,35 +49,39 @@ async fn inspect_tap(store: &DetailStore, id: u64) {
 
 #[tokio::test]
 async fn detail_bounded_projection_observer_matches_wire() {
-    let store = DetailStore::configure(Some(POLICY)).unwrap();
+    let store = DetailStore::configure("fixture-node", Some(POLICY)).unwrap();
     inspect_tap(&store, 0).await;
     assert_filtered(&store.lookup(0));
 }
 
 #[tokio::test]
 async fn detail_selection_does_not_default_to_every_tool() {
-    let store = DetailStore::configure(Some(POLICY)).unwrap();
-    assert!(DetailStore::default().bind("owner", "fixture", 1).is_none());
-    assert!(store.bind("another", "fixture", 1).is_none());
-    assert!(store.bind("owner", "other", 1).is_none());
-    let binding = store.bind("owner", "fixture", 1).unwrap();
+    let store = DetailStore::configure("fixture-node", Some(POLICY)).unwrap();
+    assert!(DetailStore::default().bind("fixture", 1).is_none());
+    assert!(DetailStore::configure("foreign-node", Some(POLICY)).is_err());
+    assert!(store.bind("other", 1).is_none());
+    let binding = store.bind("fixture", 1).unwrap();
     assert!(!binding.request("unapproved_tool", &json!({})));
     assert_eq!(store.lookup(1)["request"]["state"], "not_recorded");
-    assert!(DetailStore::configure(Some("{}")).is_err());
+    assert!(DetailStore::configure("fixture-node", Some("{}")).is_err());
     assert!(
-        DetailStore::configure(Some(r#"{"subject":"owner","service":"*","tools":["*"]}"#)).is_err()
+        DetailStore::configure(
+            "fixture-node",
+            Some(r#"{"node":"fixture-node","service":"*","tools":["*"]}"#)
+        )
+        .is_err()
     );
 }
 
 fn response_capture(store: &DetailStore, id: u64) -> ResponseCapture {
-    let binding = store.bind("owner", "fixture", id).unwrap();
+    let binding = store.bind("fixture", id).unwrap();
     binding.request("list_fixture", &serde_json::from_str(REQUEST).unwrap());
     ResponseCapture::new(WireMode::Json, json!(9), binding)
 }
 
 #[tokio::test]
 async fn detail_untrusted_and_oversized_results_never_become_recorded() {
-    let store = DetailStore::configure(Some(POLICY)).unwrap();
+    let store = DetailStore::configure("fixture-node", Some(POLICY)).unwrap();
     let mut invalid = response_capture(&store, 1);
     invalid.chunk(br#"{"jsonrpc":"2.0","id":99,"result":{"isError":true}}"#);
     invalid.finish();
@@ -131,14 +135,12 @@ impl Drop for Temp {
 }
 
 async fn assert_journal_owner(j: &AuditJournal, id: u64) {
-    assert!(j.owns_tool(id, "owner".into()).await.unwrap());
-    assert!(!j.owns_tool(id, "foreign".into()).await.unwrap());
-    assert!(!j.owns_tool(id + 1, "owner".into()).await.unwrap());
-    assert!(!j.owns_tool(id, String::new()).await.unwrap());
+    assert!(j.has_tool(id).await.unwrap());
+    assert!(!j.has_tool(id + 1).await.unwrap());
 }
 
 #[tokio::test]
-async fn detail_journal_matches_exact_offset_and_original_owner_only() {
+async fn detail_journal_matches_exact_identified_offset() {
     let dir = Temp::new();
     let j = AuditJournal::open(&dir.0, 65536).unwrap();
     let ticket = j
@@ -147,7 +149,7 @@ async fn detail_journal_matches_exact_offset_and_original_owner_only() {
         .unwrap();
     let id = ticket.id();
     assert_eq!(id, 0);
-    assert!(!j.owns_tool(id, "owner".into()).await.unwrap());
+    assert!(!j.has_tool(id).await.unwrap());
     j.identify(id, "list_fixture".into()).await.unwrap();
     assert_journal_owner(&j, id).await;
     ticket.complete(200, None).await.unwrap();
@@ -180,8 +182,8 @@ async fn hand_endpoint() -> (String, tokio::task::JoinHandle<()>) {
     (url, task)
 }
 
-fn relay_owner() -> briareus_oidc_verifier_rs::VerifiedPrincipal {
-    let mut principal = owner("owner");
+fn relay_owner(subject: &str) -> briareus_oidc_verifier_rs::VerifiedPrincipal {
+    let mut principal = owner(subject);
     principal.expires_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -190,7 +192,7 @@ fn relay_owner() -> briareus_oidc_verifier_rs::VerifiedPrincipal {
     principal
 }
 
-async fn invoke_hand(gateway: &super::McpGateway, url: String) {
+async fn invoke_hand(gateway: &super::McpGateway, url: String, subject: &str) {
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode, header},
@@ -201,35 +203,115 @@ async fn invoke_hand(gateway: &super::McpGateway, url: String) {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(REQUEST))
         .unwrap();
-    let response = gateway.handle(service, url, &relay_owner(), request).await;
+    let response = gateway
+        .handle(service, url, &relay_owner(subject), request)
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     assert_eq!(bytes.as_ref(), ANSWER.as_bytes());
 }
 
 async fn verify_live_views(gateway: &super::McpGateway) {
-    let detail = gateway
-        .audit_detail(0, "owner".into())
-        .await
-        .unwrap()
-        .unwrap();
+    let detail = gateway.audit_detail(0).await.unwrap().unwrap();
     assert_filtered(&detail);
-    let foreign = gateway.audit_detail(0, "other".into()).await.unwrap();
-    assert!(foreign.is_none());
-    let summary = gateway.audit_recent(None, 1).await.unwrap();
+    let summary = gateway.audit_recent(None, 2).await.unwrap();
+    let records = summary["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    let second = records[0]["id"].as_u64().unwrap();
+    assert_ne!(second, 0);
+    assert_filtered(&gateway.audit_detail(second).await.unwrap().unwrap());
     assert!(!summary.to_string().contains("structuredContent"));
     assert_eq!(summary["records"][0]["tool"], "list_fixture");
 }
 
 #[tokio::test]
-async fn detail_real_relay_owner_receives_only_verified_projection() {
+async fn detail_real_relay_preserves_calls_by_two_actors_on_one_node() {
     let dir = Temp::new();
     let gateway = super::McpGateway::new(&dir.0, 65536)
         .unwrap()
-        .with_details(Some(POLICY))
+        .with_details("fixture-node", Some(POLICY))
         .unwrap();
     let (url, task) = hand_endpoint().await;
-    invoke_hand(&gateway, url).await;
+    invoke_hand(&gateway, url.clone(), "actor-a").await;
+    invoke_hand(&gateway, url, "actor-b").await;
     verify_live_views(&gateway).await;
     task.abort();
+}
+
+#[tokio::test]
+async fn detail_node_scope_opts_in_across_services_without_raw_capture() {
+    let policy = r#"{"node":"fixture-node","scope":"node"}"#;
+    let store = DetailStore::configure("fixture-node", Some(policy)).unwrap();
+    assert_node_capture_scope(policy);
+    let first = store.bind("gateway-demo", 0).unwrap();
+    let second = store.bind("other-service", 1).unwrap();
+    let input = json!({"params":{"arguments":{"limit":5,"secret":"never-retain"}}});
+    assert!(first.request("first_tool", &input));
+    assert!(second.request("other_tool", &input));
+    assert_eq!(
+        store.lookup(0)["request"]["value"]["params"]["name"],
+        "first_tool"
+    );
+    assert_eq!(
+        store.lookup(1)["request"]["value"]["params"]["name"],
+        "other_tool"
+    );
+    assert!(!store.lookup(1).to_string().contains("never-retain"));
+}
+
+fn assert_node_capture_scope(policy: &str) {
+    assert!(DetailStore::configure("other-node", Some(policy)).is_err());
+    let partial = r#"{"node":"fixture-node"}"#;
+    assert!(DetailStore::configure("fixture-node", Some(partial)).is_err());
+    let conflicted = r#"{"node":"fixture-node","scope":"node","service":"fixture"}"#;
+    assert!(DetailStore::configure("fixture-node", Some(conflicted)).is_err());
+}
+
+async fn call_for(
+    journal: &AuditJournal,
+    mut actor: briareus_oidc_verifier_rs::VerifiedPrincipal,
+    new_client: &str,
+) -> u64 {
+    actor.client_id = new_client.into();
+    let ticket = journal
+        .begin("fixture", &actor, &Method::POST)
+        .await
+        .unwrap();
+    let id = ticket.id();
+    journal.identify(id, "list_fixture".into()).await.unwrap();
+    ticket.complete(200, None).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn detail_actor_alias_is_stable_across_restart_and_client_rotation() {
+    let dir = Temp::new();
+    let first = first_record(&dir.0).await;
+    let journal = AuditJournal::open(&dir.0, 65536).unwrap();
+    let initial = journal.tool_actor(first).await.unwrap().unwrap();
+    let next = call_for(&journal, owner("actor-a"), "rotated").await;
+    let other = call_for(&journal, owner("actor-b"), "first").await;
+    assert_eq!(
+        journal.tool_actor(next).await.unwrap().as_ref(),
+        Some(&initial)
+    );
+    assert_ne!(
+        journal.tool_actor(other).await.unwrap().as_ref(),
+        Some(&initial)
+    );
+    assert_safe_actor(&initial);
+}
+
+async fn first_record(path: &std::path::Path) -> u64 {
+    let journal = AuditJournal::open(path, 65536).unwrap();
+    call_for(&journal, owner("actor-a"), "first").await
+}
+
+fn assert_safe_actor(initial: &Value) {
+    assert_eq!(initial["kind"], "oidc_account");
+    assert!(!initial.to_string().contains("actor-a"));
+    assert_eq!(
+        super::journal_actor::actor(&json!({"subject":"historical-subject"})),
+        Value::Null
+    );
 }
