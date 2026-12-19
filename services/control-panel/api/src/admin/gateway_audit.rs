@@ -12,6 +12,28 @@ pub(super) fn routes() -> Router<AdminState> {
     Router::new()
         .route("/admin/api/calls/gateway", get(gateway_calls))
         .route("/admin/api/calls/gateway/recent", get(gateway_recent_calls))
+        .route("/admin/api/calls/gateway/detail", get(gateway_call_detail))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetailQuery {
+    id: u64,
+}
+
+async fn gateway_call_detail(
+    State(s): State<AdminState>,
+    Query(query): Query<DetailQuery>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<crate::identity::GatewayCallDetail>, ApiError> {
+    let token = crate::identity::bearer(&headers)
+        .map_err(|_| ApiError(axum::http::StatusCode::UNAUTHORIZED, "unauthorized".into()))?;
+    s.identity
+        .audit_detail(query.id, token)
+        .await
+        .map_err(|_| ApiError::unavailable())?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("call detail unavailable"))
 }
 
 #[derive(Deserialize)]

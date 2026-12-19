@@ -23,7 +23,16 @@ export interface GatewayRecentPage {
   journal_bytes: number
   journal_limit_bytes: number
 }
+export type { GatewayCallDetail } from "./gateway-detail"
+import { validDetail, type GatewayCallDetail } from "./gateway-detail"
+
 export const gatewayCallsApi = {
+  detail: async (id: number, signal: AbortSignal): Promise<GatewayCallDetail> => {
+    if (!Number.isSafeInteger(id) || id < 0) throw new Error("Invalid call ID")
+    const data = await request<unknown>("/api/calls/gateway/detail?id=" + id, { signal, cache: "no-store" }, { notifyErrors: false })
+    if (!validDetail(data, id)) throw new Error("Invalid call detail")
+    return data
+  },
   recent: (limit = 100, options: RequestOptions = {}, before?: number): Promise<GatewayRecentPage> => {
     const params = new URLSearchParams({ limit: String(Math.max(1, Math.min(100, Math.trunc(limit)))) })
     if (before !== undefined) params.set("before", String(before))

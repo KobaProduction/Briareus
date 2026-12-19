@@ -14,7 +14,9 @@ function switches(){return [...doc().querySelectorAll('main [role="switch"]')].f
 function clicked(el){assert(el,'Missing click target');el.click()}
 async function open(view){frame.src='/tests/dashboard-calls-vcs-598.fixture.html?view='+view;await until(()=>doc()?.location?.search.includes('view='+view)&&win()?.dashboardCallsVcsFixture&&doc()?.querySelector('main'),'Fixture failed to mount '+view);return win().dashboardCallsVcsFixture}
 try{
- let f=await open('vcs'); await until(()=>switches().length===3,'Missing VCS policy switches');
+ let f;
+ if(new URLSearchParams(location.search).get('only')!=='calls'){
+ f=await open('vcs'); await until(()=>switches().length===3,'Missing VCS policy switches');
  assert(switches()[0].getAttribute('aria-checked')==='true','Initial GitHub policy incorrect');
  clicked(switches()[0]);await until(()=>switches()[0].getAttribute('aria-checked')==='false','Policy draft toggle did not apply');
  button('Refresh').click();await until(()=>!!dialog(),'Dirty VCS refresh did not request consent');
@@ -148,6 +150,7 @@ try{
    assert(doc().documentElement.scrollWidth<=width+1,'Server cache overflows '+width+'px viewport');
  }
  report('PASS Server cache responsive 320/390/768/1280/1920px');
+ }
  f=await open('calls');await until(()=>doc().body.textContent.includes('terminal_exec'),'Gateway recent calls did not render');
  assert(doc().querySelector('main [role="table"][aria-label="Recent MCP requests"]'),'Gateway current journal not the default view');
  assert(!doc().body.textContent.includes('01/01/2026'),'Gateway Calls should not render absolute timestamp');
@@ -156,6 +159,40 @@ try{
  assert(!doc().querySelector('main input[type="search"]'),'The active Gateway history must not have a search field');
  assert(!doc().body.textContent.includes('All retained Gateway history'),'Redundant Gateway history description remains');
  report('PASS full MCP Calls table renders live relative seconds');
+ const dataRows=()=>[...doc().querySelectorAll('main [role="row"][tabindex="0"]')];
+ const details=()=>[...doc().querySelectorAll('[data-testid="mcp-call-details"]')].find(visible);
+ dataRows()[0].click();
+ await until(()=>details()?.textContent.includes('terminal_exec'),'Click did not open the selected call');
+ assert(details().textContent.includes('1000') && details().textContent.includes('Processing'),'Wrong call or lifecycle in details');
+ assert(details().textContent.includes('tools/call') && details().textContent.includes('Unavailable'),'Ongoing values should not be fabricated');
+ await until(()=>details()?.querySelector('pre code span.text-sky-600'),'No token-colored JSON request');
+ assert(details().textContent.includes('Response body not recorded') && !details().textContent.includes('synthetic-not-for-display'),'Invalid payload disclosure/notice');
+ assert(details().querySelector('pre code').textContent.includes('\n  "method":') && details().textContent.includes('[redacted]'),'Not pretty printed or masked');
+ assert(!details().querySelector('textarea,input,[contenteditable=true]'),'Record was editable');
+ f.finishFirstCall=true; f.broadcastGateway();
+ await until(()=>details()?.textContent.includes('10 ms') && details()?.textContent.includes('Succeeded'),'Open call did not follow its own completion');
+ await until(()=>details()?.querySelectorAll('pre code').length===2,'Response JSON missing');
+ assert(details().textContent.includes('<b>literal</b>') && !details().querySelector('b'),'JSON rendered as HTML');
+ assert(details().querySelectorAll('pre code')[1].textContent.includes('"{\\"raw\\":true}"'),'String-valued JSON was reinterpreted');
+ doc().querySelector('[role="dialog"] button[aria-label="Close"]').click();
+ await until(()=>!details(),'Close did not dismiss call detail');
+ dataRows()[2].focus();
+ dataRows()[2].dispatchEvent(new win().KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ await until(()=>details()?.textContent.includes('tool_error') && details()?.textContent.includes('996'),'Keyboard opened the wrong call');
+ assert(details().textContent.includes('500') && details().textContent.includes('12 ms'),'Response metadata missing');
+ await until(()=>details()?.querySelectorAll('pre code')[1]?.textContent==='null','Recorded null was treated as absent');
+ doc().querySelector('[role="dialog"] button[aria-label="Close"]').click();
+ dataRows()[1].click(); await until(()=>details()?.textContent.includes('Request body not recorded'),'Missing historical state');
+ assert(!details().querySelector('pre'),'Previous per-call body leaked across selection');
+ doc().querySelector('[role="dialog"] button[aria-label="Close"]').click();
+ dataRows()[3].click(); await until(()=>details()?.textContent.includes('Unavailable for this session'),'Authorization error not handled');
+ assert(!details().querySelector('pre'),'Denied call exposed payloads');
+ doc().querySelector('[role="dialog"] button[aria-label="Close"]').click();
+ dataRows()[4].click(); await until(()=>details()?.textContent.includes('Content omitted'),'Excluded call rendered as a recorded input');
+ f.endSession(); await until(()=>!details(),'Expired session retained prior call details');
+ f.startSession(); await until(()=>dataRows().length>0,'Calls did not recover after new session');
+ assert(!details() && f.gatewayReads===0,'Selection survived logout or fetched unrelated audit entries');
+ report('PASS MCP call details: pointer, keyboard, exact entry, live updates, no payload leakage, logout');
  report('PASS current Gateway calls stream through one shared WebSocket topic without per-tab polling');
  const priorCalls=f.gatewayReads;
  assert(priorCalls===0,'Full Calls initiated a per-tab latest-call GET');

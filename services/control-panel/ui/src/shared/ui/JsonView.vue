@@ -3,7 +3,7 @@ import { computed, ref } from "vue"
 import { Braces, Check, Copy, Text } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 
-const props = defineProps<{ value: string | unknown }>()
+const props = defineProps<{ value: unknown; exactJson?: boolean }>()
 const { t } = useI18n()
 const mode = ref<"formatted" | "raw">("formatted")
 const copied = ref(false)
@@ -13,7 +13,7 @@ const MAX_NESTED_DEPTH = 3
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 type Token = { text: string; kind: "plain" | "key" | "string" | "number" | "boolean" | "null" }
 
-const raw = computed(() => typeof props.value === "string" ? props.value : JSON.stringify(props.value, null, 2))
+const raw = computed(() => !props.exactJson && typeof props.value === "string" ? props.value : JSON.stringify(props.value, null, 2))
 
 function parseNested(value: unknown, depth = 0): unknown {
   if (depth >= MAX_NESTED_DEPTH) return value
@@ -33,6 +33,8 @@ function parseNested(value: unknown, depth = 0): unknown {
 }
 
 const parsed = computed(() => {
+  // Preserve the recorded type even for strings containing encoded JSON.
+  if (props.exactJson) return { structured: true, value: props.value }
   if (typeof props.value !== "string") return { structured: true, value: parseNested(props.value) }
   const candidate = props.value.trim()
   if (!candidate) return { structured: false, value: "" }
@@ -76,7 +78,7 @@ async function copyRaw(): Promise<void> {
     <div class="flex items-center justify-between gap-2 border-b border-border/60 px-2 py-1.5">
       <div class="flex items-center gap-1">
         <button type="button" class="rounded px-2 py-1 text-[11px]" :class="mode === 'formatted' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" @click="mode = 'formatted'"><Braces class="mr-1 inline size-3" />{{ t("jsonView.formatted") }}</button>
-        <button type="button" class="rounded px-2 py-1 text-[11px]" :class="mode === 'raw' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" @click="mode = 'raw'"><Text class="mr-1 inline size-3" />{{ t("jsonView.raw") }}</button>
+        <button v-if="!exactJson" type="button" class="rounded px-2 py-1 text-[11px]" :class="mode === 'raw' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" @click="mode = 'raw'"><Text class="mr-1 inline size-3" />{{ t("jsonView.raw") }}</button>
       </div>
       <button type="button" class="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground" @click="copyRaw"><Check v-if="copied" class="size-3 text-emerald-500" /><Copy v-else class="size-3" />{{ copied ? t("jsonView.copied") : t("jsonView.copy") }}</button>
     </div>

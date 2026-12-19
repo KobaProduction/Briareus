@@ -81,6 +81,8 @@ const gatewayPage = (limit: number, before?: number) => {
     const phase: GatewayInvocation["phase"] = ongoing ? "processing" : interrupted ? "interrupted" : "finished"
     const mcp_outcome: GatewayInvocation["mcp_outcome"] = ongoing ? null : interrupted ? "interrupted" : httpOnly ? "unknown" : failed ? "tool_error" : "succeeded"
     return {
+      // Synthetic unexpected fields must never be shown in a call detail.
+      ...(index === 0 ? { unknown_payload: 'synthetic-not-for-display' } : {}),
       id: 1000 - index * 2,
       service: index % 3 === 0 ? "server" : "playwright",
       tool: index % 3 === 0 ? "terminal_exec" : "browser_open",
@@ -101,6 +103,18 @@ gatewayCallsApi.recent = async (limit, _options, before) => {
   if (before === undefined) throw new Error("Per-browser latest Gateway polling prohibited")
   fixture.gatewayReads++
   return gatewayPage(limit, before)
+}
+gatewayCallsApi.detail = async id => {
+  const absent = { state: "not_recorded" } as const
+  if (id === 994) throw new Error("Synthetic caller restriction")
+  if (id === 998) return { version: 1, id, request: absent, response: absent }
+  if (id === 992) return { version: 1, id, request: { state: "omitted" }, response: absent }
+  return {
+    version: 1, id,
+    request: { state: "recorded", filtered: true, value: { method: "tools/call", params: { count: 2, credential: "[redacted]" } } },
+    response: id === 1000 && !fixture.finishFirstCall ? absent :
+      { state: "recorded", filtered: true, value: id === 996 ? null : { ok: true, example: "<b>literal</b>", nested: '{"raw":true}' } },
+  }
 }
 fixture.broadcastGateway = () => eventBus.publishMock("gateway.calls", fixture.failGateway ? "unavailable" : "snapshot",
   fixture.failGateway ? { code: "gateway_audit_unavailable" } : gatewayPage(100))

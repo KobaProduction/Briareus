@@ -6,6 +6,7 @@ import { gatewayCallsApi, type GatewayInvocation, type GatewayRecentPage } from 
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { formatDuration, formatNumber } from "@/shared/lib/format"
 import { navigation } from "@/shared/navigation/router"
+import CallDetailDialog from "./CallDetailDialog.vue"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import Button from "@/shared/ui/Button.vue"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
@@ -14,6 +15,12 @@ const props = withDefaults(defineProps<{ compact?: boolean; recent?: GatewayRece
 const { t } = useI18n()
 const snapshot = ref<GatewayRecentPage | null>(null)
 const records = ref<GatewayInvocation[]>([])
+const selectedId = ref<number | null>(null)
+const selected = computed(() => selectedId.value === null ? null : records.value.find(row => row.id === selectedId.value) ?? null)
+function openCall(row: GatewayInvocation): void {
+  if (!props.compact && eventBus.state.sessionActive) selectedId.value = row.id
+}
+watch(selected, current => { if (!current) selectedId.value = null })
 const loadingMore = ref(false)
 const error = ref("")
 let generation = 0
@@ -103,6 +110,7 @@ onMounted(() => {
 watch(() => eventBus.state.sessionActive, active => {
   if (!active && !props.compact) {
     generation++
+    selectedId.value = null
     snapshot.value = null
     records.value = []
     nextBefore.value = null
@@ -143,6 +151,8 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       :scroll-y="compact ? 620 : 700"
       :virtual="!compact"
       :auto-height="compact"
+      :clickable="!compact"
+      @row-click="openCall"
       @end-reached="loadMore"
     >
       <template #bodyCell="{ column, record, value }">
@@ -152,6 +162,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
         <template v-else><span class="block truncate" :title="value == null ? undefined : String(value)">{{ value ?? '—' }}</span></template>
       </template>
     </VirtualInfiniteTable>
+    <CallDetailDialog :record="selected" :status="selected ? status(selected) : ''" @close="selectedId = null" />
     <div v-if="!compact && hasMore" class="flex justify-center border-t border-border/60 px-4 py-3">
       <Button size="sm" variant="outline" :disabled="loadingMore" @click="loadMore">{{ t("calls.gatewayLoadMore") }}</Button>
     </div>

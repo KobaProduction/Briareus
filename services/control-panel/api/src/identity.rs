@@ -1,5 +1,7 @@
 //! API consumes only the Gateway private identity contract. No OIDC verifier,
 //! provider credentials, or local identity authority is introduced.
+mod audit_detail;
+pub use audit_detail::GatewayCallDetail;
 use chrono::Utc;
 use reqwest::{
     Client, StatusCode,
@@ -504,12 +506,31 @@ mod tests {
         }
         Json(json!({"version":1,"records":[],"limit":100,"scan_limited":false})).into_response()
     }
+    async fn call_detail(
+        headers: HeaderMap,
+        Query(args): Query<std::collections::BTreeMap<String, String>>,
+        Json(proof): Json<Value>,
+    ) -> Response {
+        assert_eq!(headers[header::HOST], HOST);
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
+        assert_eq!(args.len(), 1);
+        assert_eq!(proof, json!({"token":"actor-fixture"}));
+        match args["id"].as_str() {
+            "0" => Json(json!({"version":1,"id":0,"request":{"state":"recorded","filtered":true,"value":null},"response":{"state":"omitted"}})).into_response(),
+            "1" => StatusCode::NOT_FOUND.into_response(),
+            "2" => StatusCode::FORBIDDEN.into_response(),
+            "3" => Json(json!({"version":1,"id":3,"request":{"state":"recorded","filtered":false,"value":"synthetic"},"response":{"state":"not_recorded"}})).into_response(),
+            _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
+
     async fn gateway_fixture(state: &Fixture) -> (GatewayIdentity, tokio::task::JoinHandle<()>) {
         let router = Router::new()
             .route(METADATA, get(meta))
             .route(VERIFY, post(verify))
             .route(AUDIT, get(audit))
             .route(AUDIT_RECENT, get(recent))
+            .route("/internal/audit/v1/detail", post(call_detail))
             .with_state(state.clone());
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
@@ -573,6 +594,26 @@ mod tests {
             headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
         }
         headers
+    }
+
+    #[tokio::test]
+    async fn call_detail_pins_actor_and_rejects_unfiltered_or_foreign_content() {
+        let state = Fixture(Arc::new(Mutex::new(
+            json!({"version":1,"node_id":"node","public_origin":"https://panel.example.test"}),
+        )));
+        let (client, server) = gateway_fixture(&state).await;
+        assert_call_detail_responses(&client).await;
+        server.abort();
+    }
+
+    async fn assert_call_detail_responses(client: &GatewayIdentity) {
+        let captured = client.audit_detail(0, "actor-fixture").await.unwrap();
+        assert!(captured.is_some());
+        for hidden in [1, 2] {
+            let item = client.audit_detail(hidden, "actor-fixture").await.unwrap();
+            assert!(item.is_none());
+        }
+        assert!(client.audit_detail(3, "actor-fixture").await.is_err());
     }
 
     async fn assert_gateway_origin_pin(client: &GatewayIdentity, state: &Fixture) {
