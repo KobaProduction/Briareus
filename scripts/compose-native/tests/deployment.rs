@@ -64,6 +64,33 @@ fn every_owned_entrypoint_is_current_and_round_trips() {
     }
 }
 
+#[test]
+fn morshansk_browser_cutover_changes_only_the_owned_runtime_wiring() {
+    let owner = root().join("services/hands/web/playwright");
+    let mut expected = read(&owner.join("docker-compose.coolify.yaml")).unwrap();
+    let actual = read(&owner.join("docker-compose.morshansk.coolify.yaml")).unwrap();
+    expected["networks"]["chromium-provider-private"] =
+        json!({"external": true, "name": "briareus-morshansk-chromium-provider-private"});
+    expected["volumes"]["browser-profile"]["name"] =
+        json!("briareus-morshansk-chromium-provider-profile");
+    expected["volumes"]["browser-transfers"]["name"] =
+        json!("briareus-morshansk-chromium-provider-transfers");
+    wire_morshansk_browser(&mut expected["services"]["playwright-mcp-hand"]);
+    assert_eq!(actual, expected);
+}
+
+fn wire_morshansk_browser(service: &mut Value) {
+    service.as_object_mut().unwrap().remove("build");
+    service["image"] = json!(
+        r#"briareus-playwright:sha256-d0ddaeb0b2bdd3f2c12187b6de5fa3eeed49820233fcdc77727c70bff0083833"#
+    );
+    service["pull_policy"] = json!("never");
+    service["networks"] = json!(["chromium-provider-private", "default"]);
+    service["environment"]["BROWSER_CDP_URL"] = json!("http://provider-chromium-morshansk:9222");
+    service["environment"]["BROWSER_CONTROL_URL"] =
+        json!("http://provider-chromium-morshansk:9001/RPC2");
+}
+
 type SharedVolumeNames = BTreeMap<String, BTreeSet<String>>;
 type WorkspaceMount = (String, String, String, bool);
 
