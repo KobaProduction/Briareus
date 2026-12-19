@@ -140,17 +140,13 @@ fn record_shared_volume(
 }
 
 fn provider_volume_name(path: &Path, name: &str) -> Option<&'static str> {
-    let owner = path.parent().unwrap();
-    if owner.ends_with("ghidra") {
-        match name {
-            "ghidra-projects" => Some("${GHIDRA_PROJECTS_VOLUME}"),
-            "ghidra-control" => Some("${GHIDRA_DATA_VOLUME}"),
-            _ => None,
-        }
-    } else if owner.ends_with("serena") && name == "serena-state" {
-        Some("${SERENA_STATE_VOLUME}")
-    } else {
-        None
+    match (path.parent()?.file_name()?.to_str()?, name) {
+        ("ghidra", "ghidra-projects") => Some("${GHIDRA_PROJECTS_VOLUME}"),
+        ("ghidra", "ghidra-control") => Some("${GHIDRA_DATA_VOLUME}"),
+        ("serena", "serena-state") => Some("${SERENA_STATE_VOLUME}"),
+        ("playwright", "browser-profile") => Some("briareus-tambov-chromium-provider-profile"),
+        ("playwright", "browser-transfers") => Some("briareus-tambov-chromium-provider-transfers"),
+        _ => None,
     }
 }
 
