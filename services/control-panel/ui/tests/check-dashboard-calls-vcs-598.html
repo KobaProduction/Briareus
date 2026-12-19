@@ -166,7 +166,7 @@ try{
  assert(details().textContent.includes('1000') && details().textContent.includes('Processing'),'Wrong call or lifecycle in details');
  assert(details().textContent.includes('tools/call') && details().textContent.includes('Unavailable'),'Ongoing values should not be fabricated');
  await until(()=>details()?.querySelector('pre code span.text-sky-600'),'No token-colored JSON request');
- assert(details().textContent.includes('Response body not recorded') && !details().textContent.includes('synthetic-not-for-display'),'Invalid payload disclosure/notice');
+ assert(details().textContent.includes('Response not available yet') && !details().textContent.includes('synthetic-not-for-display'),'Invalid payload disclosure/notice');
  assert(details().querySelector('pre code').textContent.includes('\n  "method":') && details().textContent.includes('[redacted]'),'Not pretty printed or masked');
  assert(!details().querySelector('textarea,input,[contenteditable=true]'),'Record was editable');
  f.finishFirstCall=true; f.broadcastGateway();

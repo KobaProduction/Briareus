@@ -69,6 +69,7 @@ function timestamp(ms: number): string | null {
           <p class="mb-1 text-muted-foreground">{{ t("calls.safeProjection") }}</p>
           <JsonView :value="detail.response.value" exact-json />
         </div>
+        <p v-else-if="detail?.request.state === 'recorded' && record.phase === 'processing'" class="mt-2 text-muted-foreground">{{ t("calls.pendingResponse") }}</p>
         <p v-else-if="detail" class="mt-2 text-muted-foreground">{{ t(detail.response.state === 'omitted' ? "calls.bodyOmitted" : "calls.responseNotRecorded") }}</p>
       </section>
     </article>
