@@ -43,7 +43,7 @@ const fixture = {
   saves: 0, settingsLoads: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
-  failGateway: false, cacheClears: 0, gatewayReads: 0, finishFirstCall: false,
+  failGateway: false, actorBatchReads: 0, detailReads: 0, cacheClears: 0, gatewayReads: 0, finishFirstCall: false,
   broadcastGateway: () => undefined as void,
   broadcastMetrics: () => undefined as void,
   setProvider: (value: "github" | "gitlab") => { provider.value = value },
@@ -104,13 +104,20 @@ gatewayCallsApi.recent = async (limit, _options, before) => {
   fixture.gatewayReads++
   return gatewayPage(limit, before)
 }
+const actor = (id: number) => id === 998 ? null : { kind: "oidc_account" as const, label: "account-" + (id === 1000 ? "ab" : "cd").repeat(16) }
+gatewayCallsApi.actors = async ids => {
+  fixture.actorBatchReads++
+  if (!ids.length || ids.length > 100) throw new Error("Unbounded batch")
+  return { version: 1, node: "fixture-node", records: ids.map(id => ({ id, actor: actor(id) })) }
+}
 gatewayCallsApi.detail = async id => {
+  fixture.detailReads++
   const absent = { state: "not_recorded" } as const
   if (id === 994) throw new Error("Synthetic caller restriction")
-  if (id === 998) return { version: 1, node: "fixture-node", id, request: absent, response: absent }
-  if (id === 992) return { version: 1, node: "fixture-node", id, request: { state: "omitted" }, response: absent }
+  if (id === 998) return { version: 1, node: "fixture-node", id, actor: actor(id), request: absent, response: absent }
+  if (id === 992) return { version: 1, node: "fixture-node", id, actor: actor(id), request: { state: "omitted" }, response: absent }
   return {
-    version: 1, node: "fixture-node", id,
+    version: 1, node: "fixture-node", id, actor: actor(id),
     request: { state: "recorded", filtered: true, value: { method: "tools/call", params: { count: 2, credential: "[redacted]" } } },
     response: id === 1000 && !fixture.finishFirstCall ? absent :
       { state: "recorded", filtered: true, value: id === 996 ? null : { ok: true, example: "<b>literal</b>", nested: '{"raw":true}' } },

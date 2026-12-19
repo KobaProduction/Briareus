@@ -7,6 +7,7 @@ import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { formatDuration, formatNumber } from "@/shared/lib/format"
 import { navigation } from "@/shared/navigation/router"
 import CallDetailDialog from "./CallDetailDialog.vue"
+import { useCallActors } from "./use-call-actors"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import Button from "@/shared/ui/Button.vue"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
@@ -15,6 +16,7 @@ const props = withDefaults(defineProps<{ compact?: boolean; recent?: GatewayRece
 const { t } = useI18n()
 const snapshot = ref<GatewayRecentPage | null>(null)
 const records = ref<GatewayInvocation[]>([])
+const { enabled: showActors, actors, failed: actorError } = useCallActors(records, computed(() => !props.compact && eventBus.state.sessionActive))
 const selectedId = ref<number | null>(null)
 const selected = computed(() => selectedId.value === null ? null : records.value.find(row => row.id === selectedId.value) ?? null)
 function openCall(row: GatewayInvocation): void {
@@ -35,6 +37,7 @@ const columns = computed<DataTableColumn[]>(() => [
   { title: t("calls.module"), dataIndex: "service", key: "service", width: 90, sortable: false },
   { title: t("calls.tool"), dataIndex: "tool", key: "tool", sortable: false },
   { title: t("common.status"), dataIndex: "mcp_outcome", key: "status", width: 114, sortable: false },
+  ...(showActors.value && !props.compact ? [{ title: t("calls.caller"), dataIndex: "actor", key: "actor", width: 170, sortable: false }] : []),
   { title: t("calls.duration"), dataIndex: "duration_ms", key: "duration", width: 83, sortable: false, align: "right" },
 ])
 function lifecycle(record: GatewayInvocation): "processing" | "interrupted" | "succeeded" | "failed" | "audit_failure" {
@@ -136,6 +139,10 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
         <span v-if="recentAuditErrors" class="whitespace-nowrap text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.gatewayUnknown') }}: {{ formatNumber(recentAuditErrors) }}</span>
       </div>
     </div>
+    <div v-if="!compact" class="flex items-center justify-end gap-3 px-3 py-2 text-xs">
+      <span v-if="actorError" role="status">{{ t("calls.actorUnavailable") }}</span>
+      <label class="inline-flex cursor-pointer items-center gap-2"><input v-model="showActors" type="checkbox" data-testid="toggle-call-actors" />{{ t("calls.showCaller") }}</label>
+    </div>
     <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
     <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
     <VirtualInfiniteTable
@@ -158,6 +165,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="block truncate whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" compact /><span v-else>—</span></template>
         <template v-else-if="column.key === 'status'"><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'" :title="lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined">{{ status(record) }}</span></template>
+        <template v-else-if="column.key === 'actor'"><span class="block truncate font-mono" :title="actors.get(record.id)?.label">{{ actors.get(record.id)?.label ?? (actors.has(record.id) ? t("calls.actorNotRecorded") : "—") }}</span></template>
         <template v-else-if="column.key === 'duration'"><span class="tabular-nums">{{ record.duration_ms === null ? '—' : formatDuration(record.duration_ms) }}</span></template>
         <template v-else><span class="block truncate" :title="value == null ? undefined : String(value)">{{ value ?? '—' }}</span></template>
       </template>

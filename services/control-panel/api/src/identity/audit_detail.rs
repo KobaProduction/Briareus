@@ -1,4 +1,5 @@
 //! Restricted detail reader: never include bodies in the node-wide recent list or event bus.
+use super::audit_actors::CallActor;
 use super::{GatewayIdentity, IdentityError, VerifyRequest, read_json_limited};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ pub struct GatewayCallDetail {
     version: u8,
     id: u64,
     node: String,
+    #[serde(default)]
+    actor: Option<CallActor>,
     request: CallPart,
     response: CallPart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,6 +45,7 @@ impl GatewayCallDetail {
             && self.node == node
             && !node.is_empty()
             && self.id == id
+            && self.actor.as_ref().is_none_or(CallActor::valid)
             && self.request.safe()
             && self.response.safe()
             && self.signature.as_ref().is_none_or(|s| s.len() <= 2048)
@@ -95,7 +99,7 @@ mod tests {
     use serde_json::json;
 
     fn fixture() -> Value {
-        json!({"version":1,"node":"node","id":0,"request":{"state":"recorded","filtered":true,"value":null},
+        json!({"version":1,"node":"node","id":0,"actor":null,"request":{"state":"recorded","filtered":true,"value":null},
               "response":{"state":"not_recorded"}})
     }
 

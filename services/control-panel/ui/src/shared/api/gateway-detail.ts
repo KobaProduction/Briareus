@@ -1,3 +1,5 @@
+import { validActor, type CallActor } from "./gateway-actors"
+
 export type RecordedJson =
   | { state: "recorded"; filtered: true; value: unknown }
   | { state: "not_recorded" | "omitted" }
@@ -5,6 +7,7 @@ export interface GatewayCallDetail {
   version: 1
   node: string
   id: number
+  actor?: CallActor | null
   request: RecordedJson
   response: RecordedJson
   signature?: string | null
@@ -19,5 +22,6 @@ export function validDetail(value: unknown, id: number): value is GatewayCallDet
   return "node" in value && typeof value.node === "string" && value.node.length > 0 && value.node.length <= 800
     && "id" in value && value.id === id && "request" in value && recordedPart(value.request)
     && "response" in value && recordedPart(value.response)
+    && (!("actor" in value) || value.actor === null || validActor(value.actor))
     && (!("signature" in value) || value.signature == null || typeof value.signature === "string")
 }

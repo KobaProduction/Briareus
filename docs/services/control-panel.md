@@ -92,5 +92,19 @@ invocation journal via `GET /admin/api/calls/gateway`. The direct Gateway
 reader requires the existing internal service credential and canonical private
 host. Records, their storage, capacity and execution admission are owned by
 Gateway. The Panel API is a read-only administration client for this journal. It does
-not create, mutate, retain or delete public invocation records. In the full MCP Calls table, open a row (click, Enter or Space) for that journal entry’s tool, recorded transport outcome and duration. Recent history and broadcasts still contain metadata only. Opening a row requests its separately authorized, short-lived, filtered request and response JSON if explicitly recorded on this node. Otherwise the UI shows that data was not recorded, omitted or is unavailable; it never substitutes a current tool schema or historical archive. No new runtime
-dependency is introduced into Gateway or Hands.
+not create, mutate, retain or delete public invocation records. No runtime
+dependency on the Panel is introduced into Gateway or Hands.
+
+In the full **MCP Calls** table, click a row or press Enter or Space to see its
+tool, transport outcome and duration. Operators can inspect every call on a node
+they are authorized to administer, regardless of which account initiated it.
+The optional **Called by** column is off by default. Turning it on loads only
+technical account labels, not call bodies. A recorded label also appears in the
+detail card. It identifies an authenticated account on that node, not necessarily
+a person. Older entries without a label are never guessed from raw identity fields.
+
+The recent list and event stream contain no bodies. Opening a row separately
+requests its short-lived, filtered request and response JSON if recording was
+enabled on that node. The UI distinguishes omitted or not-recorded content from
+a JSON null and from a failed read. It never substitutes a current tool schema
+for a signature at call time or reconstructs missing history.

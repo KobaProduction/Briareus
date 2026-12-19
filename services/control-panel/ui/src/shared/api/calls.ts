@@ -25,8 +25,15 @@ export interface GatewayRecentPage {
 }
 export type { GatewayCallDetail } from "./gateway-detail"
 import { validDetail, type GatewayCallDetail } from "./gateway-detail"
+import { validActors, type NodeCallActors } from "./gateway-actors"
 
 export const gatewayCallsApi = {
+  actors: async (ids: number[], signal: AbortSignal): Promise<NodeCallActors> => {
+    if (!ids.length || ids.length > 100 || !ids.every(id => Number.isSafeInteger(id) && id >= 0)) throw new Error("Invalid call IDs")
+    const data = await request<unknown>("/api/calls/gateway/actors?ids=" + ids.join(","), { signal, cache: "no-store" }, { notifyErrors: false })
+    if (!validActors(data, ids)) throw new Error("Invalid recorded accounts")
+    return data
+  },
   detail: async (id: number, signal: AbortSignal): Promise<GatewayCallDetail> => {
     if (!Number.isSafeInteger(id) || id < 0) throw new Error("Invalid call ID")
     const data = await request<unknown>("/api/calls/gateway/detail?id=" + id, { signal, cache: "no-store" }, { notifyErrors: false })
