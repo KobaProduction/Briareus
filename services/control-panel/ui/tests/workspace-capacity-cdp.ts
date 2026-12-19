@@ -85,6 +85,29 @@ async function assertScope(driver: CdpDriver): Promise<void> {
     "Missing visible distinction from native Ghidra capacity")
 }
 
+async function refreshFixture(driver: CdpDriver): Promise<CdpDriver> {
+  const started = await driver.evaluate<number>(
+    "(() => { setTimeout(() => location.reload(), 25); return performance.timeOrigin; })()",
+  )
+  driver.close()
+  const next = await CdpDriver.connect(fixtureUrl, 9328)
+  try {
+    await until(async () => {
+      try {
+        return await next.evaluate<boolean>("location.href === " + JSON.stringify(fixtureUrl) +
+          " && performance.timeOrigin > " + started + " && document.readyState === 'complete'")
+      } catch (error) {
+        if (!/Cannot find (?:default execution )?context|Cannot find context|Not attached to an active page/i.test(String(error))) throw error
+        return false
+      }
+    }, "Fixture reload did not create a new document")
+    return next
+  } catch (error) {
+    next.close()
+    throw error
+  }
+}
+
 async function growInBrowser(driver: CdpDriver, fixture: EmptyWorkspaceFixture): Promise<void> {
   await assertCounters(driver, [2, 0, 2])
   await typeLimit(driver, "10")
@@ -93,15 +116,12 @@ async function growInBrowser(driver: CdpDriver, fixture: EmptyWorkspaceFixture):
   await driver.click(save)
   await assertCounters(driver, [10, 0, 10])
   ensure((await fixture.counts()).desired_count === 10, "Browser save did not persist in the fixture API")
-  await driver.call("Page.reload")
-  await assertCounters(driver, [10, 0, 10])
 }
 
 async function assertFullPool(driver: CdpDriver, fixture: EmptyWorkspaceFixture, keys: string[]): Promise<void> {
   ensure(await fixture.reserve(keys[0]) === 200, "Replay should preserve the existing empty reservation")
   ensure(await fixture.reserve(crypto.randomUUID()) === 409, "Eleventh empty reservation did not fail closed")
   ensure(await fixture.resize(9, 10) === 409, "Reduction evicted an occupied empty reservation")
-  await driver.call("Page.reload")
   await assertCounters(driver, [10, 10, 0])
   await typeLimit(driver, "9")
   ensure(await driver.evaluate<boolean>("document.querySelector(" + JSON.stringify(save) + ")?.disabled === true"),
@@ -124,23 +144,38 @@ async function narrowViewport(driver: CdpDriver): Promise<void> {
   await until(() => driver.onScreen(input, 390, 844), "Workspace slot field not reachable at narrow viewport")
 }
 
-const driver = await CdpDriver.connect(fixtureUrl, 9328)
 const fixture = await EmptyWorkspaceFixture.connect()
+let driver = await CdpDriver.connect(fixtureUrl, 9328)
 const reserved: string[] = []
+let stage = "verify the isolated editor"
 try {
-  await driver.viewport(1365, 900)
   ensure(await driver.evaluate<boolean>('location.hash === "#settings/workspace-capacity"'), "Fixture did not open the Workspace settings route")
   await assertScope(driver)
+  stage = "save the new limit"
+  await driver.viewport(1365, 900)
   await growInBrowser(driver, fixture)
+
+  stage = "reload and read the saved limit"
+  driver = await refreshFixture(driver)
+  await assertCounters(driver, [10, 0, 10])
+
+  stage = "fill and reload the empty workspace pool"
   await reserveEmptyFixture(fixture, reserved)
+  driver = await refreshFixture(driver)
   await assertFullPool(driver, fixture, reserved)
+
+  stage = "release the reservations and read the reset limit"
   for (const id of reserved) await fixture.release(id)
   reserved.length = 0
   ensure(await fixture.resize(2, 10) === 200, "Could not reset the empty test fixture")
-  await driver.call("Page.reload")
+  driver = await refreshFixture(driver)
   await assertCounters(driver, [2, 0, 2])
+
+  stage = "verify the narrow viewport"
   await narrowViewport(driver)
   console.log("Workspace editor Chromium fixture: save/refresh, 10 empty slots, no eviction, release/reset and narrow viewport passed.")
+} catch (error) {
+  throw new Error("Workspace fixture could not " + stage + ": " + String(error), { cause: error })
 } finally {
   for (const id of reserved) await fixture.release(id).catch(() => undefined)
   driver.close()
