@@ -427,8 +427,11 @@ fn build_gateway_directory(
 fn prepare_mcp_services(
     path: &std::path::Path,
     telemetry: &GatewayTelemetry,
+    selection: Option<String>,
 ) -> anyhow::Result<McpGateway> {
-    Ok(mandatory_mcp_journal(path)?.with_audit_telemetry(telemetry.clone()))
+    mandatory_mcp_journal(path)?
+        .with_audit_telemetry(telemetry.clone())
+        .with_details(selection.as_deref())
 }
 
 fn prepare_gateway_auth(
@@ -473,7 +476,7 @@ async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<Gatew
         &telemetry,
     )
     .await?;
-    let mcp = prepare_mcp_services(&config.audit_root, &telemetry)?;
+    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_selection)?;
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());
     let launch = GatewayLaunch::new(runtime, config.commit, config.websocket_max_bytes);
     Ok(launch.finish(dependencies, telemetry, shutdown_guard))

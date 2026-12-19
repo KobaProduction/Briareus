@@ -7,7 +7,7 @@ use axum::{
 };
 use std::collections::BTreeMap;
 
-fn query<B>(
+pub(super) fn query<B>(
     request: &Request<B>,
     allowed: &[&str],
 ) -> Result<BTreeMap<String, String>, StatusCode> {
@@ -43,7 +43,7 @@ fn nonnegative(value: Option<&String>, default: u64) -> Result<u64, StatusCode> 
     })
 }
 
-fn no_store(mut response: Response) -> Response {
+pub(super) fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),

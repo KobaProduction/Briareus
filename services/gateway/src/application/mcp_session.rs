@@ -12,6 +12,10 @@ pub(crate) struct SessionOwner {
 }
 
 impl SessionOwner {
+    pub(crate) fn subject(&self) -> &str {
+        &self.subject
+    }
+
     pub(crate) fn from_principal(principal: &VerifiedPrincipal) -> Option<Self> {
         if principal.subject.len() > MAX_OWNER_BYTES || principal.client_id.len() > MAX_OWNER_BYTES
         {

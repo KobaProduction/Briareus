@@ -2,6 +2,10 @@
 //! ownership or protocol translation lives here. Bounded passive observation of
 //! tool call envelopes is separate from the byte-preserving relay.
 mod audit;
+mod detail;
+mod detail_projection;
+#[cfg(test)]
+mod detail_tests;
 mod journal;
 mod result_stream;
 mod session;
@@ -232,6 +236,7 @@ pub struct McpGateway {
     in_flight: Arc<Semaphore>,
     audit_telemetry: GatewayTelemetry,
     audit_journal: AuditJournal,
+    details: detail::DetailStore,
 }
 
 fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
@@ -653,7 +658,26 @@ impl McpGateway {
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             audit_telemetry: GatewayTelemetry::default(),
             audit_journal,
+            details: Default::default(),
         })
+    }
+
+    pub(crate) fn with_details(mut self, selection: Option<&str>) -> anyhow::Result<Self> {
+        self.details = detail::DetailStore::configure(selection)?;
+        Ok(self)
+    }
+
+    pub(crate) async fn audit_detail(
+        &self,
+        id: u64,
+        subject: String,
+    ) -> Result<Option<serde_json::Value>, ()> {
+        let authorized = self
+            .audit_journal
+            .owns_tool(id, subject)
+            .await
+            .map_err(|_| ())?;
+        Ok(authorized.then(|| self.details.lookup(id)))
     }
 
     pub fn with_audit_telemetry(mut self, telemetry: GatewayTelemetry) -> Self {
@@ -779,17 +803,33 @@ impl McpGateway {
         })
     }
 
+    fn admission_audit_tap(
+        &self,
+        admission: &ExchangeAdmission,
+        headers: &HeaderMap,
+    ) -> Option<AuditTap> {
+        let mut audit = self.audit_tap(
+            &admission.authority.method,
+            headers,
+            admission.surface.service_id.clone(),
+        );
+        if let Some(tap) = audit.as_mut() {
+            tap.bind_details(self.details.bind(
+                admission.authority.owner.subject(),
+                &admission.surface.service_id,
+                admission.ticket.id(),
+            ));
+        }
+        audit
+    }
+
     fn build_exchange(&self, input: ExchangeInput) -> AdmittedExchange {
         let ExchangeInput {
             admission,
             parts,
             body,
         } = input;
-        let audit = self.audit_tap(
-            &admission.authority.method,
-            &parts.headers,
-            admission.surface.service_id.clone(),
-        );
+        let audit = self.admission_audit_tap(&admission, &parts.headers);
         let outbound = self.outbound_exchange_request(&admission, &parts, body, &audit);
         admission.into_exchange(audit, outbound)
     }

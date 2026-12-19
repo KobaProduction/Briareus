@@ -285,6 +285,7 @@ pub(crate) struct GatewayConfig {
     pub provisioning_token: Option<String>,
     pub websocket_max_bytes: usize,
     pub audit_root: std::path::PathBuf,
+    pub detail_selection: Option<String>,
     pub commit: String,
     pub telemetry: briareus_telemetry::TelemetryConfig,
 }
@@ -617,6 +618,7 @@ impl GatewayConfig {
             provisioning_token: core.provisioning_token,
             websocket_max_bytes,
             audit_root,
+            detail_selection: read("GATEWAY_MCP_DETAIL_CAPTURE"),
             commit: source_commit(&read),
             telemetry,
         })

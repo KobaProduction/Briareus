@@ -1,0 +1,165 @@
+use super::{
+    audit::AuditTap,
+    detail::{DetailStore, ResponseCapture},
+    detail_projection,
+    journal::AuditJournal,
+    result_stream::WireMode,
+};
+use axum::{body::Bytes, http::Method};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+const POLICY: &str = r#"{"subject":"owner","service":"fixture","tools":["list_fixture"]}"#;
+const REQUEST: &str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_fixture","arguments":{"limit":5,"secret":"never-retain","unexpected-customer-name":123}}}"#;
+const ANSWER: &str = r#"{"jsonrpc":"2.0","id":9,"result":{"isError":false,"content":[{"type":"text","text":"never-retain"}],"structuredContent":{"result":{"count":3,"private":"never-retain"}}}}"#;
+
+fn assert_filtered(detail: &Value) {
+    assert_eq!(detail.pointer("/request/state"), Some(&json!("recorded")));
+    assert_eq!(detail.pointer("/request/filtered"), Some(&json!(true)));
+    assert_eq!(
+        detail.pointer("/request/value/params/arguments"),
+        Some(&json!({"limit":5}))
+    );
+    assert_eq!(
+        detail.pointer("/response/value/result/structuredContent/result"),
+        Some(&json!({"count":3}))
+    );
+    assert_eq!(
+        detail.pointer("/response/value/result/content"),
+        Some(&json!([{"type":"text"}]))
+    );
+    assert!(!detail.to_string().contains("never-retain"));
+    assert!(!detail.to_string().contains("unexpected-customer-name"));
+}
+
+async fn inspect_tap(store: &DetailStore, id: u64) {
+    let mut tap = AuditTap::new(Default::default(), "fixture".into());
+    tap.bind_details(store.bind("owner", "fixture", id));
+    let shared = tap.observer();
+    {
+        let mut probe = shared.lock().unwrap();
+        probe.request_chunk(REQUEST.as_bytes());
+        probe.request_complete();
+    }
+    tap.response(200, Some("application/json"), false);
+    tap.observe(&Ok(Bytes::from_static(ANSWER.as_bytes())))
+        .await;
+    tap.completed();
+    assert!(tap.snapshot().await.is_some());
+}
+
+#[tokio::test]
+async fn detail_bounded_projection_observer_matches_wire() {
+    let store = DetailStore::configure(Some(POLICY)).unwrap();
+    inspect_tap(&store, 0).await;
+    assert_filtered(&store.lookup(0));
+}
+
+#[tokio::test]
+async fn detail_selection_does_not_default_to_every_tool() {
+    let store = DetailStore::configure(Some(POLICY)).unwrap();
+    assert!(DetailStore::default().bind("owner", "fixture", 1).is_none());
+    assert!(store.bind("another", "fixture", 1).is_none());
+    assert!(store.bind("owner", "other", 1).is_none());
+    let binding = store.bind("owner", "fixture", 1).unwrap();
+    assert!(!binding.request("unapproved_tool", &json!({})));
+    assert_eq!(store.lookup(1)["request"]["state"], "not_recorded");
+    assert!(DetailStore::configure(Some("{}")).is_err());
+    assert!(
+        DetailStore::configure(Some(r#"{"subject":"owner","service":"*","tools":["*"]}"#)).is_err()
+    );
+}
+
+fn response_capture(store: &DetailStore, id: u64) -> ResponseCapture {
+    let binding = store.bind("owner", "fixture", id).unwrap();
+    binding.request("list_fixture", &serde_json::from_str(REQUEST).unwrap());
+    ResponseCapture::new(WireMode::Json, json!(9), binding)
+}
+
+#[tokio::test]
+async fn detail_untrusted_and_oversized_results_never_become_recorded() {
+    let store = DetailStore::configure(Some(POLICY)).unwrap();
+    let mut invalid = response_capture(&store, 1);
+    invalid.chunk(br#"{"jsonrpc":"2.0","id":99,"result":{"isError":true}}"#);
+    invalid.finish();
+    assert_eq!(store.lookup(1)["response"]["state"], "omitted");
+    let mut too_big = response_capture(&store, 2);
+    too_big.chunk(&vec![b'x'; 16385]);
+    too_big.chunk(ANSWER.as_bytes());
+    too_big.finish();
+    assert_eq!(store.lookup(2)["response"]["state"], "omitted");
+}
+
+#[test]
+fn detail_sse_response_matches_single_matching_id() {
+    let events = format!(
+        "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notification\"}}\r\n\r\ndata: {ANSWER}\r\n\r\n"
+    );
+    assert_eq!(
+        detail_projection::from_sse(events.as_bytes(), &json!(9)),
+        detail_projection::from_json(ANSWER.as_bytes(), &json!(9))
+    );
+    assert!(detail_projection::from_sse(events.repeat(2).as_bytes(), &json!(9)).is_none());
+}
+
+fn owner(sub: &str) -> briareus_oidc_verifier_rs::VerifiedPrincipal {
+    briareus_oidc_verifier_rs::VerifiedPrincipal {
+        subject: sub.into(),
+        client_id: "agent-test".into(),
+        username: "fixture".into(),
+        display_name: "Fixture".into(),
+        roles: vec![],
+        scopes: vec![],
+        expires_at: u64::MAX,
+    }
+}
+
+struct Temp(std::path::PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(std::env::temp_dir().join(format!(
+            "briareus-detail-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn assert_journal_owner(j: &AuditJournal, id: u64) {
+    assert!(j.owns_tool(id, "owner".into()).await.unwrap());
+    assert!(!j.owns_tool(id, "foreign".into()).await.unwrap());
+    assert!(!j.owns_tool(id + 1, "owner".into()).await.unwrap());
+    assert!(!j.owns_tool(id, String::new()).await.unwrap());
+}
+
+#[tokio::test]
+async fn detail_journal_matches_exact_offset_and_original_owner_only() {
+    let dir = Temp::new();
+    let j = AuditJournal::open(&dir.0, 65536).unwrap();
+    let ticket = j
+        .begin("fixture", &owner("owner"), &Method::POST)
+        .await
+        .unwrap();
+    let id = ticket.id();
+    assert_eq!(id, 0);
+    assert!(!j.owns_tool(id, "owner".into()).await.unwrap());
+    j.identify(id, "list_fixture".into()).await.unwrap();
+    assert_journal_owner(&j, id).await;
+    ticket.complete(200, None).await.unwrap();
+    drop(j);
+    let reopened = AuditJournal::open(&dir.0, 65536).unwrap();
+    assert_journal_owner(&reopened, id).await;
+    assert_unrecorded(id);
+}
+
+fn assert_unrecorded(id: u64) {
+    assert_eq!(
+        DetailStore::default().lookup(id)["request"]["state"],
+        "not_recorded"
+    );
+}

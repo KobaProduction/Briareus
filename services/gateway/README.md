@@ -322,6 +322,29 @@ not a claim of infinite physical retention or an excuse to delete history.
 The original raw byte-cursor reader remains for authenticated export and
 external archiving. Control Panel never mutates Gateway's journal.
 
+### Optional read-only call inspection
+
+The separate private `POST /internal/audit/v1/detail?id=<start-byte-offset>`
+requires both the internal service credential and the caller's original
+Gateway-verifiable ticket/OIDC token in the request body. Only the subject
+that originated the identified call can read a detail. Unknown IDs and calls
+by other subjects return the same not-found response. Results are not cached
+by HTTP clients. The recent-list and durable journal contracts do not change.
+
+A deployment may deliberately configure `GATEWAY_MCP_DETAIL_CAPTURE` with
+a bounded JSON selection, for example
+`{"subject":"synthetic-fixture","service":"fixture","tools":["list_fixture"]}`.
+Without a selection, no detail bodies are kept. For matches only, the Gateway
+temporarily keeps a **filtered JSON projection**, not the verbatim payload:
+bounded counters/pagination and specific booleans/enums, tool name, content
+types and safe result fields. Free text, command output, images, arbitrary
+keys, IDs, headers and credentials are never retained. Each side is bounded
+to 16 KiB before projection; partial or uncorrelated results are omitted.
+The cache holds at most 128 calls, readable for five minutes; expiry is
+checked on every access and swept every 15 seconds. Restart clears it.
+Unavailable history is marked `not_recorded`, not reconstructed from logs.
+This does not enable any release or live capture by default.
+
 ## OIDC diagnostics
 
 Gateway telemetry starts before OIDC verifier/client discovery and role provisioning. Startup failures are emitted with fixed component/failure categories. Browser login callback failures are recorded as warnings for caller rejections or errors for provider/verification failures. Diagnostics never include credentials, tokens, claims or raw provider responses.

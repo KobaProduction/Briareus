@@ -40,6 +40,8 @@ pub(super) struct Observer {
     request_overflow: bool,
     request_id: Option<Value>,
     tool: Option<String>,
+    binding: Option<super::detail::Binding>,
+    detail_requested: bool,
 }
 
 pub(super) fn valid_name(s: &str) -> bool {
@@ -88,9 +90,14 @@ impl Observer {
         }
         let parsed = serde_json::from_slice::<Value>(&self.request).ok();
         self.request.clear();
-        let Some((id, name)) = parsed.and_then(|value| observed_tool_call(&value)) else {
+        let Some(value) = parsed else { return };
+        let Some((id, name)) = observed_tool_call(&value) else {
             return;
         };
+        self.detail_requested = self
+            .binding
+            .as_ref()
+            .is_some_and(|binding| binding.request(&name, &value));
         self.request_id = Some(id);
         self.tool = Some(name);
     }
@@ -112,6 +119,7 @@ pub(super) struct AuditTap {
     ended: bool,
     failed: bool,
     stream: Option<ResultStream>,
+    capture: Option<super::detail::ResponseCapture>,
     resolved: Option<ResultKind>,
 }
 
@@ -142,7 +150,14 @@ impl AuditTap {
             ended: false,
             failed: false,
             stream: None,
+            capture: None,
             resolved: None,
+        }
+    }
+
+    pub(super) fn bind_details(&mut self, binding: Option<super::detail::Binding>) {
+        if let Ok(mut probe) = self.observer.lock() {
+            probe.binding = binding;
         }
     }
 
@@ -157,6 +172,12 @@ impl AuditTap {
             .ok()
             .and_then(|probe| probe.request_id.clone());
         if let Some(id) = id {
+            self.capture = self
+                .observer
+                .lock()
+                .ok()
+                .and_then(|probe| probe.binding.clone().filter(|_| probe.detail_requested))
+                .map(|binding| super::detail::ResponseCapture::new(mode, id.clone(), binding));
             self.stream = Some(ResultStream::start(mode, id));
         }
     }
@@ -177,6 +198,9 @@ impl AuditTap {
     pub(super) async fn observe(&mut self, item: &Result<axum::body::Bytes, reqwest::Error>) {
         match item {
             Ok(bytes) if !self.failed => {
+                if let Some(capture) = self.capture.as_mut() {
+                    capture.chunk(bytes);
+                }
                 if let Some(stream) = &self.stream
                     && stream.chunk(bytes.clone()).await.is_err()
                 {
@@ -204,6 +228,11 @@ impl AuditTap {
             None
         }
         .unwrap_or(ResultKind::Unknown);
+        if outcome != ResultKind::Unknown
+            && let Some(capture) = self.capture.take()
+        {
+            capture.finish();
+        }
         self.resolved = Some(outcome);
         Some(ToolObservation { tool, outcome })
     }

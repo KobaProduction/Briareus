@@ -1,5 +1,6 @@
 //! HTTP composition of application use cases and transport adapters.
 mod audit;
+mod call_detail;
 mod mcp_route;
 use super::{
     auth::{self, GatewayAuth},
@@ -178,18 +179,15 @@ async fn forward_request(state: &AppState, request: Request<Body>) -> Response {
 }
 
 async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> Response {
-    let path = request.uri().path();
-    if matches!(
-        path,
-        identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH
-    ) {
-        return identity_route(&state, request).await;
-    }
-    if matches!(
-        path,
-        "/internal/audit/v1/recent" | "/internal/audit/v1/events"
-    ) {
-        return audit::route(&state, request).await;
+    match request.uri().path() {
+        identity_routes::METADATA_PATH | identity_routes::VERIFY_PATH => {
+            return identity_route(&state, request).await;
+        }
+        "/internal/audit/v1/detail" => return call_detail::route(&state, request).await,
+        "/internal/audit/v1/recent" | "/internal/audit/v1/events" => {
+            return audit::route(&state, request).await;
+        }
+        _ => {}
     }
     if let Some(rejected) = blocked_route(&state, &request) {
         return rejected;

@@ -428,6 +428,21 @@ fn recent_call(file: &mut File, call: &IndexedCall) -> Result<Value, JournalErro
     }))
 }
 
+fn owns_tool_record(inner: &JournalFile, id: u64, subject: &str) -> Result<bool, JournalError> {
+    if inner.poisoned {
+        return Err(JournalError);
+    }
+    let Ok(index) = inner.calls.binary_search_by_key(&id, |c| c.started_at) else {
+        return Ok(false);
+    };
+    if subject.is_empty() || inner.calls[index].tool.is_none() {
+        return Ok(false);
+    }
+    let mut reader = inner.file.try_clone().map_err(|_| JournalError)?;
+    let start = read_record(&mut reader, id)?;
+    Ok(start.get("subject").and_then(Value::as_str) == Some(subject))
+}
+
 fn recent_phase(completed: Option<&Value>, active: bool) -> &'static str {
     match completed {
         Some(record)
@@ -521,6 +536,16 @@ impl AuditJournal {
 
     /// Persist only the validated tool name after the request body is parsed,
     /// before the upstream Hand starts executing that tool. Never persist args.
+    pub(super) async fn owns_tool(&self, id: u64, subject: String) -> Result<bool, JournalError> {
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            owns_tool_record(&inner, id, &subject)
+        })
+        .await
+        .map_err(|_| JournalError)?
+    }
+
     pub(super) async fn identify(&self, id: u64, tool: String) -> Result<(), JournalError> {
         if !super::audit::valid_name(&tool) {
             return Err(JournalError);

@@ -45,7 +45,7 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-async fn parse_token(request: Request<Body>) -> Result<String, Response> {
+pub(super) async fn parse_token(request: Request<Body>) -> Result<String, Response> {
     let body = to_bytes(request.into_body(), MAX_MESSAGE_BYTES)
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
@@ -65,7 +65,7 @@ fn token_failure(error: VerificationFailure) -> StatusCode {
     }
 }
 
-async fn principal_for_token(
+pub(super) async fn principal_for_token(
     auth: &GatewayAuth,
     sessions: Option<&BrowserSessions>,
     token: &str,
