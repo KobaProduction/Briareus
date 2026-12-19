@@ -12,7 +12,7 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
-    networks: [briareus-private]
+    networks: [briareus-private, chromium-provider-private]
     image: briareus-v1-playwright:local
     build:
       context: ../../../..
@@ -41,8 +41,8 @@ services:
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://playwright-mcp-hand:*,http://localhost:*"
       TZ: "${TZ:-Europe/Moscow}"
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
-      BROWSER_CDP_URL: http://chromium:9222
-      BROWSER_CONTROL_URL: http://chromium:9001/RPC2
+      BROWSER_CDP_URL: http://provider-chromium-tambov:9222
+      BROWSER_CONTROL_URL: http://provider-chromium-tambov:9001/RPC2
       BROWSER_CONTROL_TOKEN: ${BROWSER_CONTROL_TOKEN:?}
       BROWSER_PROFILE_PATH: /browser/profile
       TMPDIR: /tmp/briareus-browser-transfers
@@ -56,10 +56,15 @@ networks:
   briareus-private:
     external: true
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
+  chromium-provider-private:
+    external: true
+    name: briareus-tambov-chromium-provider-private
 volumes:
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
   browser-profile:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-browser
+    external: true
+    name: briareus-tambov-chromium-provider-profile
   browser-transfers:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-browser-transfers
+    external: true
+    name: briareus-tambov-chromium-provider-transfers

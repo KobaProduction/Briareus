@@ -2,6 +2,9 @@
 # Verify the actual Coolify parser, Destination and public routes before rollout.
 ---
 networks:
+  chromium-provider-private:
+    external: true
+    name: briareus-tambov-chromium-provider-private
   default: {}
 services:
   playwright-mcp-hand:
@@ -13,9 +16,9 @@ services:
     environment:
       BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      BROWSER_CDP_URL: "http://chromium:9222"
+      BROWSER_CDP_URL: "http://provider-chromium-tambov:9222"
       BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
-      BROWSER_CONTROL_URL: "http://chromium:9001/RPC2"
+      BROWSER_CONTROL_URL: "http://provider-chromium-tambov:9001/RPC2"
       BROWSER_PROFILE_PATH: /browser/profile
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"
@@ -55,6 +58,7 @@ services:
     image: "briareus-v1-playwright:local"
     init: true
     networks:
+      - chromium-provider-private
       - default
     restart: unless-stopped
     security_opt:
@@ -70,10 +74,10 @@ services:
 volumes:
   browser-profile:
     external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser"
+    name: briareus-tambov-chromium-provider-profile
   browser-transfers:
     external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser-transfers"
+    name: briareus-tambov-chromium-provider-transfers
   workspace:
     external: true
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"
