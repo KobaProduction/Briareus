@@ -100,7 +100,12 @@ impl CatalogEntry {
                 .get("project_id")
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty() && value.len() <= 512)
-                .ok_or_else(Catalog::catalog_query_error)?;
+                .ok_or_else(|| {
+                    ErrorData::invalid_params(
+                        "This diagnostics topic requires the exact project_id of an open project (non-blank string, at most 512 bytes).",
+                        None,
+                    )
+                })?;
             let routed = Arguments::from_iter([("project_id".into(), json!(target))]);
             return Ok((native.into(), routed));
         }
@@ -571,7 +576,7 @@ fn diagnostics_tool(mode: VocabularyMode) -> Tool {
 fn diagnostics_properties() -> Value {
     json!({
         "topic": {"type":"string", "enum":["capabilities","vocabulary","mode","help","search","check","health","connection","version","storage","project_state"]},
-        "project_id": {"type":"string", "description":"Exact project ID for project diagnostics."},
+        "project_id": {"type":"string", "description":"Required for health, connection, version, storage and project_state. Use the exact project_id of an open project (project_session operation open_project)."},
         "subject": {"type":"string", "description":"Public name for help; search query; comma-separated names for check."},
         "operation": {"type":"string", "description":"Exact family variant for help."},
         "limit": {"type":"integer", "minimum":1, "maximum":100, "description":"Search cap; default 15"}
@@ -1684,6 +1689,38 @@ pub(crate) mod tests {
             }),
             json!(["project_id", "program", "struct_name"]),
         )
+    }
+
+    #[test]
+    fn project_diagnostics_explain_and_forward_the_required_id() {
+        let catalog = Catalog::new(vec![decompile_tool()]).unwrap();
+        let entry = catalog.get("diagnostics").unwrap();
+        let hint = &entry.tool.input_schema["properties"]["project_id"]["description"];
+        let topics = [
+            "health",
+            "connection",
+            "version",
+            "storage",
+            "project_state",
+        ];
+        for topic in topics {
+            assert!(hint.as_str().unwrap().contains(topic));
+            let mut args = Arguments::from_iter([("topic".into(), json!(topic))]);
+            assert_invalid_project_ids(entry, args.clone());
+            args.insert("project_id".into(), json!("ghp_example"));
+            let (_, forwarded) = entry.route(args).unwrap();
+            assert_eq!(json!(forwarded), json!({"project_id":"ghp_example"}));
+        }
+    }
+
+    fn assert_invalid_project_ids(entry: &CatalogEntry, mut args: Arguments) {
+        let missing = entry.route(args.clone()).unwrap_err();
+        assert!(missing.message.contains("project_id"));
+        for id in [json!(" "), json!(7), json!("x".repeat(513))] {
+            args.insert("project_id".into(), id);
+            let err = entry.route(args.clone()).unwrap_err();
+            assert_eq!(err.message, missing.message);
+        }
     }
 
     #[test]
