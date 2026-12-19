@@ -10,7 +10,7 @@ full 14-Hand cold-start-without-Panel/extended-outage matrix remains open.
 
 ## Runtime contract
 
-- `shared/hand-core` owns account resolution, bounded HTTP/TLS transport,
+- `shared/hand-required/hand-core` owns account resolution, bounded HTTP/TLS transport,
   credential-safe errors and direct OTLP telemetry. Gateway owns public MCP audit.
 - The MCP interface exposes two object tools and 17 JSON-value tools.
   JSON-value tools retain the wrapped `structuredContent.result` and raw JSON

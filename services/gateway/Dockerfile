@@ -5,8 +5,8 @@ COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/oidc-verifier/Cargo.toml shared/oidc-verifier/Cargo.toml
 COPY shared/oidc-verifier/src/ shared/oidc-verifier/src/
-COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
-COPY shared/service-discovery/src/ shared/service-discovery/src/
+COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/service-discovery/Cargo.toml
+COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
 COPY shared/contracts/skills/Cargo.toml shared/contracts/skills/Cargo.toml
 COPY shared/contracts/skills/src/ shared/contracts/skills/src/
 COPY services/gateway/Cargo.toml services/gateway/Cargo.lock services/gateway/

@@ -225,7 +225,7 @@ mod tests {
         let by_name = |name| owners.iter().find(|o| o.name == name).unwrap();
         let git = by_name("gitlab");
         assert!(git.dependencies.contains("shared/git"));
-        assert!(git.dependencies.contains("shared/hand-core"));
+        assert!(git.dependencies.contains("shared/hand-required/hand-core"));
         let github = by_name("github");
         assert!(github.dependencies.contains("shared/git"));
         assert!(!git.dependencies.contains("services/hands/svc/github"));

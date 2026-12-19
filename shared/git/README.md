@@ -21,7 +21,7 @@ Cargo locks remain independent; there is no cross-provider source dependency.
 
 Provider-specific REST/GraphQL behavior stays in the owning Hand. Shared HTTP,
 account resolution, credential-scoped pools, bounded downloads and telemetry
-are owned by `shared/hand-core`; private HTTP by `shared/mcp-runtime`.
+are owned by `shared/hand-required/hand-core`; private HTTP by `shared/hand-required/mcp-runtime`.
 Gateway owns public MCP invocation audit, not the Git Hands or Control Panel.
 Runtime authority is the selected GitHub/GitLab Hand's schema in the node's
 shared PostgreSQL database. The Panel is an optional authenticated
@@ -112,7 +112,7 @@ Server job workflow.
 From the repository root:
 
 ```sh
-cargo test --manifest-path shared/hand-core/Cargo.toml
+cargo test --manifest-path shared/hand-required/hand-core/Cargo.toml
 cargo test --manifest-path shared/git/Cargo.toml
 cargo test --locked --manifest-path services/hands/svc/github/Cargo.toml
 cargo test --locked --manifest-path services/hands/svc/gitlab/Cargo.toml

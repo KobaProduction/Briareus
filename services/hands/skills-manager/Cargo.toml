@@ -9,11 +9,11 @@ publish = false
 base64 = "0.22"
 anyhow = "1"
 axum = "0.8"
-briareus-hand-core = { path = "../../../shared/hand-core" }
+briareus-hand-core = { path = "../../../shared/hand-required/hand-core" }
 briareus-telemetry = { path = "../../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics", "trace", "logs"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "logs"] }
-briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
+briareus-mcp-runtime = { path = "../../../shared/hand-required/mcp-runtime" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-skills-registry = { path = "../../../shared/skills-registry" }
 briareus-skills-contracts = { path = "../../../shared/contracts/skills" }

@@ -2,10 +2,10 @@
 # operator-controlled Windows/macOS hosts. No Node or embedded drivers here.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
-COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
-COPY shared/service-discovery/src/ shared/service-discovery/src/
-COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
-COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
+COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/service-discovery/Cargo.toml
+COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
+COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml
+COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
 COPY services/hands/appium/Cargo.toml services/hands/appium/Cargo.toml
 COPY services/hands/appium/Cargo.lock services/hands/appium/Cargo.lock
 COPY services/hands/appium/src/ services/hands/appium/src/

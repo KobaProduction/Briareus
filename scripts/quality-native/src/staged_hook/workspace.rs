@@ -9,7 +9,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const EXCLUDED: &str = "[\"src/shared/hand-core\",\"src/shared/mcp-runtime\",\"src/shared/provider-accounts\",\"src/shared/services/catalog\",\"src/shared/service-discovery\",\"src/shared/telemetry\"]";
+const EXCLUDED: &str = "[\"src/shared/hand-required/hand-core\",\"src/shared/hand-required/mcp-runtime\",\"src/shared/provider-accounts\",\"src/shared/services/catalog\",\"src/shared/hand-required/service-discovery\",\"src/shared/telemetry\"]";
 const PROFILES: &str = "[profile.dev]\ndebug = 0\nincremental = false\n\n[profile.test]\ndebug = 0\nincremental = false\n";
 const META: [&str; 5] = [
     "metadata",

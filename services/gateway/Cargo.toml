@@ -15,7 +15,7 @@ subtle = "2.6"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3"
 axum = { version = "0.8", features = ["ws"] }
-briareus-service-discovery-rs = { path = "../../shared/service-discovery" }
+briareus-service-discovery-rs = { path = "../../shared/hand-required/service-discovery" }
 briareus-service-catalog = { path = "../../shared/services/catalog" }
 briareus-oidc-verifier-rs = { path = "../../shared/oidc-verifier" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }

@@ -60,7 +60,11 @@ fn current_packages_are_exact_with_no_global_shared_watch() {
         16
     );
     for &(path, expected) in FILE_CASES {
-        assert_eq!(count(Profile::Packaged, path), expected, "{path}");
+        assert_eq!(
+            count(Profile::Packaged, &active_foundation_path(path)),
+            expected,
+            "{path}"
+        );
     }
 }
 #[test]
@@ -68,10 +72,13 @@ fn renamed_approved_inputs_have_identical_phase_scoped_membership() {
     for &(old, new) in RENAMES {
         let before = format!("{old}Cargo.toml");
         let after = format!("{new}Cargo.toml");
-        let consumers = count(Profile::Packaged, &before);
+        let old_count = count(Profile::Packaged, &before);
+        let new_count = count(Profile::Packaged, &after);
+        assert!(old_count == 0 || new_count == 0);
+        let consumers = old_count + new_count;
+        assert!(consumers > 0);
         assert_eq!(count(Profile::Relocation, &after), consumers);
         assert_eq!(count(Profile::Relocation, &before), consumers);
-        assert_eq!(count(Profile::Packaged, &after), 0);
     }
     let unknown = "shared/hand-required/unrelated/src/lib.rs";
     assert_eq!(count(Profile::Relocation, unknown), 0);
@@ -92,7 +99,12 @@ fn checked(snap: Value, changes: &Changes) -> anyhow::Result<Value> {
     audit::audit_with_profiles(snap, owners(), changes, Some(policy()))
 }
 fn release(net: &[&str], added: &[&str]) -> Changes {
-    let set = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
+    let set = |paths: &[&str]| {
+        paths
+            .iter()
+            .map(|p| active_foundation_path(p))
+            .collect::<BTreeSet<_>>()
+    };
     Changes {
         base: "a".repeat(40),
         head: "b".repeat(40),
@@ -211,6 +223,17 @@ fn package_location(package: &str) -> String {
     } else {
         format!("shared/{package}")
     }
+}
+
+fn active_foundation_path(path: &str) -> String {
+    ["hand-core", "mcp-runtime", "service-discovery"]
+        .into_iter()
+        .find_map(|package| {
+            let from = format!("shared/{package}/");
+            let rest = path.strip_prefix(&from)?;
+            Some(format!("{}/{rest}", package_location(package)))
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 #[test]

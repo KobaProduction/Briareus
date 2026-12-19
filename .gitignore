@@ -28,7 +28,7 @@ logs/
 /services/control-panel/api/target/
 
 # Standalone shared Rust library build outputs are not source inputs.
-/shared/hand-core/target/
+/shared/hand-required/hand-core/target/
 /shared/oidc-verifier/target/
 /shared/oidc-verifier/Cargo.lock
 /shared/telemetry/target/

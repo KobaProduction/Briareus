@@ -15,9 +15,9 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 base64 = "0.22"
 cap-std = "4.0.3"
-briareus-hand-core = { path = "../../../shared/hand-core" }
-briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
-briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
+briareus-hand-core = { path = "../../../shared/hand-required/hand-core" }
+briareus-mcp-runtime = { path = "../../../shared/hand-required/mcp-runtime" }
+briareus-service-discovery-rs = { path = "../../../shared/hand-required/service-discovery" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }

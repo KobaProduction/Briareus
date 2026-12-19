@@ -12,8 +12,8 @@ on:
       - "shared/oidc-verifier/**"
       - "shared/contracts/skills/**"
       - "shared/telemetry/**"
-      - "shared/mcp-runtime/**"
-      - "shared/service-discovery/**"
+      - "shared/hand-required/mcp-runtime/**"
+      - "shared/hand-required/service-discovery/**"
       - "shared/services/catalog/**"
       - ".github/workflows/appium.yaml"
   push:
@@ -27,8 +27,8 @@ on:
       - "shared/oidc-verifier/**"
       - "shared/contracts/skills/**"
       - "shared/telemetry/**"
-      - "shared/mcp-runtime/**"
-      - "shared/service-discovery/**"
+      - "shared/hand-required/mcp-runtime/**"
+      - "shared/hand-required/service-discovery/**"
       - "shared/services/catalog/**"
       - ".github/workflows/appium.yaml"
   workflow_dispatch:

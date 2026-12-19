@@ -35,8 +35,8 @@ fn assert_panel_account_sources(dockerfile: &str) {
     assert_required_lines(
         dockerfile,
         &[
-            "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
-            "COPY shared/hand-core/src/ shared/hand-core/src/",
+            "COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml",
+            "COPY shared/hand-required/hand-core/src/ shared/hand-required/hand-core/src/",
             "COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml",
             "COPY shared/provider-accounts/src/ shared/provider-accounts/src/",
         ],
@@ -48,10 +48,10 @@ fn assert_panel_account_context(ignores: &str) {
     assert_required_lines(
         ignores,
         &[
-            "!shared/hand-core/",
-            "!shared/hand-core/Cargo.toml",
-            "!shared/hand-core/src/",
-            "!shared/hand-core/src/**",
+            "!shared/hand-required/hand-core/",
+            "!shared/hand-required/hand-core/Cargo.toml",
+            "!shared/hand-required/hand-core/src/",
+            "!shared/hand-required/hand-core/src/**",
             "!shared/provider-accounts/",
             "!shared/provider-accounts/Cargo.toml",
             "!shared/provider-accounts/src/",
