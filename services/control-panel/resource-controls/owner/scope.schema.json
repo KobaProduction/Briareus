@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["node", "site", "approved_shape"],
+  "properties": {
+    "node": {"type": "string", "minLength": 1, "maxLength": 200},
+    "site": {"type": "string", "enum": ["tambov", "morshansk"]},
+    "approved_shape": {"type": "string", "pattern": "^(?!0{64}$)[0-9a-f]{64}$"}
+  }
+}

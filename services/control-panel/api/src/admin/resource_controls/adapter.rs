@@ -2,6 +2,7 @@
 mod auth;
 mod client;
 pub mod owner;
+pub mod production;
 #[cfg(test)]
 mod tests;
 mod wire;

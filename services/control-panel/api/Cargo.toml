@@ -7,6 +7,12 @@ publish = false
 
 [features]
 local-ui-dev = ["dep:tower"]
+resource-controller = []
+
+[[bin]]
+name = "briareus-resource-controller"
+path = "src/bin/briareus-resource-controller.rs"
+required-features = ["resource-controller"]
 
 [[bin]]
 name = "briareus-local-ui-dev"

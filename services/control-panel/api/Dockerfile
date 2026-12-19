@@ -32,6 +32,14 @@ COPY services/control-panel/api/migrations/ services/control-panel/api/migration
 ENV CARGO_BUILD_JOBS=2
 RUN cargo build --locked --release --manifest-path services/control-panel/api/Cargo.toml
 
+# Explicit opt-in image; the default final stage remains the existing Panel API.
+FROM build AS controller-build
+RUN cargo build --locked --release --manifest-path services/control-panel/api/Cargo.toml --features resource-controller --bin briareus-resource-controller
+FROM debian:bookworm-slim AS resource-controller
+COPY --from=controller-build /src/services/control-panel/api/target/release/briareus-resource-controller /usr/local/bin/briareus-resource-controller
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/briareus-resource-controller"]
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

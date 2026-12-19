@@ -1,0 +1,35 @@
+# Review-only scaffold. Requires a local reviewed image, an explicit profile
+# and owner-provisioned non-privileged Unix-socket/config volumes. No live refs.
+services:
+  chromium-resource-controller:
+    profiles:
+      - resource-controller
+    image: briareus-resource-controller:local-reviewed
+    pull_policy: never
+    network_mode: none
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    environment:
+      BRIAREUS_CHROMIUM_CONTROLLER_ENABLED: "${BRIAREUS_CHROMIUM_CONTROLLER_ENABLED:-0}"
+    volumes:
+      - controller-scope:/etc/briareus-resource-controller:ro
+      - controller-socket:/run/briareus-resource-controller
+      - publisher-socket:/run/briareus-resource-publisher:ro
+      - observer-socket:/run/briareus-resource-observer:ro
+volumes:
+  controller-scope:
+    external: true
+    name: "${CHROMIUM_RESOURCE_SCOPE_VOLUME:-briareus-resource-staging-scope}"
+  controller-socket:
+    external: true
+    name: "${CHROMIUM_RESOURCE_CONTROL_VOLUME:-briareus-resource-staging-control}"
+  publisher-socket:
+    external: true
+    name: "${CHROMIUM_RESOURCE_PUBLISHER_VOLUME:-briareus-resource-staging-publisher}"
+  observer-socket:
+    external: true
+    name: "${CHROMIUM_RESOURCE_OBSERVER_VOLUME:-briareus-resource-staging-observer}"
