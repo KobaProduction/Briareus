@@ -114,6 +114,7 @@ impl VerifiedFoundation {
     pub(super) fn check(root: &Path, owners: &BTreeMap<String, Owner>) -> Result<Self> {
         let layout = Layout::detect(root)?;
         check_memberships(owners, layout)?;
+        check_git_build_inputs(root, layout)?;
         for name in FULL_OWNERS.iter().copied().chain([APPIUM, GATEWAY]) {
             check_packaging(root, name, layout)
                 .with_context(|| format!("Check Hand foundation packaging for {name}"))?;
@@ -221,6 +222,40 @@ fn read_packaging(path: &Path) -> Result<String> {
         "Foundation packaging must be a checked-in regular file"
     );
     Ok(fs::read_to_string(path)?)
+}
+
+fn check_git_build_inputs(root: &Path, layout: Layout) -> Result<()> {
+    let source = read_packaging(&root.join("shared/git/owner_build.rs"))?;
+    ensure!(
+        git_build_inputs_match(&source, layout),
+        "GitHub/GitLab build source list does not match the Hand foundation layout"
+    );
+    Ok(())
+}
+
+fn git_build_inputs_match(source: &str, layout: Layout) -> bool {
+    let Some((_, rest)) = source.split_once("const SHARED_INPUTS: &[&str] = &[") else {
+        return false;
+    };
+    let Some((body, _)) = rest.split_once("];") else {
+        return false;
+    };
+    let observed: Vec<_> = body.lines().filter_map(git_foundation_name).collect();
+    let mut expected = Vec::new();
+    for child in FULL {
+        for leaf in ["src", "Cargo.toml"] {
+            let path = format!("{}/{child}/{leaf}", layout.parent());
+            expected.push(path.strip_prefix("shared/").unwrap().to_string());
+        }
+    }
+    observed == expected
+}
+
+fn git_foundation_name(line: &str) -> Option<&str> {
+    let path = line.trim().strip_prefix('"')?.strip_suffix("\",")?;
+    path.split('/')
+        .any(|part| FULL.contains(&part) || part == "hand-required")
+        .then_some(path)
 }
 
 fn foundation_lines(text: &str, layout: Layout) -> impl Iterator<Item = &str> {
@@ -542,5 +577,24 @@ mod tests {
         ] {
             assert!(!known_ignore_context(rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn git_build_inputs_forbid_stale_aliases_during_relocation() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let layout = Layout::detect(&root).unwrap();
+        let body = read_packaging(&root.join("shared/git/owner_build.rs")).unwrap();
+        assert!(git_build_inputs_match(&body, layout));
+        let opposite = if layout == Layout::Grouped {
+            Layout::Flat
+        } else {
+            Layout::Grouped
+        };
+        assert!(!git_build_inputs_match(&body, opposite));
+        let alias = "    \"./hand-core/src\",\n];";
+        assert!(!git_build_inputs_match(
+            &body.replacen("];", alias, 1),
+            layout
+        ));
     }
 }
