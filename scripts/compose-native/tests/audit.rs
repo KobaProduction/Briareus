@@ -31,6 +31,7 @@ fn fixture_owners() -> BTreeMap<String, Owner> {
                 Owner {
                     directory: name.into(),
                     dependencies,
+                    watch_inputs: None,
                 },
             )
         })
