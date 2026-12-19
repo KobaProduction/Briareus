@@ -1,4 +1,4 @@
-name: Full native quality
+name: Full native quality CI
 
 on:
   push:
