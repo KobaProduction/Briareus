@@ -1,7 +1,11 @@
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 
-pub const HEAD: &str = "0009_retire_panel_compat";
+pub const HEAD: &str = "0010_workspace_admission";
+pub(super) const COMPAT_HEAD: &str = "0009_retire_panel_compat";
+pub(super) const CREATE_WORKSPACE_ADMISSION: &str =
+    include_str!("../../migrations/0010_workspace_admission.sql");
+const WORKSPACE_SCHEMA: &str = include_str!("../../migrations/workspace-admission-schema.json");
 
 pub(super) const BASELINE: &str = "0001_initial";
 pub(super) const NO_MCP_TIMEOUT: &str = "0002_remove_mcp_timeout";
@@ -80,6 +84,7 @@ pub(super) struct SchemaStates {
     pub(super) skills: Vec<Table>,
     pub(super) signoz: Vec<Table>,
     pub(super) audit: Vec<Table>,
+    pub(super) compat: Vec<Table>,
     pub(super) current: Vec<Table>,
     pub(super) predecessor: Vec<Table>,
 }
@@ -88,6 +93,7 @@ struct OwnerSchemaStates {
     skills: Vec<Table>,
     signoz: Vec<Table>,
     audit: Vec<Table>,
+    compat: Vec<Table>,
     current: Vec<Table>,
 }
 
@@ -107,6 +113,7 @@ impl OwnerSchemaStates {
             skills: self.skills,
             signoz: self.signoz,
             audit: self.audit,
+            compat: self.compat,
             current: self.current,
             predecessor,
         }
@@ -142,11 +149,13 @@ fn owner_schema_states(account_identity: &[Table]) -> Result<OwnerSchemaStates> 
         include_str!("../../migrations/signoz-policy-schema.json"),
     )?;
     let audit = without_tables(&signoz, &["invocations", "management_config"]);
-    let current = without_tables(&audit, RETIRED_COMPAT_TABLES);
+    let compat = without_tables(&audit, RETIRED_COMPAT_TABLES);
+    let current = extend_schema(&compat, WORKSPACE_SCHEMA)?;
     Ok(OwnerSchemaStates {
         skills,
         signoz,
         audit,
+        compat,
         current,
     })
 }

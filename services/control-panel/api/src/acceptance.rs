@@ -47,6 +47,8 @@ const SKILL_PANEL_TOKEN: &str = "briareus-session.fixture";
 const SERVICE: &str = "fixture-service";
 const API: &str = "/admin/api";
 
+mod workspace_admission;
+
 async fn metadata(headers: HeaderMap) -> Response {
     assert_eq!(headers["host"], "gateway:8000");
     assert_eq!(headers["authorization"], format!("Bearer {SERVICE}"));
@@ -481,6 +483,7 @@ impl FixtureSources {
 
     fn admin_state(&self, db: &Database, root: &std::path::Path) -> AdminState {
         AdminState::new(self.core(db), self.dependencies(db, root))
+            .with_workspace_admission(db.clone())
     }
 }
 

@@ -211,5 +211,7 @@ pub(crate) async fn restore_retired_tables(db: &Database) {
     if !legacy_tables_exist(db).await {
         restore_compat_tables(db).await;
     }
+    // This helper rewinds only disposable fixtures to a pre-workspace schema.
+    execute_fixture_ddl(db, &["DROP TABLE IF EXISTS workspace_admission".into()]).await;
     execute_fixture_ddl(db, &retired_audit_ddl(db)).await;
 }

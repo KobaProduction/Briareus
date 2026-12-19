@@ -38,3 +38,4 @@ pub(crate) mod schema_fixture;
 #[cfg(test)]
 mod acceptance;
 pub mod wire;
+mod workspace_admission;

@@ -6,8 +6,9 @@ use super::{
     plan::{DatabaseOrigin, MigrationPlan, MigrationRevision, classify},
     schema::{
         ADD_ACCOUNT_COMMIT_IDENTITY, ADD_COMMIT_IDENTITY, BASELINE, CREATE_MARKER,
-        CREATE_SIGNOZ_POLICY, CREATE_SKILLS, HEAD, Index, REMOVE_MCP_TIMEOUT, RENAME_ANALYZER_R,
-        RETIRE_AUDIT, RETIRE_COMPAT, SchemaStates, Table, mismatch, validate_table_names,
+        CREATE_SIGNOZ_POLICY, CREATE_SKILLS, CREATE_WORKSPACE_ADMISSION, HEAD, Index,
+        REMOVE_MCP_TIMEOUT, RENAME_ANALYZER_R, RETIRE_AUDIT, RETIRE_COMPAT, SchemaStates, Table,
+        mismatch, validate_table_names,
     },
 };
 
@@ -199,7 +200,7 @@ async fn retire_legacy_owner_state(
         retire_pg(conn, &states.signoz, &states.audit).await?;
     }
     if revision <= MigrationRevision::AuditHead {
-        compat_pg(conn, &states.audit, &states.current).await?;
+        compat_pg(conn, &states.audit, &states.compat).await?;
     }
     Ok(())
 }
@@ -210,7 +211,15 @@ async fn apply_owner_migrations(
     states: &SchemaStates,
 ) -> Result<()> {
     apply_owner_policy_steps(conn, revision, states).await?;
-    retire_legacy_owner_state(conn, revision, states).await
+    retire_legacy_owner_state(conn, revision, states).await?;
+    apply_step(
+        conn,
+        revision,
+        MigrationRevision::CompatHead,
+        &states.compat,
+        CREATE_WORKSPACE_ADMISSION,
+    )
+    .await
 }
 
 async fn apply_step(

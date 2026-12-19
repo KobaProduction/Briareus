@@ -8,7 +8,9 @@ revision history in this document.
 
 ## Ownership
 
-- Control Panel API owns its administrative snapshots and schema metadata.
+- Control Panel API owns its administrative snapshots, schema metadata and
+  the empty-workspace admission table added in `0010_workspace_admission`.
+  This table is keyed by the verified node and is separate from all Hand state.
 - Gateway owns public MCP invocation audit.
 - Provider Hands own their provider accounts, encrypted credentials and
   runtime policies in separate schemas in the node's shared PostgreSQL database.

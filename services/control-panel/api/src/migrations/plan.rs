@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow, ensure};
 
 use super::schema::{
-    ACCOUNT_IDENTITY, ANALYZER_R, AUDIT_HEAD, BASELINE, HEAD, MARKER, NO_MCP_TIMEOUT,
+    ACCOUNT_IDENTITY, ANALYZER_R, AUDIT_HEAD, BASELINE, COMPAT_HEAD, HEAD, MARKER, NO_MCP_TIMEOUT,
     PREVIOUS_HEAD, PREVIOUS_MARKER, PROVIDER_COMMIT_IDENTITY, SIGNOZ_POLICY, SKILLS_REGISTRY,
 };
 
@@ -22,6 +22,7 @@ pub(super) enum MigrationRevision {
     SkillsRegistry,
     SignozPolicy,
     AuditHead,
+    CompatHead,
     Head,
 }
 
@@ -92,6 +93,7 @@ fn revision_for(version: &str) -> Result<MigrationRevision> {
         SKILLS_REGISTRY => Ok(MigrationRevision::SkillsRegistry),
         SIGNOZ_POLICY => Ok(MigrationRevision::SignozPolicy),
         AUDIT_HEAD => Ok(MigrationRevision::AuditHead),
+        COMPAT_HEAD => Ok(MigrationRevision::CompatHead),
         HEAD => Ok(MigrationRevision::Head),
         _ => Err(anyhow!("unsupported Control Panel schema version")),
     }

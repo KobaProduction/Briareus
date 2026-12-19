@@ -2,6 +2,7 @@
 mod account_management;
 mod dashboard;
 mod gateway_audit;
+mod workspace_capacity;
 mod workspace_files;
 
 pub use account_management::ProviderAccountAdminClients;
@@ -51,6 +52,7 @@ pub struct AdminState {
     pub provider_account_admin: Option<ProviderAccountAdminClients>,
     pub settings_lock: Arc<Mutex<()>>,
     pub coverage_wake: Arc<tokio::sync::Notify>,
+    pub(crate) workspace_admission: Option<crate::workspace_admission::WorkspaceStore>,
     verification: account_management::CandidateVerificationAdmission,
 }
 impl AdminState {
@@ -66,11 +68,16 @@ impl AdminState {
             provider_account_admin: None,
             settings_lock: Arc::new(Mutex::new(())),
             coverage_wake: Arc::new(tokio::sync::Notify::new()),
+            workspace_admission: None,
             verification: Default::default(),
         }
     }
     pub fn with_provider_account_admin(mut self, owners: ProviderAccountAdminClients) -> Self {
         self.provider_account_admin = Some(owners);
+        self
+    }
+    pub(crate) fn with_workspace_admission(mut self, db: crate::database::Database) -> Self {
+        self.workspace_admission = Some(crate::workspace_admission::WorkspaceStore::new(db));
         self
     }
     pub async fn publish(&self, topic: &str, event: &str, value: Value) {
@@ -232,7 +239,7 @@ fn section_owner(section: &str) -> Option<&'static str> {
 }
 
 fn section_session_required(section: &str) -> bool {
-    matches!(section, "skills" | "appium")
+    matches!(section, "skills" | "appium" | "workspace-capacity")
 }
 
 fn authorized_admin_session(headers: &HeaderMap, section: &str) -> bool {
@@ -286,6 +293,7 @@ pub fn router(s: AdminState) -> Router {
         .merge(dashboard::routes())
         .merge(gateway_audit::routes())
         .merge(workspace_files::routes())
+        .merge(workspace_capacity::routes())
         .merge(crate::admin_settings::routes())
         .merge(crate::admin_hands::routes())
         .merge(crate::skills::routes::admin_routes())

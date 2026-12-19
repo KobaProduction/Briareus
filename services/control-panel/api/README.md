@@ -9,6 +9,26 @@ delegated to the five owner Hands through fixed private typed clients.
 SQLite local fixtures and active administration tables are Panel-owned through SQLx and the versioned
 [native schema](migrations/README.md). No Python implementation runtime is used by this Rust API.
 
+## Empty workspace capacity
+
+The Control Panel owns a node-local, persisted limit of 1–10 **empty**
+workspace reservations (default 2). It stores only opaque lease identifiers
+and the chosen count. There are no provider calls, native workers, project
+paths, scripts, files or Ghidra session credentials in this feature. Native
+analysis capacity is unchanged.
+
+The Gateway maps session-only `GET/PUT /api/workspace-capacity` to the
+owner API. The node comes only from the verified Gateway principal and
+metadata, never from the request body. PUT accepts `desired_count` and
+`expected_desired_count`; shrinking below the active count or a competing
+capacity edit returns a conflict. An admin can reserve an empty lease with
+`POST /api/workspace-capacity/leases`, an empty JSON object and one
+client-generated UUIDv4 `Idempotency-Key`. The UUID is the node-local lease ID;
+a retry against an active lease returns that same reservation (even when full).
+Keep the key to release it on the same node after an interrupted response.
+Leases and capacity survive API
+restart; changing the limit neither evicts leases nor restarts a service.
+
 ## Source boundaries
 
 The API is an **optional administrator**, not a runtime dependency of Gateway

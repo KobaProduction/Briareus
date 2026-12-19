@@ -280,7 +280,8 @@ impl Runtime {
             persistence.policies,
             persistence.snapshots,
         )?;
-        let admin = Self::attach_provider_account_administration(admin, &persistence.db)?;
+        let admin = Self::attach_provider_account_administration(admin, &persistence.db)?
+            .with_workspace_admission(persistence.db.clone());
         Ok(Self {
             admin,
             db: persistence.db,

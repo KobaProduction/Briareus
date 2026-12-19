@@ -1,0 +1,11 @@
+[
+  {
+    "name": "workspace_admission",
+    "columns": [
+      {"name":"node_id","kind":"text","sqlite_kind":"text","nullable":false,"pk":true,"serial":false},
+      {"name":"revision","kind":"text","sqlite_kind":"text","nullable":false,"pk":false,"serial":false},
+      {"name":"state","kind":"text","sqlite_kind":"text","nullable":false,"pk":false,"serial":false}
+    ],
+    "indexes": []
+  }
+]
