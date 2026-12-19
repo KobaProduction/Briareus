@@ -1,6 +1,6 @@
 # Private Chromium controller (disabled staging scaffold)
 
-Build the dedicated `resource-controller` target from the repository root Docker context using `services/control-panel/api/Dockerfile`. This is a separate image target, not a change to the default Panel image or Git watchers. `compose.staging.yaml` describes only an inert profile: no profile is active by default, activation is disabled unless explicitly enabled, and it cannot pull any image. It has no network, published ports, extra capabilities, privileged mode, Git credentials or host Docker socket. No deployment configuration was changed.
+Build the dedicated `resource-controller` target from the repository root Docker context using `services/control-panel/resource-controls/owner/Dockerfile.resource-controller`. This is a separate image target, not a change to the default Panel image or Git watchers. `compose.staging.yaml` describes only an inert profile: no profile is active by default, activation is disabled unless explicitly enabled, and it cannot pull any image. It has no network, published ports, extra capabilities, privileged mode, Git credentials or host Docker socket. No deployment configuration was changed.
 
 ## Binding and independently trusted authorities
 
