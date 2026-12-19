@@ -4,40 +4,6 @@
 networks:
   default: {}
 services:
-  chromium:
-    build:
-      context: "./chromium"
-      dockerfile: Dockerfile
-    cpus: "${CHROMIUM_CPU_LIMIT:-0.0}"
-    environment:
-      BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
-      BROWSER_DOWNLOADS_PATH: /workspace/browser/downloads
-      BROWSER_PROFILE_PATH: /browser/profile
-      DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
-      SERVER_MOUNT_PATH: /workspace
-      TMPDIR: /tmp/briareus-browser-transfers
-      TZ: "${TZ:-Europe/Moscow}"
-    healthcheck:
-      interval: 5s
-      retries: 20
-      start_period: 10s
-      test:
-        - CMD
-        - curl
-        - "-fsS"
-        - "http://127.0.0.1:9222/health"
-      timeout: 3s
-    image: "briareus-v1-chromium:local"
-    mem_limit: "${CHROMIUM_MEMORY_LIMIT:-0}"
-    networks:
-      - default
-    pids_limit: "${CHROMIUM_PIDS_LIMIT:--1}"
-    restart: unless-stopped
-    shm_size: "${CHROMIUM_SHM_SIZE:-4g}"
-    volumes:
-      - "browser-profile:/browser"
-      - "browser-transfers:/tmp/briareus-browser-transfers"
-      - "workspace:/workspace"
   postgres:
     environment:
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
