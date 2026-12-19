@@ -1,4 +1,5 @@
 //! Read-only release audit: saved deployment settings, Git ranges and runtime evidence.
+pub mod watch;
 use crate::{deployment_owner_paths, object, read};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -19,12 +20,7 @@ const MAX_COMMITS: usize = 1000;
 pub struct Owner {
     pub directory: String,
     pub dependencies: Paths,
-}
-
-impl Owner {
-    fn watch(&self) -> String {
-        format!("{}/**", self.directory)
-    }
+    pub watch_inputs: Option<watch::Inputs>,
 }
 
 #[derive(Debug)]
@@ -279,10 +275,13 @@ fn compose_owner(
     let mut dependencies = Paths::from([name.clone()]);
     append_cargo_owner_dependencies(root, directory, cache, &mut dependencies)?;
     append_template_dependencies(root, compose, &mut dependencies)?;
-    Ok(Owner {
+    let mut owner = Owner {
         directory: name,
         dependencies,
-    })
+        watch_inputs: None,
+    };
+    owner.watch_inputs = watch::Inputs::discover(root, &owner);
+    Ok(owner)
 }
 
 fn append_cargo_owner_dependencies(
@@ -340,6 +339,8 @@ struct Application {
     base_directory: String,
     docker_compose_location: Option<String>,
     watch_paths: Option<String>,
+    #[serde(default)]
+    watch_profile: watch::Profile,
     environment_id: Option<Value>,
     destination_id: Option<Value>,
     is_auto_deploy_enabled: Option<bool>,
@@ -427,11 +428,14 @@ fn source_location_errors(app: &Application) -> Findings {
 fn watch_path_error(app: &Application, owner: Option<&Owner>) -> Option<&'static str> {
     match owner {
         None => Some("unknown_source_owner"),
-        Some(owner) if app.watch_paths.as_deref() != Some(&owner.watch()) => {
-            Some("wrong_watch_paths")
-        }
+        Some(owner) if !rules_match(app, owner) => Some("wrong_watch_paths"),
         _ => None,
     }
+}
+
+fn rules_match(app: &Application, owner: &Owner) -> bool {
+    watch::Rules::from_owner(owner, app.watch_profile)
+        .is_some_and(|rules| app.watch_paths.as_deref() == Some(rules.text().as_str()))
 }
 
 fn append_deployment_config_errors(app: &Application, errors: &mut Findings) {
@@ -608,6 +612,9 @@ struct AppLocation {
 }
 
 struct SourceImpact {
+    owner_net: bool,
+    owner_introduced: bool,
+    managed: bool,
     direct: bool,
     possible: bool,
     consumer: bool,
@@ -627,12 +634,7 @@ fn app_report(
     changes: &Changes,
     destinations: &mut BTreeSet<DestinationOwner>,
 ) -> Result<Value> {
-    ensure!(
-        !app.name.trim().is_empty()
-            && !app.uuid.trim().is_empty()
-            && !app.base_directory.trim().is_empty(),
-        "Missing application identity"
-    );
+    validate_app_identity(app)?;
     let owner = app
         .base_directory
         .strip_prefix('/')
@@ -642,9 +644,21 @@ fn app_report(
         destination: saved_identity(app.destination_id.as_ref()),
     };
     let errors = application_config_errors(app, owner, &location, destinations);
-    let impact = source_impact(owner, changes);
+    let impact = source_impact(owner, app.watch_profile, changes);
     let findings = app_findings(app, snapshot, changes, &impact, errors)?;
-    Ok(application_value(app, location, impact, findings))
+    let mut entry = application_value(app, location, &impact, findings);
+    append_watch_evidence(&mut entry, app, owner, &impact);
+    Ok(entry)
+}
+
+fn validate_app_identity(app: &Application) -> Result<()> {
+    ensure!(
+        !app.name.trim().is_empty()
+            && !app.uuid.trim().is_empty()
+            && !app.base_directory.trim().is_empty(),
+        "Missing application identity"
+    );
+    Ok(())
 }
 
 fn saved_identity(value: Option<&Value>) -> String {
@@ -668,22 +682,28 @@ fn application_config_errors(
     errors
 }
 
-fn source_impact(owner: Option<&Owner>, changes: &Changes) -> SourceImpact {
-    owner.map_or(
-        SourceImpact {
-            direct: false,
-            possible: false,
-            consumer: false,
-        },
-        |owner| {
-            let own = Paths::from([owner.directory.clone()]);
-            SourceImpact {
-                direct: matches(&changes.net, &own),
-                possible: matches(&changes.introduced, &own),
-                consumer: matches(&changes.introduced, &owner.dependencies),
-            }
-        },
-    )
+fn source_impact(
+    owner: Option<&Owner>,
+    profile: watch::Profile,
+    changes: &Changes,
+) -> SourceImpact {
+    let own = owner
+        .map(|o| Paths::from([o.directory.clone()]))
+        .unwrap_or_default();
+    let rules = owner.and_then(|o| watch::Rules::from_owner(o, profile));
+    let hit = |paths: &Paths| {
+        rules
+            .as_ref()
+            .is_some_and(|r| paths.iter().any(|p| r.hits(p)))
+    };
+    SourceImpact {
+        owner_net: matches(&changes.net, &own),
+        owner_introduced: matches(&changes.introduced, &own),
+        managed: profile != watch::Profile::Owner,
+        direct: hit(&changes.net),
+        possible: hit(&changes.introduced),
+        consumer: owner.is_some_and(|o| matches(&changes.introduced, &o.dependencies)),
+    }
 }
 
 fn app_findings(
@@ -699,7 +719,10 @@ fn app_findings(
     errors.extend(e);
     unknown.extend(u);
     let runtime = snapshot.runtimes.get(&app.uuid);
-    let (e, u, same) = runtime_report(runtime, impact.possible || impact.consumer)?;
+    let (e, u, same) = runtime_report(
+        runtime,
+        impact.possible || (!impact.managed && impact.consumer),
+    )?;
     errors.extend(e);
     unknown.extend(u);
     Ok(AppFindings {
@@ -715,7 +738,7 @@ fn application_uncertainty(app: &Application, impact: &SourceImpact) -> Findings
     if app.is_auto_deploy_enabled.is_none() {
         unknown.push("auto_deploy_unverified");
     }
-    if impact.consumer && !impact.possible {
+    if !impact.managed && impact.consumer && !impact.possible {
         unknown.push("shared_dependency_review_required");
     }
     unknown
@@ -724,14 +747,31 @@ fn application_uncertainty(app: &Application, impact: &SourceImpact) -> Findings
 fn application_value(
     app: &Application,
     location: AppLocation,
-    impact: SourceImpact,
+    impact: &SourceImpact,
     findings: AppFindings,
 ) -> Value {
     json!({"name":app.name,"uuid":app.uuid,"environment_id":location.environment,
     "destination_id":location.destination,"owner":app.base_directory,
-    "net_owner_change":impact.direct,"introduced_owner_change":impact.possible,
+    "net_owner_change":impact.owner_net,"introduced_owner_change":impact.owner_introduced,
     "dependency_consumer_candidate":impact.consumer,"observed_release_deployments":findings.observed,
     "runtime_identity_match":findings.same,"errors":findings.errors,"unverified":findings.unknown})
+}
+
+fn append_watch_evidence(
+    entry: &mut Value,
+    app: &Application,
+    owner: Option<&Owner>,
+    impact: &SourceImpact,
+) {
+    if !impact.managed {
+        return;
+    }
+    let rules = owner.and_then(|o| watch::Rules::from_owner(o, app.watch_profile));
+    entry["watch_expectation"] = json!({
+        "expected_watch_paths": rules.as_ref().map(watch::Rules::text),
+        "net_match": rules.as_ref().map(|_|impact.direct),
+        "introduced_match": rules.as_ref().map(|_|impact.possible),
+    });
 }
 
 #[derive(Default)]
@@ -836,6 +876,7 @@ mod config_findings_tests {
         Owner {
             directory: "services/hands/example".into(),
             dependencies: Paths::new(),
+            watch_inputs: None,
         }
     }
 
