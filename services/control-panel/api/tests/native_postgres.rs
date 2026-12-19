@@ -276,7 +276,11 @@ async fn assert_fresh_table_count(pool: &PgPool) {
     .unwrap();
     assert_eq!(
         tables,
-        ["cached_snapshots", "control_panel_schema", "workspace_admission"]
+        [
+            "cached_snapshots",
+            "control_panel_schema",
+            "workspace_admission"
+        ]
     );
 }
 
