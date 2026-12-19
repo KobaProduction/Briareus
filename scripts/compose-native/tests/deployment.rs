@@ -234,7 +234,6 @@ fn assert_workspace_consumers(consumers: BTreeSet<String>) {
         consumers,
         BTreeSet::from(
             [
-                "chromium",
                 "control-panel-api",
                 "github-mcp-hand",
                 "gitlab-mcp-hand",
@@ -485,11 +484,19 @@ fn assert_other_dependency_storage(model: &Value) {
         model["services"]["postgres"]["volumes"],
         json!(["postgres-data:/var/lib/postgresql/data"])
     );
-    assert!(
-        mounts(&model["services"]["chromium"])
-            .iter()
-            .any(|m| m.0 == "browser-profile" && m.1 == "/browser")
-    );
+    assert!(model["services"].get("chromium").is_none());
+    assert_retained_browser_storage(model);
+}
+
+fn assert_retained_browser_storage(model: &Value) {
+    for (name, suffix) in [
+        ("browser-profile", "-browser"),
+        ("browser-transfers", "-browser-transfers"),
+        ("workspace", "-workspace"),
+    ] {
+        let volume_name = model["volumes"][name]["name"].as_str().unwrap();
+        assert!(volume_name.ends_with(suffix), "{name}");
+    }
 }
 
 #[test]
@@ -498,17 +505,6 @@ fn rendering_does_not_mutate_generic_model() {
     let before = generic.clone();
     coolify_model(generic.clone()).unwrap();
     assert_eq!(generic, before);
-    let chromium = &generic["services"]["chromium"];
-    assert!(
-        chromium["volumes"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("workspace:${SERVER_MOUNT_PATH:-/workspace}"))
-    );
-    assert_eq!(
-        chromium["environment"]["BROWSER_DOWNLOADS_PATH"],
-        "${SERVER_MOUNT_PATH:-/workspace}/browser/downloads"
-    );
 }
 #[test]
 fn flattened_github_keeps_build_paths_and_required_inputs() {

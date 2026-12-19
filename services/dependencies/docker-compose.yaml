@@ -43,39 +43,6 @@ services:
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?}
     user: valkey
-  chromium:
-    cpus: ${CHROMIUM_CPU_LIMIT:-0.0}
-    mem_limit: ${CHROMIUM_MEMORY_LIMIT:-0}
-    pids_limit: ${CHROMIUM_PIDS_LIMIT:--1}
-    image: briareus-v1-chromium:local
-    build:
-      context: ./chromium
-      dockerfile: Dockerfile
-    restart: unless-stopped
-    environment:
-      TZ: ${TZ:-Europe/Moscow}
-      BROWSER_CONTROL_TOKEN: ${BROWSER_CONTROL_TOKEN:?}
-      BROWSER_PROFILE_PATH: /browser/profile
-      TMPDIR: /tmp/briareus-browser-transfers
-      DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?}
-      BROWSER_DOWNLOADS_PATH: ${SERVER_MOUNT_PATH:-/workspace}/browser/downloads
-    networks:
-    - briareus-private
-    healthcheck:
-      test:
-      - CMD
-      - curl
-      - -fsS
-      - http://127.0.0.1:9222/health
-      interval: 5s
-      timeout: 3s
-      start_period: 10s
-      retries: 20
-    volumes:
-    - browser-profile:/browser
-    - browser-transfers:/tmp/briareus-browser-transfers
-    - workspace:${SERVER_MOUNT_PATH:-/workspace}
-    shm_size: ${CHROMIUM_SHM_SIZE:-4g}
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
