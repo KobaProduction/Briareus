@@ -9,6 +9,8 @@ use std::{
     process::Command,
 };
 
+mod foundation;
+
 type Paths = BTreeSet<String>;
 const REPOSITORY: &str = "kobaproduction/briareus";
 const MAX_COMMITS: usize = 1000;
@@ -260,6 +262,11 @@ pub fn owners(root: &Path) -> Result<BTreeMap<String, Owner>> {
         result.insert(owner.directory.clone(), owner);
     }
     Ok(result)
+}
+
+/// Validate the exact Hand foundation source and packaging without live deployment state.
+pub fn check_foundation_policy(root: &Path) -> Result<()> {
+    foundation::VerifiedFoundation::check(root, &owners(root)?).map(|_| ())
 }
 
 fn compose_owner(

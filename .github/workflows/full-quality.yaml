@@ -1,0 +1,113 @@
+name: Full native quality
+
+on:
+  push:
+    branches:
+      - v1
+      - fix/pre-push-ci-full-quality
+      - 'quality-candidates/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full-quality:
+    name: Full native quality (isolated)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Prepare locked dependencies and fixture tools (no repository tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-16 postgresql-client-16
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          native_bin=$(dirname "$(rustup which --toolchain 1.95.0 cargo)")
+          bun_bin=$(realpath -- "$(command -v bun)")
+          ci_dir=$(mktemp -d "$RUNNER_TEMP/briareus-full.XXXXXXXX")
+          mkdir -p "$ci_dir"/{bin,home,cargo,bun,target}
+          ln -s "$bun_bin" "$ci_dir/bin/bun"
+          export PATH="$native_bin:$PATH"
+          export CARGO_HOME="$ci_dir/cargo"
+          export BUN_INSTALL_CACHE_DIR="$ci_dir/bun"
+          target=$("$native_bin/rustc" -vV | sed -n 's/^host: //p')
+          test -n "$target"
+          git ls-files -z -- '*Cargo.lock' 'Cargo.lock' >"$ci_dir/locks"
+          test -s "$ci_dir/locks"
+          while IFS= read -r -d '' lock; do
+            manifest="$(dirname -- "$lock")/Cargo.toml"
+            test -f "$manifest"
+            test ! -L "$manifest"
+            "$native_bin/cargo" fetch --locked --target "$target" --manifest-path "$manifest"
+          done <"$ci_dir/locks"
+          (
+            cd services/control-panel/ui
+            bun install --frozen-lockfile --ignore-scripts --no-save
+          )
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'FULL_CI_DIR=%s\nFULL_RUST_BIN=%s\n' "$ci_dir" "$native_bin" >>"$GITHUB_ENV"
+
+      - name: Run stock aggregate suite on the exact commit with loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          pg_bin=/usr/lib/postgresql/16/bin
+          for bin in initdb pg_ctl postgres psql; do
+            test -x "$pg_bin/$bin"
+          done
+          host_net=$(readlink /proc/self/ns/net)
+          sudo unshare --net --mount --propagation private --ipc --pid --fork --mount-proc --kill-child -- \
+            /bin/bash --noprofile --norc -s -- \
+            "$(id -u)" "$(id -g)" "$host_net" "$GITHUB_WORKSPACE" "$EXPECTED_SHA" \
+            "$FULL_CI_DIR" "$FULL_RUST_BIN" "$pg_bin" <<'ISOLATED_ROOT'
+          set -euo pipefail
+          uid=$1 gid=$2 host_net=$3 project=$4 sha=$5 cache=$6 rust_bin=$7 pg_bin=$8
+          test "$uid" -gt 0
+          test "$(readlink /proc/self/ns/net)" != "$host_net"
+          test "$(ip -o link show | wc -l)" -eq 1
+          ip link set dev lo up
+          ip -4 -o addr show dev lo | grep -q '127\.0\.0\.1/8'
+          test -z "$(ip -4 route show default)"
+          test -z "$(ip -6 route show default)"
+          mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run
+          mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /tmp
+          test ! -S /var/run/docker.sock
+          cd "$project"
+          exec setpriv --reuid="$uid" --regid="$gid" --clear-groups \
+            --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+            /usr/bin/env -i HOME="$cache/home" PATH="$cache/bin:$rust_bin:$pg_bin:/usr/bin:/bin" \
+            CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target" CARGO_NET_OFFLINE=true \
+            CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2 \
+            BUN_INSTALL_CACHE_DIR="$cache/bun" BRIAREUS_TEST_DATABASE_BACKEND=both \
+            BRIAREUS_TEST_PG_BIN_DIR="$pg_bin" GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 CI=1 \
+            /bin/bash --noprofile --norc -c '
+              set -euo pipefail
+              test "$(git rev-parse HEAD)" = "$1"
+              test -z "$(git status --porcelain --untracked-files=all)"
+              cargo run --offline --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
+              test "$(git rev-parse HEAD)" = "$1"
+              test -z "$(git status --porcelain --untracked-files=all)"
+            ' isolated "$sha"
+          ISOLATED_ROOT
+          printf 'Full native suite (SQLite + disposable PostgreSQL), isolated, passed on `%s`.\n' "$EXPECTED_SHA" >>"$GITHUB_STEP_SUMMARY"

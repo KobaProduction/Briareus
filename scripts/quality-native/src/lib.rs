@@ -192,7 +192,7 @@ fn push_ref_paths(root: &Path, head: &str, line: &str) -> Result<BTreeSet<String
         "Check out the outgoing commit before push validation."
     );
     if zeros(remote) {
-        // Creating a branch must require a native receipt, even with no diff.
+        // Creating a branch must run static validation, even with no diff.
         return Ok(BTreeSet::from(["scripts/quality-native/Cargo.toml".into()]));
     }
     remote_diff_paths(root, remote, local)
@@ -547,6 +547,7 @@ fn validate_with(
 pub mod ci_plan;
 pub mod marketplace;
 pub mod native_validation;
+pub mod push_parity;
 pub mod rust_structure;
 
 #[cfg(test)]

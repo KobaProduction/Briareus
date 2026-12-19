@@ -31,9 +31,10 @@ BRIAREUS_TEST_DATABASE_BACKEND=sqlite \
   cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
-The Quality Gate owns exact Git tree/index fingerprints and backend-specific
-receipts required by both native Git hooks. Native Rustfmt, strict Clippy and
-owner Cargo tests are necessary but do not by themselves authorize a commit.
+Pre-commit checks staged Rust; pre-push runs offline static checks without
+requiring an aggregate receipt. Full native quality runs on the exact SHA in
+the [isolated CI workflow](../.github/workflows/full-quality.yaml). Passing local
+checks does not authorize deployment before the exact CI result.
 Briareus has no Python sources or root Python quality environment. The
 independent `KobaProduction/serena-mcp` fork owns the upstream Python runtime,
 its multi-project supervisor, language servers and admission tests. The Rust
