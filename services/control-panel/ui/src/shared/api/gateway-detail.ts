@@ -3,6 +3,7 @@ export type RecordedJson =
   | { state: "not_recorded" | "omitted" }
 export interface GatewayCallDetail {
   version: 1
+  node: string
   id: number
   request: RecordedJson
   response: RecordedJson
@@ -15,7 +16,8 @@ function recordedPart(value: unknown): value is RecordedJson {
 }
 export function validDetail(value: unknown, id: number): value is GatewayCallDetail {
   if (!value || typeof value !== "object" || !("version" in value) || value.version !== 1) return false
-  return "id" in value && value.id === id && "request" in value && recordedPart(value.request)
+  return "node" in value && typeof value.node === "string" && value.node.length > 0 && value.node.length <= 800
+    && "id" in value && value.id === id && "request" in value && recordedPart(value.request)
     && "response" in value && recordedPart(value.response)
     && (!("signature" in value) || value.signature == null || typeof value.signature === "string")
 }

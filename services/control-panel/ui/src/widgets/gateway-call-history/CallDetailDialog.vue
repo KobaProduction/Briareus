@@ -38,6 +38,7 @@ function timestamp(ms: number): string | null {
   <AppDialog :open="record !== null" :title="t('calls.details')" :close-label="t('common.close')" @close="$emit('close')">
     <article v-if="record" class="space-y-5 break-words text-sm" data-testid="mcp-call-details">
       <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+        <template v-if="detail"><dt>{{ t("calls.node") }}</dt><dd class="font-mono">{{ detail.node }}</dd></template>
         <dt>{{ t("calls.journalId") }}</dt><dd class="font-mono">{{ record.id }}</dd>
         <dt>{{ t("calls.time") }}</dt><dd>{{ timestamp(record.occurred_at_ms) ?? t("calls.unavailableField") }}</dd>
         <dt>{{ t("common.status") }}</dt><dd>{{ status }}</dd>

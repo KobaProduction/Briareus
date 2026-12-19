@@ -177,7 +177,7 @@ try{
  doc().querySelector('[role="dialog"] button[aria-label="Close"]').click();
  await until(()=>!details(),'Close did not dismiss call detail');
  dataRows()[2].focus();
- dataRows()[2].dispatchEvent(new win().KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ dataRows()[2].dispatchEvent(new (win().KeyboardEvent)('keydown',{key:'Enter',bubbles:true}));
  await until(()=>details()?.textContent.includes('tool_error') && details()?.textContent.includes('996'),'Keyboard opened the wrong call');
  assert(details().textContent.includes('500') && details().textContent.includes('12 ms'),'Response metadata missing');
  await until(()=>details()?.querySelectorAll('pre code')[1]?.textContent==='null','Recorded null was treated as absent');

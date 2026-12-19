@@ -513,13 +513,14 @@ mod tests {
     ) -> Response {
         assert_eq!(headers[header::HOST], HOST);
         assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
-        assert_eq!(args.len(), 1);
+        assert_eq!(args.len(), 2);
+        assert_eq!(args["node"], "node");
         assert_eq!(proof, json!({"token":"actor-fixture"}));
         match args["id"].as_str() {
-            "0" => Json(json!({"version":1,"id":0,"request":{"state":"recorded","filtered":true,"value":null},"response":{"state":"omitted"}})).into_response(),
+            "0" => Json(json!({"version":1,"node":"node","id":0,"request":{"state":"recorded","filtered":true,"value":null},"response":{"state":"omitted"}})).into_response(),
             "1" => StatusCode::NOT_FOUND.into_response(),
             "2" => StatusCode::FORBIDDEN.into_response(),
-            "3" => Json(json!({"version":1,"id":3,"request":{"state":"recorded","filtered":false,"value":"synthetic"},"response":{"state":"not_recorded"}})).into_response(),
+            "3" => Json(json!({"version":1,"node":"node","id":3,"request":{"state":"recorded","filtered":false,"value":"synthetic"},"response":{"state":"not_recorded"}})).into_response(),
             _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
@@ -597,7 +598,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_detail_pins_actor_and_rejects_unfiltered_or_foreign_content() {
+    async fn call_detail_pins_node_and_rejects_unfiltered_or_forbidden_content() {
         let state = Fixture(Arc::new(Mutex::new(
             json!({"version":1,"node_id":"node","public_origin":"https://panel.example.test"}),
         )));

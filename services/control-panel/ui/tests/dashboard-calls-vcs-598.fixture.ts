@@ -107,10 +107,10 @@ gatewayCallsApi.recent = async (limit, _options, before) => {
 gatewayCallsApi.detail = async id => {
   const absent = { state: "not_recorded" } as const
   if (id === 994) throw new Error("Synthetic caller restriction")
-  if (id === 998) return { version: 1, id, request: absent, response: absent }
-  if (id === 992) return { version: 1, id, request: { state: "omitted" }, response: absent }
+  if (id === 998) return { version: 1, node: "fixture-node", id, request: absent, response: absent }
+  if (id === 992) return { version: 1, node: "fixture-node", id, request: { state: "omitted" }, response: absent }
   return {
-    version: 1, id,
+    version: 1, node: "fixture-node", id,
     request: { state: "recorded", filtered: true, value: { method: "tools/call", params: { count: 2, credential: "[redacted]" } } },
     response: id === 1000 && !fixture.finishFirstCall ? absent :
       { state: "recorded", filtered: true, value: id === 996 ? null : { ok: true, example: "<b>literal</b>", nested: '{"raw":true}' } },
