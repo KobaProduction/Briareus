@@ -1,6 +1,8 @@
 //! API consumes only the Gateway private identity contract. No OIDC verifier,
 //! provider credentials, or local identity authority is introduced.
+mod audit_actors;
 mod audit_detail;
+pub(crate) use audit_actors::{ActorIds, GatewayCallActors};
 pub use audit_detail::GatewayCallDetail;
 use chrono::Utc;
 use reqwest::{

@@ -1,8 +1,11 @@
 //! Gateway-owned invocation journal reader: authenticated, read-only pagination.
-use super::{AdminState, ApiError};
+use super::{AdminState, ApiError, identity_error};
+use crate::identity::{ActorIds, GatewayCallActors, bearer};
 use axum::{
     Json, Router,
     extract::{Query, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
@@ -13,6 +16,7 @@ pub(super) fn routes() -> Router<AdminState> {
         .route("/admin/api/calls/gateway", get(gateway_calls))
         .route("/admin/api/calls/gateway/recent", get(gateway_recent_calls))
         .route("/admin/api/calls/gateway/detail", get(gateway_call_detail))
+        .route("/admin/api/calls/gateway/actors", get(gateway_call_actors))
 }
 
 #[derive(Deserialize)]
@@ -34,6 +38,28 @@ async fn gateway_call_detail(
         .map_err(|_| ApiError::unavailable())?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("call detail unavailable"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActorQuery {
+    ids: String,
+}
+
+async fn gateway_call_actors(
+    State(state): State<AdminState>,
+    Query(query): Query<ActorQuery>,
+    headers: HeaderMap,
+) -> Result<Json<GatewayCallActors>, Response> {
+    let ids = ActorIds::parse(&query.ids)
+        .ok_or_else(|| ApiError::bad("invalid Gateway audit actor IDs").into_response())?;
+    let token = bearer(&headers).map_err(identity_error)?;
+    state
+        .identity
+        .audit_actors(&ids, token)
+        .await
+        .map(Json)
+        .map_err(identity_error)
 }
 
 #[derive(Deserialize)]
