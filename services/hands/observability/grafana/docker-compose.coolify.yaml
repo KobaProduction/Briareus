@@ -6,7 +6,7 @@ networks:
 services:
   grafana-mcp-hand:
     build:
-      context: "../../../.."
+      context: "https://github.com/KobaProduction/Briareus.git#788adb34a3b5373c59b3a5c149ce94e026084498"
       dockerfile: services/hands/observability/grafana/Dockerfile
     cap_drop:
       - ALL
