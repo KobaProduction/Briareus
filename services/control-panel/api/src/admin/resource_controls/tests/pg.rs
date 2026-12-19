@@ -145,3 +145,35 @@ async fn verify_actor(db: &Database) {
             .unwrap();
     assert_eq!(row, (1, "fixture-actor".to_string()));
 }
+
+#[tokio::test]
+#[ignore = "requires explicit disposable local PostgreSQL toolchain"]
+async fn postgres_resource_controls_refuses_search_path_capture() {
+    let pg = Pg::new();
+    let pool = conflicting_search_path(&pg).await;
+    let db = Database::Postgres(pool.clone());
+    db.migrate().await.unwrap();
+    assert!(Store::open(&db).await.is_err());
+    let created: bool =
+        sqlx::query_scalar("SELECT to_regnamespace('control_panel_resources') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!created);
+    db.migrate().await.unwrap();
+    db.close().await;
+}
+
+async fn conflicting_search_path(pg: &Pg) -> sqlx::PgPool {
+    let opts = PgConnectOptions::new_without_pgpass()
+        .username("postgres")
+        .database("postgres")
+        .socket(pg.root.path().join("socket"))
+        .port(5432)
+        .options([("search_path", "control_panel_resources,public")]);
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap()
+}

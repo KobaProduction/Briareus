@@ -4,11 +4,11 @@ use super::super::ApiError;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Limits {
-    pub(super) cpu_millicores: u32,
-    pub(super) memory_mib: u32,
-    pub(super) pids_limit: u32,
-    pub(super) shm_mib: u32,
+pub struct Limits {
+    pub cpu_millicores: u32,
+    pub memory_mib: u32,
+    pub pids_limit: u32,
+    pub shm_mib: u32,
 }
 
 impl Limits {

@@ -51,3 +51,25 @@ test("conflict is shown without discarding edited values or advancing revision",
   expect(e.view.value?.saved?.revision).toBe(7)
   scope.stop()
 })
+
+test("apply is fenced to saved fields and source head, keeps runtime evidence unchanged",async () => {
+  const calls:unknown[]=[]
+  const scope=effectScope()
+  const e=scope.run(() => useResourceEditor({
+    read:async t=>({...initial(t),saved:{revision:7,limits:values},observed:{...values,memory_mib:8192},
+      source_revision:"a".repeat(40),apply_available:true}),
+    save:async () => persisted(8),
+    apply:async (t, rev, head) => { calls.push([t,rev,head]);return {status:"submitted_not_verified" as const} },
+  }))!
+  await nextTick()
+  e.fields.value={...values,pids_limit:123}
+  await e.apply()
+  expect(calls).toEqual([])
+  e.fields.value=values
+  await e.apply()
+  expect(calls).toEqual([["provider-chromium",7,"a".repeat(40)]])
+  expect(e.view.value?.stage).toBe("pending_rollout")
+  expect(e.view.value?.observed?.memory_mib).toBe(8192)
+  expect(e.canApply.value).toBe(false)
+  scope.stop()
+})

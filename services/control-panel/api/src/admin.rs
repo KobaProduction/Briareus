@@ -2,7 +2,7 @@
 mod account_management;
 mod dashboard;
 mod gateway_audit;
-mod resource_controls;
+pub(crate) mod resource_controls;
 mod workspace_files;
 
 pub use account_management::ProviderAccountAdminClients;

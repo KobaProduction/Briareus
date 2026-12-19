@@ -1,5 +1,15 @@
 export default {
   resources: {
+      "confirm": "Apply the saved revision? Auto Deploy may recreate the container.",
+    "submitted": "Change accepted. Running limits are not yet confirmed.",
+    "applyFailed": "Submission could not be confirmed. Reload before trying again.",
+    "stage": {
+      "no_draft": "No draft.",
+      "saved_not_applied": "Draft not applied.",
+      "pending_rollout": "Awaiting runtime verification.",
+      "verified": "Resource limits verified for this revision.",
+      "drift": "Runtime limits differ from the requested values."
+    },
     "title": "Container resources",
     "hint": "Set all four limits for this node’s selected service. Site defaults are never guessed.",
     "service": "Service",

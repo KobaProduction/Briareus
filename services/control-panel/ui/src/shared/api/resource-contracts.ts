@@ -10,4 +10,6 @@ export interface ResourceView {
   observed: Record<LimitKey, number | null> | null
   apply_available: boolean
   shm_change: "recreate"
+  source_revision?: string | null
+  stage?: "no_draft" | "saved_not_applied" | "pending_rollout" | "verified" | "drift"
 }

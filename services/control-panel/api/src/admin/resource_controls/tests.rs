@@ -1,5 +1,5 @@
 use super::{
-    adapter::{ApplyIntent, ResourceWriter, Unconfigured},
+    adapter::{self, ApplyIntent},
     model::{Limits, Update},
     store::{Scope, Store},
     targets::Target,
@@ -57,9 +57,10 @@ async fn unconfigured_adapter_cannot_claim_success() {
         target: Target::ProviderChromium,
         revision: 1,
         actor: "admin",
+        expected_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         limits: &m,
     };
-    let Err(err) = Unconfigured.submit(intent).await else {
+    let Err(err) = adapter::submit(None, intent).await else {
         panic!("unexpected apply receipt")
     };
     assert_eq!(err.0, axum::http::StatusCode::SERVICE_UNAVAILABLE);

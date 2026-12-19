@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { Popconfirm } from "ant-design-vue"
 import { useI18n } from "vue-i18n"
 import { limitKeys, resourceTargets } from "@/shared/api/resource-contracts"
 import { resourceApi } from "@/shared/api/resource-controls"
 import { bounds } from "./model"
 import { useResourceEditor } from "./useResourceEditor"
 const { t } = useI18n()
-const { target, view, fields, pending, notice, load, save, valid } = useResourceEditor(resourceApi)
+const { target, view, fields, pending, notice, load, save, valid, apply, canApply } = useResourceEditor(resourceApi)
 </script>
 <template>
   <section class="settings-card max-w-3xl">
@@ -26,8 +27,11 @@ const { target, view, fields, pending, notice, load, save, valid } = useResource
       </fieldset>
     </form>
     <p role="status">{{ notice ? t("resources." + notice) : "" }}</p>
-    <p>{{ t("resources.unavailable") }}</p>
-    <button type="button" disabled>{{ t("resources.apply") }}</button>
+    <p v-if="view?.stage">{{ t("resources.stage." + view.stage) }}</p>
+    <p v-if="!view?.apply_available">{{ t("resources.unavailable") }}</p>
+    <Popconfirm :title="t('resources.confirm')" :disabled="!canApply" @confirm="apply">
+      <button type="button" :disabled="!canApply">{{ t("resources.apply") }}</button>
+    </Popconfirm>
     <button type="button" :disabled="pending" @click="load">{{ t("resources.reload") }}</button>
   </section>
 </template>

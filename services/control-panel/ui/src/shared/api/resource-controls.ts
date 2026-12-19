@@ -7,4 +7,8 @@ export const resourceApi = {
     request<{ revision: number; status: "saved_not_applied" }>(path(target), {
       method: "PUT", body: jsonBody({ expected_revision, limits }),
     }),
+  apply: (target: ResourceTarget, expected_revision: number, expected_head: string) =>
+    request<{ status: "submitted_not_verified" }>(`${path(target)}/apply`, {
+      method: "POST", body: jsonBody({ expected_revision, expected_head }),
+    }),
 }

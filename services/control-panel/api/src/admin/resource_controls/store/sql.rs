@@ -44,6 +44,7 @@ impl DatabaseSide {
             .execute(&mut *tx)
             .await
             .map_err(|_| ApiError::unavailable())?;
+        let before = schema_name(&mut tx).await?;
         sqlx::query("CREATE SCHEMA IF NOT EXISTS control_panel_resources")
             .execute(&mut *tx)
             .await
@@ -52,6 +53,7 @@ impl DatabaseSide {
             .execute(&mut *tx)
             .await
             .map_err(|_| ApiError::unavailable())?;
+        verify_schema(&mut tx, before.as_deref()).await?;
         tx.commit().await.map_err(|_| ApiError::unavailable())?;
         Ok(Self::Pg(pool.clone()))
     }
@@ -65,4 +67,24 @@ impl DatabaseSide {
             .map_err(|_| ApiError::unavailable())?;
         Ok(Self::Lite(pool))
     }
+}
+
+async fn schema_name(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar("SELECT current_schema()::text")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| ApiError::unavailable())
+}
+
+async fn verify_schema(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    before: Option<&str>,
+) -> Result<(), ApiError> {
+    let after = schema_name(tx).await?;
+    if before != after.as_deref() || after.as_deref() == Some("control_panel_resources") {
+        return Err(ApiError::unavailable());
+    }
+    Ok(())
 }

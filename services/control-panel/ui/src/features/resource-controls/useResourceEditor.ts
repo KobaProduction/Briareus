@@ -3,7 +3,7 @@ import type { resourceApi } from "@/shared/api/resource-controls"
 import type { ResourceTarget, ResourceView } from "@/shared/api/resource-contracts"
 import { empty, editValues, validated } from "./model"
 
-export function useResourceEditor(api: typeof resourceApi) {
+export function useResourceEditor(api: Pick<typeof resourceApi, 'read' | 'save'> & Partial<Pick<typeof resourceApi, 'apply'>>) {
   const target = ref<ResourceTarget>("provider-chromium")
   const view = ref<ResourceView | null>(null)
   const fields = ref(empty())
@@ -30,11 +30,35 @@ export function useResourceEditor(api: typeof resourceApi) {
     try {
       const result = await api.save(current.target, current.saved?.revision ?? 0, values)
       if (generation !== seq) return
-      view.value = { ...current, saved: { revision: result.revision, limits: values } }
+      view.value = { ...current, stage: "saved_not_applied", saved: { revision: result.revision, limits: values } }
       notice.value = "saved"
     } catch { if (generation === seq) notice.value = "saveFailed" }
     finally { if (generation === seq) pending.value = false }
   }
+  const canApply = computed(() => {
+    const current = view.value
+    const saved = current?.saved
+    if (!api.apply || pending.value || !current?.source_revision || !current.apply_available || !saved) return false
+    const edit = validated(fields.value)
+    return edit !== null && Object.keys(edit).every(key => {
+      const field = key as keyof typeof edit
+      return edit[field] === saved.limits[field]
+    })
+  })
+  async function apply() {
+    const current = view.value
+    if (!canApply.value || !current?.source_revision || !current.saved || !api.apply) return
+    const generation = ++seq
+    pending.value = true; notice.value = ""
+    try {
+      await api.apply(current.target, current.saved.revision, current.source_revision)
+      if (seq === generation) {
+        view.value = { ...current, apply_available: false, stage: "pending_rollout" }
+        notice.value = "submitted"
+      }
+    } catch { if (seq === generation) notice.value = "applyFailed" }
+    finally { if (seq === generation) pending.value = false }
+  }
   watch(target, load, { immediate: true })
-  return { target, view, fields, pending, notice, load, save, valid: computed(() => validated(fields.value) !== null) }
+  return { target, view, fields, pending, notice, load, save, apply, canApply, valid: computed(() => validated(fields.value) !== null) }
 }

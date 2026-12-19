@@ -72,7 +72,7 @@ async fn assert_apply_unavailable(f: &Fixture) {
         Method::POST,
         &endpoint,
         SKILL_PANEL_TOKEN,
-        json!({"expected_revision":1}),
+        json!({"expected_revision":1,"expected_head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
     )
     .await;
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);

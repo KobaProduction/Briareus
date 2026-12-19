@@ -1,5 +1,5 @@
 //! Node-scoped desired limits. No privileged runtime client is installed.
-mod adapter;
+pub(crate) mod adapter;
 mod model;
 mod store;
 mod targets;
@@ -8,12 +8,15 @@ mod tests;
 
 use super::{AdminState, ApiError, Input};
 use crate::identity::Principal;
-use adapter::{ApplyIntent, ResourceWriter, Unconfigured};
+use adapter::{ApplyIntent, Controller};
+pub mod chromium_plan;
+mod presentation;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Extension, Path, State},
     routing::{get, post},
 };
+pub use model::Limits;
 use model::Update;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,11 +50,11 @@ async fn view(
 ) -> Result<Json<Value>, ApiError> {
     let scope = scope(&s, &raw)?;
     let saved = store(&s).await?.get(&scope).await?;
+    let control = load_control(&scope).await;
     let observed = scope.target.observed(&s.hands).await;
-    Ok(Json(
-        json!({"node":scope.node, "target":scope.target.key(), "saved":saved,
-        "observed":observed, "apply_available":false, "shm_change":"recreate"}),
-    ))
+    Ok(Json(presentation::view_value(
+        scope, saved, observed, control,
+    )))
 }
 
 async fn save(
@@ -74,6 +77,7 @@ async fn save(
 #[serde(deny_unknown_fields)]
 struct Apply {
     expected_revision: i32,
+    expected_head: String,
 }
 
 async fn apply(
@@ -84,17 +88,21 @@ async fn apply(
 ) -> Result<Json<Value>, ApiError> {
     let scope = scope(&s, &raw)?;
     let saved = require_draft(&s, &scope, request.expected_revision).await?;
-    let accepted = Unconfigured
-        .submit(ApplyIntent {
+    let controller = Controller::configured();
+    let accepted = adapter::submit(
+        controller.as_ref(),
+        ApplyIntent {
             node: scope.node,
             target: scope.target,
-            revision: saved.revision,
             actor: &p.subject,
+            revision: saved.revision,
+            expected_head: &request.expected_head,
             limits: &saved.limits,
-        })
-        .await?;
+        },
+    )
+    .await?;
     Ok(Json(
-        json!({"status":"submitted_not_verified", "receipt":accepted.receipt}),
+        json!({"status":"submitted_not_verified","receipt":accepted}),
     ))
 }
 
@@ -112,4 +120,11 @@ async fn require_draft(
         return Err(ApiError::conflict("resource draft changed; reload"));
     }
     Ok(saved)
+}
+
+async fn load_control(scope: &Scope<'_>) -> Option<adapter::ControlState> {
+    Controller::configured()?
+        .state(scope.node, scope.target)
+        .await
+        .ok()
 }
