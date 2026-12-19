@@ -110,15 +110,21 @@ fn run_all(root: &Path, backend: Backend, tests: bool) -> Result<()> {
 
 fn run_hook(root: &Path, backend: Backend, mode: Mode, tests: bool) -> Result<()> {
     if tests {
-        bail!("Run --all --tests before the Git hook");
+        bail!("Run --all --tests separately; Git hooks do not accept --tests");
     }
     let mut input = String::new();
     if mode == Mode::Push {
         std::io::stdin().read_to_string(&mut input)?;
     }
-    if !hook_paths(root, mode, &input)?.is_empty() {
-        require_receipt(root, backend)?;
+    let paths = hook_paths(root, mode, &input)?;
+    if mode == Mode::Push {
+        briareus_quality::push_parity::validate(root, &input, &paths)?;
+        println!("Native Git pre-push static checks passed; the full suite runs in CI.");
+    } else {
+        if !paths.is_empty() {
+            require_receipt(root, backend)?;
+        }
+        println!("Native Git quality gate accepted.");
     }
-    println!("Native Git quality gate accepted.");
     Ok(())
 }

@@ -16,21 +16,39 @@ Native documentation and per-owner dependency-lock checks are provided by the
 existing Rust quality CLI (`--check-docs` and `--validate-locks`); no Python
 validator or compatibility launcher is needed.
 
-For the final source review, use the established quality gate:
+### Local checks and the CI release gate
+
+[Pre-commit checks staged Rust](staged-rust.md) offline. Pre-push checks the clean
+outgoing tree, first-parent Rust structure ratchet, Hand foundation packaging
+and Watch Paths policy, strict native checker Clippy, and affected formatting.
+It runs under the offline guard and does not need a local aggregate receipt,
+local fixture runner or database. Passing it is not full-suite acceptance.
+
+The [Full native quality workflow](https://github.com/KobaProduction/Briareus/blob/v1/.github/workflows/full-quality.yaml)
+runs the stock aggregate on the exact pushed commit. It prepares locked
+dependencies on a disposable GitHub runner, then runs tests with only loopback,
+no live-service credentials, and disposable PostgreSQL plus SQLite fixtures.
+A namespace, dependency, or test failure fails the job. The existing scoped
+`test` and `docker` jobs remain independent; they are not the full-suite result.
+
+For deployment-sensitive changes, first publish to an unwatched
+`quality-candidates/**` branch. Verify **Full native quality (isolated)** passed
+for the exact SHA to be deployed, then promote that same SHA without force.
+If the integration commit changes, rerun on the new exact commit. Coolify
+watchers can run upon a push to a deployment branch; the later `v1` CI run does
+not protect a premature push. This workflow does not modify branch protection,
+enable auto-promotion, or change any saved deployment settings.
+
+An explicitly provisioned isolated local runner can still execute the same
+suite and produce its own diagnostic receipt:
 
 ```sh
-BRIAREUS_TEST_DATABASE_BACKEND=sqlite cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
+BRIAREUS_TEST_DATABASE_BACKEND=both cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
-The Server binary's native wire contract uses a **disposable real PostgreSQL**
-owner-policy fixture even when other services are tested with SQLite. Provide
-`BRIAREUS_TEST_PG_BIN_DIR` (directory containing `initdb` and `pg_ctl`) or
-an installed `pg_config` on PATH; no production DB credentials are used.
-The native gate owns source/index SHA-256 fingerprints and atomic receipts.
-[Pre-commit checks staged Rust](staged-rust.md) offline and does not check for
-a full-suite receipt. Pre-push still requires the exact full-suite receipt
-for the selected database backend; it does not run the suite automatically.
-Remote CI is unchanged. Receipts from the former Python gate are not accepted.
+The Server owner-policy fixture needs real disposable PostgreSQL even in
+SQLite mode. Provide `BRIAREUS_TEST_PG_BIN_DIR` (with `initdb` and `pg_ctl`)
+or a suitable local `pg_config`. Never use production database credentials.
 
 For isolated Rust component development, run:
 
