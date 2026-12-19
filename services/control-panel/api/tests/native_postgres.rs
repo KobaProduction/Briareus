@@ -108,6 +108,10 @@ fn database_statement(name: &str) -> &'static str {
         "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
         "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
         "briareus_native_test_skills" => "CREATE DATABASE briareus_native_test_skills",
+        "briareus_native_test_workspace" => "CREATE DATABASE briareus_native_test_workspace",
+        "briareus_native_test_workspace_shadow" => {
+            "CREATE DATABASE briareus_native_test_workspace_shadow"
+        }
         _ => panic!("unexpected fixture database"),
     }
 }
@@ -257,6 +261,116 @@ async fn migrate_concurrently(db: &Database) {
     let (first, second) = tokio::join!(db.migrate(), db.migrate());
     first.unwrap();
     second.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable local PostgreSQL binaries"]
+async fn postgres_workspace_owner_leaves_old_panel_startup_compatible() {
+    let postgres = Postgres::start();
+    let pool = postgres.database("briareus_native_test_workspace").await;
+    let core = Database::Postgres(pool.clone());
+    core.migrate().await.unwrap();
+    let (legacy, workspace) = tokio::join!(core.migrate(), core.open_workspace_admission());
+    legacy.unwrap();
+    let _workspace = workspace.unwrap();
+    seed_workspace_receipt(&pool).await;
+
+    // This is the same strict validator as the older API; no public DDL is added.
+    core.migrate().await.unwrap();
+    assert_current_revision(&pool).await;
+    assert_fresh_table_count(&pool).await;
+    let _restarted = core.open_workspace_admission().await.unwrap();
+    assert_workspace_receipt(&pool).await;
+    assert_workspace_restart_without_ddl_rights(&postgres, &pool).await;
+}
+
+async fn assert_workspace_restart_without_ddl_rights(postgres: &Postgres, admin: &PgPool) {
+    install_workspace_fixture_role(admin).await;
+    let options = postgres_options(postgres.root.path())
+        .username("workspace_fixture_access")
+        .database("briareus_native_test_workspace");
+    let restricted = PgPoolOptions::new().connect_with(options).await.unwrap();
+    let can_create: bool =
+        sqlx::query_scalar("SELECT has_database_privilege(current_database(), 'CREATE')")
+            .fetch_one(&restricted)
+            .await
+            .unwrap();
+    assert!(!can_create);
+    Database::Postgres(restricted)
+        .open_workspace_admission()
+        .await
+        .unwrap();
+}
+
+async fn install_workspace_fixture_role(admin: &PgPool) {
+    sqlx::raw_sql(
+        "CREATE ROLE workspace_fixture_access LOGIN;
+         GRANT USAGE ON SCHEMA control_panel_workspace TO workspace_fixture_access;
+         GRANT SELECT, INSERT, UPDATE ON control_panel_workspace.workspace_admission TO workspace_fixture_access;",
+    )
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable local PostgreSQL binaries"]
+async fn postgres_workspace_schema_refuses_a_legacy_search_path_shadow() {
+    let postgres = Postgres::start();
+    let name = "briareus_native_test_workspace_shadow";
+    let bootstrap = postgres.database(name).await;
+    let legacy = Database::Postgres(bootstrap.clone());
+    legacy.migrate().await.unwrap();
+    let shadowed = Database::Postgres(workspace_shadow_pool(&postgres, name).await);
+    assert!(shadowed.open_workspace_admission().await.is_err());
+    assert_workspace_schema_missing(&bootstrap).await;
+    legacy.migrate().await.unwrap();
+}
+
+async fn assert_workspace_schema_missing(pool: &PgPool) {
+    let absent: bool =
+        sqlx::query_scalar("SELECT to_regnamespace('control_panel_workspace') IS NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(absent);
+}
+
+async fn workspace_shadow_pool(postgres: &Postgres, name: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path TO control_panel_workspace, public")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(postgres_options(postgres.root.path()).database(name))
+        .await
+        .unwrap()
+}
+
+async fn seed_workspace_receipt(pool: &PgPool) {
+    sqlx::query("INSERT INTO control_panel_workspace.workspace_admission(node_id,revision,state) VALUES($1,$2,$3)")
+        .bind("disposable-node")
+        .bind("00000000-0000-4000-8000-000000000001")
+        .bind(r#"{"desired_count":10,"leases":[]}"#)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn assert_workspace_receipt(pool: &PgPool) {
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM control_panel_workspace.workspace_admission WHERE node_id=$1",
+    )
+    .bind("disposable-node")
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(state, r#"{"desired_count":10,"leases":[]}"#);
 }
 
 async fn assert_current_revision(pool: &PgPool) {

@@ -383,7 +383,7 @@ async fn seed_demo_account(accounts: &Accounts) -> Result<()> {
     Ok(())
 }
 
-async fn fixture_database(state: &Path) -> Result<(Accounts, Policies, Snapshots)> {
+async fn fixture_database(state: &Path) -> Result<(Database, Accounts, Policies, Snapshots)> {
     let db = Database::connect(DatabaseSettings::Sqlite(PathBuf::from(":memory:"))).await?;
     db.migrate().await?;
     // Only the disposable SQLite fixture restores legacy compatibility tables.
@@ -393,7 +393,7 @@ async fn fixture_database(state: &Path) -> Result<(Accounts, Policies, Snapshots
     seed_demo_account(&accounts).await?;
     let policies = Policies::new(db.clone(), cipher);
     let snapshots = fixture_snapshots(&db).await?;
-    Ok((accounts, policies, snapshots))
+    Ok((db, accounts, policies, snapshots))
 }
 
 fn fixture_telemetry() -> Result<Telemetry> {
@@ -448,10 +448,11 @@ async fn make_admin(
     token: &ServiceToken,
     owner_origin: &str,
 ) -> Result<AdminState> {
-    let (accounts, policies, snapshots) = fixture_database(state).await?;
+    let (db, accounts, policies, snapshots) = fixture_database(state).await?;
     let core = fixture_internal_state(accounts, policies, token, owner_origin)?;
     let deps = fixture_dependencies(state, gateway, snapshots)?;
-    Ok(AdminState::new(core, deps))
+    let workspace = db.open_workspace_admission().await?;
+    Ok(AdminState::new(core, deps).with_workspace_admission(workspace))
 }
 
 async fn local_listener() -> Result<TcpListener> {

@@ -5,6 +5,7 @@ import { navigation } from "@/shared/navigation/router"
 import { settingsSection } from "@/shared/navigation/routes"
 import { TelemetryPanel } from "@/features/telemetry"
 import InterfaceSettingsPanel from "./interface/InterfaceSettingsPanel.vue"
+import WorkspaceCapacityPanel from "./workspace-capacity/WorkspaceCapacityPanel.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 
@@ -13,6 +14,7 @@ const section = computed(() => settingsSection(navigation.path.value))
 const sections = computed(() => [
   { id: "interface", label: t("settings.interface"), description: t("settings.interfaceHint") },
   { id: "telemetry", label: t("settings.telemetry"), description: t("settings.telemetryHint") },
+  { id: "workspace-capacity", label: t("workspaceCapacity.title"), description: t("workspaceCapacity.description") },
 ])
 function select(value: string): void {
   if (!sections.value.some(item => item.id === value)) return
@@ -30,7 +32,8 @@ function select(value: string): void {
       @update:model-value="select"
     >
       <InterfaceSettingsPanel v-if="section === 'interface'" />
-      <TelemetryPanel v-else />
+      <TelemetryPanel v-else-if="section === 'telemetry'" />
+      <WorkspaceCapacityPanel v-else />
     </SectionTabs>
   </div>
 </template>

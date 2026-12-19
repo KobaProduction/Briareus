@@ -9,6 +9,8 @@ use sqlx::{
 };
 use zeroize::Zeroizing;
 
+pub use crate::workspace_admission::WorkspaceDatabase;
+
 pub struct PostgresSettings {
     host: String,
     port: u16,
@@ -116,6 +118,10 @@ impl Database {
             }
             DatabaseSettings::Sqlite(path) => Ok(Self::Sqlite(Self::connect_sqlite(path).await?)),
         }
+    }
+
+    pub async fn open_workspace_admission(&self) -> Result<WorkspaceDatabase> {
+        crate::workspace_admission::open_owner_db(self).await
     }
 
     pub async fn migrate(&self) -> Result<()> {
