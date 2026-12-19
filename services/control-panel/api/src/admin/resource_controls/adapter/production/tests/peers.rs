@@ -114,7 +114,9 @@ impl Broker {
     fn source(&self, scope: Scope) -> Result<serde_json::Value, ApiError> {
         let head = self.git.ref_tip(BRANCH);
         let receipt = self.receipt();
-        let current = receipt.as_ref().map_or_else(limits, |r| r.limits.clone());
+        let current = receipt
+            .as_ref()
+            .map_or_else(|| (&limits()).into(), |r| (&r.limits).into());
         let spec = format!("{BRANCH}:{}", scope.path);
         let compose = format!("{}\n", self.git.output(&["show", &spec], ""));
         to_value(PublisherView {
@@ -151,7 +153,7 @@ impl Broker {
         let approved = Source {
             site: Site::Tambov,
             approved_shape: self.shape,
-            current: limits(),
+            current: (&limits()).into(),
         };
         super::super::super::super::chromium_plan::patch(&approved, &old, limits_next)
             .map_err(|_| ApiError::conflict("fixture recipe conflict"))
@@ -193,7 +195,7 @@ impl Observer {
             container_id: "ab".repeat(32),
             sampled_at: chrono::Utc::now().timestamp() as u64,
             healthy: true,
-            limits: limits(),
+            limits: (&limits()).into(),
         };
         to_value(ObserverView {
             scope,

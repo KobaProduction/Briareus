@@ -10,14 +10,14 @@ fn limits() -> Limits {
 fn baseline() -> String {
     format!(
         "services:\n{SERVICE}    image: chromium:approved\n{OWNER}{}    volumes:\n      - profile:/data\n",
-        block(&limits())
+        block(&(&limits()).into())
     )
 }
 fn authority() -> Source {
     Source {
         site: Site::Morshansk,
-        current: limits(),
-        approved_shape: reviewed_shape(&baseline(), &limits()).unwrap(),
+        current: (&limits()).into(),
+        approved_shape: reviewed_shape(&baseline(), &(&limits()).into()).unwrap(),
     }
 }
 #[test]
@@ -30,9 +30,12 @@ fn patch_changes_exactly_four_values_and_no_profile_or_image() {
         shm_mib: 256,
     };
     let rendered = patch(&authority(), &before, &next).unwrap();
-    assert_eq!(rendered, before.replace(&block(&limits()), &block(&next)));
     assert_eq!(
-        reviewed_shape(&rendered, &next).unwrap(),
+        rendered,
+        before.replace(&block(&(&limits()).into()), &block(&(&next).into()))
+    );
+    assert_eq!(
+        reviewed_shape(&rendered, &(&next).into()).unwrap(),
         authority().approved_shape
     );
     assert_ne!(Site::Tambov.path(), Site::Morshansk.path());

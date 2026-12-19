@@ -2,7 +2,7 @@
 //! observations are admitted by the deployment owner's typed authority, never the Panel.
 use super::super::{
     chromium_plan::{self, Site, Source},
-    model::Limits,
+    model::{CurrentLimits, Limits},
 };
 use super::{
     auth::{seal, verify},
@@ -49,7 +49,7 @@ pub struct Observation {
     pub container_id: String,
     pub healthy: bool,
     pub sampled_at: u64,
-    pub limits: Limits,
+    pub limits: CurrentLimits,
 }
 
 /// Provisioned by the release owner. The implementation must CAS the full

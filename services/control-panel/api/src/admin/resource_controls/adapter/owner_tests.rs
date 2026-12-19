@@ -28,7 +28,7 @@ fn sample(current: Limits) -> Observation {
         container_id: "f".repeat(64),
         healthy: true,
         sampled_at: chrono::Utc::now().timestamp() as u64,
-        limits: current,
+        limits: (&current).into(),
     }
 }
 impl ChromiumAuthority for Fixture {
@@ -37,8 +37,8 @@ impl ChromiumAuthority for Fixture {
         let compose = compose();
         let source = Source {
             site,
-            approved_shape: reviewed_shape(&compose, &current).unwrap(),
-            current: current.clone(),
+            approved_shape: reviewed_shape(&compose, &(&current).into()).unwrap(),
+            current: (&current).into(),
         };
         let applied = self.0.lock().unwrap().clone();
         let head = if applied.is_some() { NEXT } else { HEAD }.into();

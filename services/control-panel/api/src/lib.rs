@@ -8,7 +8,8 @@ pub mod admin;
 pub use admin::resource_controls::adapter::owner as resource_controller_owner;
 pub use admin::resource_controls::adapter::production::run_chromium_controller;
 pub use admin::resource_controls::{
-    Limits as WorkloadLimits, chromium_plan as chromium_resource_policy,
+    CurrentLimits as ObservedWorkloadLimits, Limits as WorkloadLimits, PidsDefault, PidsSetting,
+    chromium_plan as chromium_resource_policy,
 };
 pub mod admin_hands;
 pub mod admin_settings;

@@ -14,7 +14,7 @@ fn rejects_stale_observation() {
         deploy_commit: "b".repeat(40),
         container_id: "c".repeat(64),
         sampled_at: 1,
-        limits: fixture_limits(),
+        limits: (&fixture_limits()).into(),
         healthy: true,
     };
     assert!(!prior.fresh());

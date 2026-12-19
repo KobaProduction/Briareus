@@ -19,7 +19,7 @@ const { target, view, fields, pending, notice, load, save, valid, apply, canAppl
     <form v-if="view" @submit.prevent="save">
       <fieldset :disabled="pending">
         <label v-for="key in limitKeys" :key="key" class="setting-row">
-          <span><b>{{ t("resources." + key) }}</b><small>{{ t("resources.observed") }}: {{ view.observed?.[key] ?? t("resources.unknown") }}</small></span>
+          <span><b>{{ t("resources." + key) }}</b><small>{{ t("resources.observed") }}: {{ view.observed?.[key] ?? t("resources." + (view.declared_modes?.[key] ?? "unknown")) }}</small></span>
           <input v-model.number="fields[key]" type="number" step="1" :min="bounds[key][0]" :max="bounds[key][1]" required />
         </label>
         <p>{{ t("resources.shmHint") }}</p>

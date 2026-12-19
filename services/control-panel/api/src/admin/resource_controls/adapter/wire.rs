@@ -1,4 +1,7 @@
-use super::super::{model::Limits, targets::Target};
+use super::super::{
+    model::{CurrentLimits, Limits},
+    targets::Target,
+};
 use crate::admin::ApiError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -60,7 +63,7 @@ pub(in crate::admin::resource_controls) struct Runtime {
     pub(in crate::admin::resource_controls) container_id: String,
     pub(in crate::admin::resource_controls) sampled_at: u64,
     pub(in crate::admin::resource_controls) healthy: bool,
-    pub(in crate::admin::resource_controls) limits: Limits,
+    pub(in crate::admin::resource_controls) limits: CurrentLimits,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -85,6 +88,7 @@ impl Runtime {
             .try_into()
             .unwrap_or_default();
         valid_git_oid(&self.deploy_commit)
+            && self.limits.validate().is_ok()
             && self.container_id.len() == 64
             && self
                 .container_id

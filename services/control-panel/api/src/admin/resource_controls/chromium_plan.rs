@@ -1,6 +1,8 @@
 //! Canonical update for the four audited Chromium Compose declarations.
-use super::model::Limits;
+use super::model::{CurrentLimits, Limits};
 use sha2::{Digest, Sha256};
+mod bootstrap;
+pub use bootstrap::{ParityEvidence, Seed, seed_unchanged};
 
 const SERVICE: &str = "  provider-chromium:\n";
 const OWNER: &str = "    # briareus-resource-controller: v1\n";
@@ -26,7 +28,7 @@ pub struct Source {
     /// Digest for the exact audited preimage with only the four numeric values removed.
     pub approved_shape: [u8; 32],
     /// Latest settings from the source-reading owner, not browser input.
-    pub current: Limits,
+    pub current: CurrentLimits,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,6 +36,8 @@ pub enum Refusal {
     InvalidLimits,
     UnrecognizedSource,
     NoChange,
+    UnknownDeclaration,
+    DeclarationMismatch,
 }
 
 pub fn patch(approved: &Source, old: &str, wanted: &Limits) -> Result<String, Refusal> {
@@ -42,13 +46,19 @@ pub fn patch(approved: &Source, old: &str, wanted: &Limits) -> Result<String, Re
     if shape(old, begin, end) != approved.approved_shape {
         return Err(Refusal::UnrecognizedSource);
     }
-    if &approved.current == wanted {
+    if approved.current == *wanted {
         return Err(Refusal::NoChange);
     }
-    Ok(format!("{}{}{}", &old[..begin], block(wanted), &old[end..]))
+    Ok(format!(
+        "{}{}{}",
+        &old[..begin],
+        block(&CurrentLimits::from(wanted)),
+        &old[end..]
+    ))
 }
 
-fn canonical_range(old: &str, current: &Limits) -> Result<(usize, usize), Refusal> {
+fn canonical_range(old: &str, current: &CurrentLimits) -> Result<(usize, usize), Refusal> {
+    current.validate().map_err(|_| Refusal::InvalidLimits)?;
     let (before, after) = service_parts(old)?;
     let Some((top, drop)) = after.split_once(OWNER) else {
         return Err(Refusal::UnrecognizedSource);
@@ -88,24 +98,32 @@ fn shape(source: &str, begin: usize, end: usize) -> [u8; 32] {
 }
 
 /// For offline review by the deployment owner only; this does not approve any source.
-pub fn reviewed_shape(canonical_source: &str, observed: &Limits) -> Result<[u8; 32], Refusal> {
+pub fn reviewed_shape(
+    canonical_source: &str,
+    observed: &CurrentLimits,
+) -> Result<[u8; 32], Refusal> {
     let (start, end) = canonical_range(canonical_source, observed)?;
     Ok(shape(canonical_source, start, end))
 }
 
-fn block(limits: &Limits) -> String {
-    let millis = limits.cpu_millicores;
+fn block(limits: &CurrentLimits) -> String {
     let values = [
-        format!("\"{}.{:03}\"", millis / 1000, millis % 1000),
-        format!("\"{}m\"", limits.memory_mib),
-        limits.pids_limit.to_string(),
-        format!("\"{}m\"", limits.shm_mib),
+        Some(cpu_literal(limits.cpu_millicores)),
+        Some(format!("\"{}m\"", limits.memory_mib)),
+        limits.pids_limit.compose(),
+        Some(format!("\"{}m\"", limits.shm_mib)),
     ];
     FIELDS
         .iter()
         .zip(values)
-        .map(|(key, value)| format!("    {key}: {value}\n"))
+        .filter_map(|(key, value)| value.map(|v| format!("    {key}: {v}\n")))
         .collect()
+}
+fn cpu_literal(cores: Option<u32>) -> String {
+    cores.map_or_else(
+        || "\"0\"".into(),
+        |m| format!("\"{}.{:03}\"", m / 1000, m % 1000),
+    )
 }
 
 #[cfg(test)]

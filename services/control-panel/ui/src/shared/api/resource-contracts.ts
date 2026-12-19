@@ -8,6 +8,7 @@ export interface ResourceView {
   target: ResourceTarget
   saved: { revision: number; limits: Limits } | null
   observed: Record<LimitKey, number | null> | null
+  declared_modes?: Partial<Record<LimitKey, "unlimited" | "inherited" | null>>
   apply_available: boolean
   shm_change: "recreate"
   source_revision?: string | null

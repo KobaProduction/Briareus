@@ -24,6 +24,8 @@ export default {
     "shm_mib": "/dev/shm size, MiB",
     "observed": "Observed",
     "unknown": "unknown",
+    "unlimited": "no container limit",
+    "inherited": "inherited",
     "shmHint": "Changing /dev/shm size requires recreating the container.",
     "save": "Save draft",
     "saved": "Draft saved. Running container limits have not changed.",

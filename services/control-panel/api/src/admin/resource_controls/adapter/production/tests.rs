@@ -25,7 +25,7 @@ fn limits() -> super::super::super::model::Limits {
     }
 }
 fn boot_config() -> Config {
-    let shape = reviewed_shape(INITIAL, &limits()).unwrap();
+    let shape = reviewed_shape(INITIAL, &(&limits()).into()).unwrap();
     config::fixture(NODE, Site::Tambov, shape)
 }
 struct Harness {

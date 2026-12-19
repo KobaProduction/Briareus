@@ -1,4 +1,7 @@
-use super::super::super::{chromium_plan::Site, model::Limits};
+use super::super::super::{
+    chromium_plan::Site,
+    model::{CurrentLimits, Limits},
+};
 use super::super::{
     owner::{Observation, Previous},
     wire::{Receipt, Runtime},
@@ -34,7 +37,7 @@ pub(super) struct PublisherView {
     pub(super) head: String,
     pub(super) source_deploy_commit: String,
     pub(super) compose: String,
-    pub(super) current: Limits,
+    pub(super) current: CurrentLimits,
     pub(super) receipt: Option<Receipt>,
     pub(super) exclusive_path: bool,
     pub(super) auto_deploy: bool,

@@ -60,7 +60,22 @@ pub(super) fn view_value(
             .filter(|r| r.fresh())
             .map(|r| &r.limits)
     });
-    let observed = runtime.map_or_else(|| json!(observed), |r| json!(r));
-    json!({"node":scope.node,"target":scope.target.key(),"saved":saved,"observed":observed,
+    let observed = runtime.map_or_else(|| json!(observed), numeric_projection);
+    let modes = runtime.map(mode_projection);
+    json!({"node":scope.node,"target":scope.target.key(),"saved":saved,"observed":observed,"declared_modes":modes,
         "apply_available":ready,"source_revision":head,"stage":phase,"shm_change":"recreate"})
+}
+
+fn numeric_projection(r: &super::CurrentLimits) -> Value {
+    json!({"cpu_millicores":r.cpu_millicores,"memory_mib":r.memory_mib,
+        "pids_limit":r.pids_limit.finite(),"shm_mib":r.shm_mib})
+}
+fn mode_projection(r: &super::CurrentLimits) -> Value {
+    let cpu = r.cpu_millicores.is_none().then_some("unlimited");
+    let pids = match r.pids_limit {
+        super::PidsSetting::Count(_) => None,
+        super::PidsSetting::Default(super::PidsDefault::Inherited) => Some("inherited"),
+        super::PidsSetting::Default(_) => Some("unlimited"),
+    };
+    json!({"cpu_millicores":cpu,"pids_limit":pids})
 }

@@ -20,8 +20,8 @@ fn candidate(mem: u32) -> String {
     let old = initial_limits();
     let signed = Source {
         site: Site::Tambov,
-        approved_shape: reviewed_shape(INITIAL, &old).unwrap(),
-        current: old.clone(),
+        approved_shape: reviewed_shape(INITIAL, &(&old).into()).unwrap(),
+        current: (&old).into(),
     };
     patch(
         &signed,
