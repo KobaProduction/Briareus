@@ -85,15 +85,30 @@ fn gateway_selected(model: &Value, paths: &[String]) -> Result<bool> {
     Ok(selected)
 }
 
-fn analyzer_selected(plan: &Value, paths: &[String]) -> bool {
-    paths
-        .iter()
-        .any(|path| path.starts_with("services/hands/analysis-g/"))
-        || plan["areas"].as_array().is_some_and(|areas| {
-            areas
-                .iter()
-                .any(|area| matches!(area.as_str(), Some("analysis-g" | "analyzer-g")))
-        })
+// Full hosted CI is independent of the affected-owner local formatter.
+fn analyzer_selected(root: &Path, paths: &[String]) -> Result<bool> {
+    let owner = ANALYZER
+        .strip_suffix("/Cargo.toml")
+        .expect("Analyzer manifest path");
+    let owners = briareus_compose::audit::owners(root)?;
+    let source = owners.get(owner).context("Analyzer owner missing")?;
+    Ok(paths.iter().any(|path| {
+        belongs_to(path, owner)
+            || shared_formatter_input(path)
+            || source.dependencies.iter().any(|dir| belongs_to(path, dir))
+    }))
+}
+
+fn belongs_to(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|tail| tail.starts_with('/'))
+}
+
+fn shared_formatter_input(path: &str) -> bool {
+    matches!(
+        path,
+        ".rustfmt.toml" | "rustfmt.toml" | "rust-toolchain" | "rust-toolchain.toml"
+    )
 }
 
 fn discovery_manifest(root: &Path) -> &'static str {
@@ -120,7 +135,7 @@ fn fmt_manifests(root: &Path, paths: &[String]) -> Result<BTreeSet<&'static str>
     if full || postgres {
         selected.extend(POSTGRES_FMT);
     }
-    if full || analyzer_selected(&plan, paths) {
+    if analyzer_selected(root, paths)? {
         selected.insert(ANALYZER);
     }
     Ok(selected)
@@ -232,5 +247,59 @@ mod tests {
         );
         let unknown = json!({"on":{"push":{"paths":["!services/gateway/**"]}}});
         assert!(gateway_selected(&unknown, &["services/gateway/src/main.rs".into()]).is_err());
+    }
+
+    fn fixture_root() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+    }
+
+    fn selects_analyzer(paths: &[&str]) -> bool {
+        let paths = paths
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+        fmt_manifests(fixture_root(), &paths)
+            .unwrap()
+            .contains(ANALYZER)
+    }
+
+    #[test]
+    fn push_full_ci_does_not_replace_analyzer_owner_selection() {
+        let ordinary_watch = "scripts/compose-native/src/audit.rs";
+        assert!(
+            ci_plan::plan(fixture_root(), &[ordinary_watch.into()], false).unwrap()["full"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(!selects_analyzer(&[
+            ordinary_watch,
+            "services/hands/analysis-g-other/src/lib.rs"
+        ]));
+        assert!(selects_analyzer(&[
+            ordinary_watch,
+            "services/hands/analysis-g/tests/java_acceptance.rs"
+        ]));
+        assert!(selects_analyzer(&[ordinary_watch, "rust-toolchain.toml"]));
+    }
+
+    #[test]
+    fn push_analyzer_packages_remain_checked_in_mixed_full_pushes() {
+        let owners = briareus_compose::audit::owners(fixture_root()).unwrap();
+        let owner = &owners["services/hands/analysis-g"];
+        assert!(!owner.dependencies.is_empty());
+        for dependency in &owner.dependencies {
+            let input = format!("{dependency}/Cargo.toml");
+            assert!(selects_analyzer(&[
+                ".github/workflows/full-quality.yaml",
+                &input
+            ]));
+        }
+        assert!(!selects_analyzer(&[
+            ".github/workflows/full-quality.yaml",
+            "services/hands/appium/src/lib.rs"
+        ]));
     }
 }
