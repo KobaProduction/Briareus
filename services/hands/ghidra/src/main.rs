@@ -251,8 +251,12 @@ impl OwnerServices {
             agreed_catalog(&self.engines, self.catalog_runtime(config.allow_scripts)).await?;
         let projects = ProjectPool::connect_with_storage(self.engines, self.storage).await?;
         let telemetry = start_telemetry(&config).await?;
-        let lifecycle =
-            IdleLifecycle::new(projects.clone(), telemetry.clone(), self.settings.as_ref());
+        let lifecycle = IdleLifecycle::new(
+            projects.clone(),
+            telemetry.clone(),
+            self.settings.as_ref(),
+            self.jobs.clone(),
+        );
         let handler = Ghidra {
             catalog,
             projects,
@@ -323,6 +327,7 @@ fn start_idle_release(
 // A still-running managed job retains its lease and is never closed underneath.
 struct IdleLifecycle {
     projects: ProjectPool,
+    jobs: Option<Jobs>,
     telemetry: Telemetry,
     idle_stop: watch::Sender<bool>,
     idle_task: Option<tokio::task::JoinHandle<()>>,
@@ -333,10 +338,12 @@ impl IdleLifecycle {
         projects: ProjectPool,
         telemetry: Telemetry,
         settings: Option<&SessionSettings>,
+        jobs: Option<Jobs>,
     ) -> Self {
         let (idle_stop, idle_task) = start_idle_release(&projects, settings);
         Self {
             projects,
+            jobs,
             telemetry,
             idle_stop,
             idle_task,
@@ -347,6 +354,11 @@ impl IdleLifecycle {
         let _ = self.idle_stop.send(true);
         if let Some(task) = self.idle_task {
             let _ = task.await;
+        }
+        if let Some(jobs) = self.jobs
+            && let Err(error) = jobs.drain_for_shutdown(Duration::from_secs(120)).await
+        {
+            eprintln!("Ghidra managed jobs did not finish during shutdown: {error}");
         }
         let shutdown = self.projects.shutdown_sessions().await;
         if shutdown["complete"] != true {
@@ -418,7 +430,7 @@ impl ReadyService {
         let listener = tokio::net::TcpListener::bind(self.listen).await?;
         let registration = DiscoveryTask::start(discovery).await?;
         let result = axum::serve(listener, self.app)
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(shutdown_signal(self.lifecycle.jobs.clone()))
             .await;
         registration.shutdown().await;
         self.lifecycle.shutdown().await;
@@ -451,7 +463,16 @@ async fn main() -> anyhow::Result<()> {
     owners.start(config).await?.serve().await
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(jobs: Option<Jobs>) {
+    wait_for_signal().await;
+    if let Some(jobs) = jobs
+        && let Err(error) = jobs.begin_shutdown()
+    {
+        eprintln!("Ghidra could not stop job admission: {error}");
+    }
+}
+
+async fn wait_for_signal() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {

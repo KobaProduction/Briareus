@@ -572,11 +572,14 @@ replay is performed. Active assignments, unknown sessions, unresolved
 durable operations and pending supervisor commands still require explicit
 recovery. No background health polling is introduced.
 
-Normal shutdown stops accepting HTTP requests, stops idle release, saves
-and closes confirmed unleased sessions. A failed save, busy lease or
-uncertain request remains attached or fenced; shutdown does not forcibly
-interrupt it. Compose allows a longer bounded stop grace period; a forced
-stop can still leave recovery work.
+On SIGTERM or Ctrl+C the router stops accepting new jobs and asks project
+analysis to stop at the next checkpoint. Other managed jobs continue without
+a cancellation request. After HTTP and idle release stop, the router waits
+up to 120 seconds in total for executors to persist their final receipts.
+It then saves and closes confirmed unleased sessions. A timeout does not
+confirm native termination. Busy or uncertain sessions remain protected.
+Compose allows three minutes for the entire shutdown. A forced stop can
+still require recovery.
 
 If the process cannot start because an operation or previous session is
 unresolved, first inspect the actual worker and preserve any recoverable

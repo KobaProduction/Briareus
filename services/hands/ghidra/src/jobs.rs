@@ -203,6 +203,7 @@ struct Journal {
     _lock: std::fs::File,
     records: HashMap<Uuid, Record>,
     cancellations: HashMap<Uuid, watch::Sender<bool>>,
+    stopping: bool,
     failed: bool,
 }
 
@@ -397,6 +398,7 @@ impl Journal {
             _lock: lock,
             records,
             cancellations: HashMap::new(),
+            stopping: false,
             failed: false,
         };
         journal.recover_interrupted()?;
@@ -1509,6 +1511,9 @@ fn admit_project_ownership(journal: &Journal, work: &Work) -> Result<(), EngineE
 }
 
 fn admit_work(journal: &Journal, work: &Work) -> Result<(), EngineError> {
+    if journal.stopping {
+        return Err(EngineError::Rejected("Job service is shutting down".into()));
+    }
     admit_job_capacity(journal, work)?;
     admit_project_ownership(journal, work)
 }
@@ -2255,6 +2260,44 @@ fn prior_resume_data(
         .transpose()
 }
 impl Jobs {
+    /// Close admission under the same lock as record_admission. Only project
+    /// analysis can stop at a saved boundary after native dispatch.
+    pub fn begin_shutdown(&self) -> Result<(), EngineError> {
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        journal.stopping = true;
+        for (id, sender) in &journal.cancellations {
+            if journal
+                .records
+                .get(id)
+                .is_some_and(|r| r.project_spec.is_some())
+            {
+                sender.send_replace(true);
+            }
+        }
+        Ok(())
+    }
+
+    /// execute owns the receiver until it has persisted the final receipt.
+    pub async fn drain_for_shutdown(&self, budget: Duration) -> Result<(), EngineError> {
+        self.begin_shutdown()?;
+        let active = {
+            let journal = self.journal.lock().map_err(|_| storage())?;
+            journal.cancellations.values().cloned().collect::<Vec<_>>()
+        };
+        tokio::time::timeout(budget, async {
+            for sender in active {
+                sender.closed().await;
+            }
+        })
+        .await
+        .map_err(|_| EngineError::Rejected("Job shutdown deadline exceeded".into()))?;
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        if journal.failed || !journal.cancellations.is_empty() {
+            return Err(storage());
+        }
+        Ok(())
+    }
+
     pub fn open(
         root: &Path,
         supervisor: Option<crate::supervisor::Supervisor>,

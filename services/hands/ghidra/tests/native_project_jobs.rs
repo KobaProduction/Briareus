@@ -103,6 +103,19 @@ async fn fixture_list_projects() -> Json<Value> {
     Json(json!([{"name":"sample","path":"/projects/sample.gpr"}]))
 }
 
+async fn fixture_close_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let mut m = s.model.lock().await;
+    assert!(m.opened.is_none());
+    m.active = false;
+    Json(json!({"success":true}))
+}
+
+async fn fixture_save_all(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let m = s.model.lock().await;
+    assert!(m.opened.is_none());
+    Json(json!({"success":true,"saved_count":0,"errors":[]}))
+}
+
 async fn fixture_open_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
     s.model.lock().await.active = true;
     Json(json!({"success":true,"project":"sample"}))
@@ -829,6 +842,8 @@ fn project_admission_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>
         .route("/get_project_info", get(fixture_get_project_info))
         .route("/list_projects", get(fixture_list_projects))
         .route("/open_project", post(fixture_open_project))
+        .route("/close_project", post(fixture_close_project))
+        .route("/save_all_programs", get(fixture_save_all))
         .route("/list_project_files", get(fixture_list_project_files))
 }
 
@@ -1204,6 +1219,58 @@ async fn request_analysis_cancellation(
     assert_eq!(jobs.cancel(id).unwrap()["cancel_requested"], true);
     state.release.notify_one();
     prefix
+}
+
+async fn check_shutdown_admission(jobs: &Jobs, pool: &ProjectPool, project: &str, id: &str) {
+    jobs.begin_shutdown().unwrap();
+    jobs.start_project_analysis(pool, spec(id, project))
+        .await
+        .unwrap();
+    let fresh = spec(&Uuid::new_v4().to_string(), project);
+    let error = jobs.start_project_analysis(pool, fresh).await.unwrap_err();
+    assert!(error.to_string().contains("shutting down"));
+}
+
+async fn check_stalled_shutdown(jobs: &Jobs, state: &Fixture, id: &str) {
+    let error = jobs
+        .drain_for_shutdown(Duration::from_millis(10))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("deadline exceeded"));
+    assert_eq!(jobs.status(id).unwrap()["state"], "running");
+    assert!(state.model.lock().await.opened.is_some());
+    let drain = jobs.drain_for_shutdown(Duration::from_secs(5));
+    let release = async {
+        tokio::task::yield_now().await;
+        state.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(biased; drain, release);
+    result.unwrap();
+    assert_cancelled_analysis_receipt(&jobs.status(id).unwrap());
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_checkpoint_before_session_close_and_restart() {
+    let model = Model {
+        block_analysis: true,
+        ..Default::default()
+    };
+    let (dir, state, pool, project, server) = setup(model).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    jobs.start_project_analysis(&pool, spec(&id, &project))
+        .await
+        .unwrap();
+    await_analysis_dispatch(&jobs, &id, &state).await;
+    check_shutdown_admission(&jobs, &pool, &project, &id).await;
+    check_stalled_shutdown(&jobs, &state, &id).await;
+    assert_eq!(pool.shutdown_sessions().await["complete"], true);
+    assert!(!state.model.lock().await.active);
+    drop(jobs);
+    let reopened = Jobs::open(dir.path(), None, false).unwrap();
+    reopened.reconcile_restart().unwrap();
+    assert_cancelled_analysis_receipt(&reopened.status(&id).unwrap());
+    server.abort();
 }
 
 #[tokio::test]
