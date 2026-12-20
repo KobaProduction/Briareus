@@ -808,6 +808,70 @@ async fn decompile_row(
     classify_decompile(result, function, lease.confirmed())
 }
 
+const BULK_LIMIT: usize = 20;
+
+fn bulk_call(batch: &ExportBatch<'_>, group: &[Function]) -> crate::dispatch::NativeRequest {
+    let ids = group
+        .iter()
+        .map(|f| f.selector.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let timeout = batch.spec.timeout;
+    let query = [
+        ("program", batch.name.as_str()),
+        ("functions", ids.as_str()),
+        ("structured", "true"),
+        ("timeout", &timeout.to_string()),
+    ];
+    crate::dispatch::NativeRequest::scoped(
+        Method::GET,
+        "/decompile_function",
+        &query,
+        None,
+        Duration::from_secs(timeout * group.len() as u64 + 15),
+    )
+}
+
+fn bulk_row(response: &mut Value, function: &Function) -> Result<ExportRow, EngineError> {
+    let row = response
+        .get_mut(&function.selector)
+        .map(Value::take)
+        .unwrap_or_default();
+    if let Some(reason) = row.as_str().filter(|s| s.starts_with("Error:")) {
+        return Ok(ExportRow::Failed(failed_row(
+            function,
+            &reason.chars().take(1024).collect::<String>(),
+        )));
+    }
+    classify_decompile(Ok(row), function, true)
+}
+
+async fn export_groups(
+    lease: &mut ProjectLease<'_>,
+    batch: &ExportBatch<'_>,
+    progress: &mut ExportProgress,
+    notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    for group in batch.functions.chunks(BULK_LIMIT) {
+        if *batch.spec.cancel.borrow() {
+            break;
+        }
+        let mut response = match request(lease, bulk_call(batch, group)).await {
+            Err(EngineError::OutcomeUnknown) => {
+                progress.stats.unknown = group.len();
+                break;
+            }
+            result => result?,
+        };
+        for function in group {
+            progress
+                .append(bulk_row(&mut response, function)?, batch, notify)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn export_rows(
     lease: &mut ProjectLease<'_>,
     batch: &ExportBatch<'_>,
@@ -815,6 +879,18 @@ async fn export_rows(
     notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     progress.checkpoint(batch, notify).await?;
+    if progress.partial.is_none() && batch.functions.len() > 1 && lease.structured_export().await {
+        return export_groups(lease, batch, progress, notify).await;
+    }
+    export_individual(lease, batch, progress, notify).await
+}
+
+async fn export_individual(
+    lease: &mut ProjectLease<'_>,
+    batch: &ExportBatch<'_>,
+    progress: &mut ExportProgress,
+    notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     for (index, function) in batch.functions.iter().enumerate() {
         if *batch.spec.cancel.borrow() {
             break;

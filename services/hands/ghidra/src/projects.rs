@@ -94,6 +94,7 @@ pub struct ProjectPool {
 // Keep the same worker reserved for an entire multi-request operation.
 pub(crate) struct ProjectLease<'a> {
     engine: &'a Engine,
+    structured_export: Option<bool>,
     state: tokio::sync::MutexGuard<'a, Slot>,
     project: Project,
     routes: &'a Mutex<Routes>,
@@ -227,6 +228,25 @@ impl ProjectLease<'_> {
     }
 }
 impl ProjectLease<'_> {
+    pub(crate) async fn structured_export(&mut self) -> bool {
+        if let Some(enabled) = self.structured_export {
+            return enabled;
+        }
+        let enabled = self.engine.probe_schema().await.is_ok_and(|schema| {
+            schema.tools.iter().any(|tool| {
+                tool.path == "/decompile_function"
+                    && tool.method == "GET"
+                    && tool.params.iter().any(|p| p.name == "functions")
+                    && tool
+                        .params
+                        .iter()
+                        .any(|p| p.name == "structured" && p.kind == "boolean")
+            })
+        });
+        self.structured_export = Some(enabled);
+        enabled
+    }
+
     pub(crate) fn confirmed(&self) -> bool {
         *self.state != Slot::Uncertain
     }
@@ -1076,6 +1096,7 @@ impl ProjectPool {
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
+            structured_export: None,
             state,
             project,
             routes: &self.routes,

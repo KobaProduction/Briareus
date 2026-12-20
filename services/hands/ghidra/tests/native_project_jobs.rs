@@ -30,6 +30,8 @@ struct Model {
     malformed_analysis: bool,
     readonly: bool,
     decompile_calls: usize,
+    structured: bool,
+    batches: usize,
     decompile_failure: bool,
     identity_revision: u64,
     recovery_calls: usize,
@@ -506,11 +508,40 @@ fn decompile_response(plan: &DecompilePlan) -> Value {
         "decompiled":format!("int {}(void) {{ return 42; }}",plan.name)})
 }
 
+async fn fixture_schema(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    let mut params = vec![json!({"name":"functions","type":"string","source":"query"})];
+    if s.model.lock().await.structured {
+        params.push(json!({"name":"structured","type":"boolean","source":"query"}));
+    }
+    Json(json!({"tools":[{"path":"/decompile_function","method":"GET","params":params}]}))
+}
+
+async fn fixture_bulk(s: &Fixture, refs: &str) -> Json<Value> {
+    let mut model = s.model.lock().await;
+    assert!(model.structured);
+    model.batches += 1;
+    let mut rows = json!({});
+    for selector in refs.split(',').rev() {
+        let plan = plan_decompile(&mut model, selector);
+        rows[selector] = if plan.failed {
+            json!("Error: Decompilation failed")
+        } else {
+            decompile_response(&plan)
+        };
+    }
+    Json(rows)
+}
+
 async fn fixture_decompile_function(
     State(s): State<Arc<Fixture>>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
     assert_eq!(q["program"], "internal.elf");
+    if let Some(refs) = q.get("functions") {
+        assert_eq!(q["structured"], "true");
+        assert_eq!(refs, "0x0010,0x0020,code:0030");
+        return fixture_bulk(&s, refs).await;
+    }
     let plan = plan_decompile(&mut *s.model.lock().await, &q["address"]);
     if plan.blocked {
         s.decompile_started.notify_one();
@@ -981,7 +1012,7 @@ fn program_persistence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixtur
 }
 
 fn job_router(state: Arc<Fixture>) -> Router {
-    let router = project_admission_routes(Router::new());
+    let router = project_admission_routes(Router::new().route("/mcp/schema", get(fixture_schema)));
     let router = firmware_stage_routes(router);
     let router = program_analysis_routes(router);
     let router = firmware_typing_routes(router);
@@ -1614,6 +1645,42 @@ async fn project_c_export_has_per_function_records_and_resume_reuses_verified_ar
     args.export_c = true;
     case.assert_artifacts_and_resume(&mut args).await;
     server.abort();
+}
+
+async fn run_bulk_case(failure: bool, malformed: bool) -> Value {
+    let model = Model {
+        structured: true,
+        decompile_failure: failure,
+        malformed_decompile: malformed,
+        ..Default::default()
+    };
+    let (dir, state, pool, project, server) = setup(model).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.export_c = true;
+    jobs.start_project_analysis_with_export(&pool, args, Some(exports(&dir)))
+        .await
+        .unwrap();
+    let status = terminal(&jobs, &id).await;
+    assert_eq!(state.model.lock().await.batches, 2);
+    server.abort();
+    status
+}
+
+#[tokio::test]
+async fn bulk_export_checks_each_identity_and_keeps_neighbors_of_errors() {
+    for (failure, malformed) in [(false, false), (true, false), (false, true)] {
+        let status = run_bulk_case(failure, malformed).await;
+        if failure || malformed {
+            assert_definite_function_failure_receipt(&status);
+        } else {
+            assert_eq!(
+                status["project_progress"]["functions_succeeded"], 6,
+                "{status}"
+            );
+        }
+    }
 }
 
 fn assert_definite_function_failure_receipt(status: &Value) {
