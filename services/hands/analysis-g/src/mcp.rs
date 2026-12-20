@@ -84,11 +84,18 @@ fn public_call_parts(
 fn confidence_read_target(
     input: &confidence::WriteInput,
 ) -> Result<serde_json::Map<String, Value>, ErrorData> {
-    confidence::read_selector(&confidence::ReadInput {
+    let mut args = confidence::read_selector(&confidence::ReadInput {
         project_id: input.project_id.clone(),
         program: input.program.clone(),
         address: input.address.clone(),
-    })
+    })?;
+    if input.confidence == confidence::Confidence::Traced {
+        args.insert(
+            "trace_reference".into(),
+            Value::String(input.evidence.reference.clone()),
+        );
+    }
+    Ok(args)
 }
 
 impl Analyzer {
@@ -130,8 +137,9 @@ impl Analyzer {
         args: serde_json::Map<String, Value>,
     ) -> Result<CallToolResult, ErrorData> {
         let target = confidence::parse_read(args)?;
+        let mut selector = confidence::read_selector(&target)?;
         let result = self
-            .read_documentation(connection, confidence::read_selector(&target)?)
+            .read_documentation(connection, selector.clone())
             .await?;
         if result.is_error == Some(true) {
             return Ok(result);
@@ -142,6 +150,15 @@ impl Analyzer {
                 None,
             )
         })?;
+        if let Some(reference) = confidence::stored_trace_reference(&data) {
+            selector.insert("trace_reference".into(), Value::String(reference));
+            let checked = self.read_documentation(connection, selector).await?;
+            if checked.is_error != Some(true)
+                && let Some(proof) = checked.structured_content
+            {
+                return Ok(CallToolResult::structured(confidence::interpret(&proof)?));
+            }
+        }
         Ok(CallToolResult::structured(confidence::interpret(&data)?))
     }
 

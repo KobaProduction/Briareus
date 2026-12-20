@@ -39,6 +39,8 @@ fn scope_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "folder":{"type":"string"},"max_programs":{"type":"integer","minimum":1,"maximum":512},
         "program_paths":{"type":"array","items":{"type":"string"},"maxItems":512},
+        "refresh_link_paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":512,"description":"Refresh only directed pairs touching these saved paths. Supply refresh_scope_sha256 from the earlier job, the same saved folder or inventory and stages.link_guid_candidates=true. No C export or reanalysis."},
+        "refresh_scope_sha256":{"type":"string","description":"Original ordered path scope digest. Reject changed inventory before linking."},
         "dependency_job_id":{"type":"string"},
         "dependency_roots":{"type":"array","items":{"type":"string"},"maxItems":512},
         "include_conditional_dependencies":{"type":"boolean"},
@@ -103,8 +105,8 @@ fn strings(value: Value) -> Result<Value, ErrorData> {
 
 fn validate(key: &str, value: Value) -> Result<Value, ErrorData> {
     match key {
-        "firmware_sha256" => digest(value),
-        "program_paths" | "dependency_roots" => strings(value),
+        "firmware_sha256" | "refresh_scope_sha256" => digest(value),
+        "program_paths" | "dependency_roots" | "refresh_link_paths" => strings(value),
         "folder"
         | "dependency_job_id"
         | "firmware_workspace_path"
@@ -135,7 +137,9 @@ fn group(native: &mut Arguments, name: &str, value: Value) -> Result<(), ErrorDa
     Ok(())
 }
 
-const SCOPE_KEYS: [&str; 9] = [
+const SCOPE_KEYS: [&str; 11] = [
+    "refresh_link_paths",
+    "refresh_scope_sha256",
     "folder",
     "max_programs",
     "program_paths",
@@ -221,6 +225,25 @@ fn prerequisite(native: &Arguments, key: &str) -> bool {
 }
 
 fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
+    if has(native, "refresh_link_paths") != has(native, "refresh_scope_sha256") {
+        return Err(reject());
+    }
+    if has(native, "refresh_link_paths")
+        && (!bool_enabled(native, "link_guid_candidates")
+            || has(native, "firmware_workspace_path")
+            || has(native, "dependency_job_id")
+            || [
+                "export_c",
+                "reanalyze",
+                "recover_direct_calls",
+                "recover_functions",
+                "apply_uefi_types",
+            ]
+            .iter()
+            .any(|key| bool_enabled(native, key)))
+    {
+        return Err(reject());
+    }
     check_uefi_type_prerequisites(native)?;
     if bool_enabled(native, "link_service_evidence")
         && !prerequisite(native, "link_guid_candidates")
@@ -296,6 +319,22 @@ fn add_optional_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_requires_scope_hash_link_stage_and_no_export() {
+        let mut args = json!({"job_id":uuid::Uuid::new_v4().to_string(),"project_id":"ghp_fixture",
+            "scope":{"folder":"/app","refresh_link_paths":["/app/a"]},
+            "stages":{"link_guid_candidates":true,"link_service_evidence":true}});
+        let run = |value: &Value| route(value.as_object().unwrap().clone());
+        assert!(run(&args).is_err());
+        args["scope"]["refresh_scope_sha256"] = json!("c".repeat(64));
+        assert_eq!(
+            run(&args).unwrap().1["refresh_link_paths"],
+            json!(["/app/a"])
+        );
+        args["output"] = json!({"export_c":true});
+        assert!(run(&args).is_err());
+    }
 
     #[test]
     fn firmware_omissions_reach_the_owner_and_false_is_preserved() {

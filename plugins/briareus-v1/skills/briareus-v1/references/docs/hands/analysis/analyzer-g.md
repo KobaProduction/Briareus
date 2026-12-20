@@ -72,10 +72,12 @@ project/program/address, expected native name, semantic function name,
 behavior description, confidence and evidence reference. Hypothesis and
 strong-hypothesis names receive the readable **suffixes**
 `__GUESS`/`__LIKELY` at the **end** of the native
-function name (for example `parse_pe_header__LIKELY`);
-`__TRACED` is reserved but may not be assigned without verified
-native runtime tracing;
-the versioned metadata is encoded into that function's native Ghidra comment.
+function name (for example `parse_pe_header__LIKELY`).
+The highest level `traced` adds `__TRACED` after verification of a saved
+Ghidra Debugger event. Supply `runtime_trace` with a project-local
+reference such as `/Traces/boot#42`. The engine rechecks the recording,
+mapping and code bytes on read. Only use trusted recordings.
+The versioned metadata is encoded into that function's native Ghidra comment.
 `read_action_evidence` / `read_function_evidence` decode name, description,
 level and source reference from the same project. Other names remain
 `unclassified`, not falsely proven. The original unmanaged comment requires
@@ -136,10 +138,9 @@ the upstream Ghidra MCP actually advertises its native capability.
    isolated native P-code emulator (`function_emulation` in standard mode),
    with bounded registers, memory and steps; its output is simulated execution,
    **not a trace from a
-   running target**. No verified runtime debugger/execution-trace backend is
-   present in the inspected native inventory; public evidence must say
-   `unsupported` instead of fabricating a trace. The `__TRACED` marker remains
-   unavailable until independently verified native runtime provenance exists.
+   running target**. Live trace capture is unavailable. A verified saved
+   event establishes a single observed instruction within the function.
+   It cannot establish the accuracy of the entire description.
 
 ## Analyzer-G action nodes, high and low views
 

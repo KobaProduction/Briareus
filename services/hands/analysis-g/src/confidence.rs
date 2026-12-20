@@ -19,7 +19,8 @@ const MAX_EVIDENCE: usize = 1024;
 pub enum Confidence {
     Hypothesis,
     StrongHypothesis,
-    Proven,
+    #[serde(alias = "proven")]
+    Traced,
 }
 
 impl Confidence {
@@ -27,7 +28,7 @@ impl Confidence {
         match self {
             Self::Hypothesis => "__GUESS",
             Self::StrongHypothesis => "__LIKELY",
-            Self::Proven => "__TRACED",
+            Self::Traced => "__TRACED",
         }
     }
 }
@@ -56,6 +57,8 @@ pub struct Markup {
     pub confidence: Confidence,
     pub evidence: Evidence,
     original_comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace_proof: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +113,7 @@ pub fn read_tool(mode: VocabularyMode) -> Tool {
 }
 
 pub fn write_tool(mode: VocabularyMode) -> Tool {
-    Tool::new(write_name(mode),"Set a function's name, description and evidence level inside the Ghidra project. Proven requires native verified runtime tracing, currently unsupported. Native write has readback; never blindly retry.",
+    Tool::new(write_name(mode),"Set the native name and evidence. __GUESS is a hypothesis, __LIKELY a strong hypothesis, __TRACED requires a saved Debugger trace event mapped to an instruction in the function. Never blindly retry.",
         json!({"type":"object","additionalProperties":false,
             "required":["project_id","program","address","expected_native_name",
                 "name","description","confidence","evidence"],
@@ -119,11 +122,11 @@ pub fn write_tool(mode: VocabularyMode) -> Tool {
                 "address":{"type":"string"},"expected_native_name":{"type":"string"},
                 "name":{"type":"string","description":"Semantic snake_case name without a confidence suffix"},
                 "description":{"type":"string","description":"Function behavior description, retained verbatim in native function comment"},
-                "confidence":{"type":"string","enum":["hypothesis","strong_hypothesis","proven"]},
+                "confidence":{"type":"string","enum":["hypothesis","strong_hypothesis","traced"]},
                 "evidence":{"type":"object","additionalProperties":false,
                     "required":["kind","reference"],"properties":{
                         "kind":{"type":"string","enum":["manual","static","runtime_trace"]},
-                        "reference":{"type":"string"}}},
+                        "reference":{"type":"string","description":"For traced use kind runtime_trace and a closed trace in this project, e.g. /Traces/boot#42 (snapshot 42)."}}},
                 "replace_existing_comment":{"type":"boolean","default":false}
             }}).as_object().unwrap().clone())
 }
@@ -179,7 +182,7 @@ fn good_name(name: &str) -> bool {
 fn has_confidence_suffix(name: &str) -> bool {
     name.ends_with(Confidence::Hypothesis.suffix())
         || name.ends_with(Confidence::StrongHypothesis.suffix())
-        || name.ends_with(Confidence::Proven.suffix())
+        || name.ends_with(Confidence::Traced.suffix())
 }
 
 fn validate_write(input: &WriteInput) -> Result<(), ErrorData> {
@@ -194,12 +197,67 @@ fn validate_write(input: &WriteInput) -> Result<(), ErrorData> {
             "Invalid name, description, expected native identity or evidence",
         ));
     }
-    if input.confidence == Confidence::Proven || input.evidence.kind == EvidenceKind::RuntimeTrace {
+    if (input.confidence == Confidence::Traced)
+        != (input.evidence.kind == EvidenceKind::RuntimeTrace)
+        || input.confidence == Confidence::Traced && !trace_reference(&input.evidence.reference)
+    {
         return Err(reject(
-            "unsupported: proven/runtime_trace requires verified native execution trace",
+            "traced requires runtime_trace with a saved /project/path#snapshot",
         ));
     }
     Ok(())
+}
+
+fn trace_reference(reference: &str) -> bool {
+    let Some((path, snap)) = reference.split_once('#') else {
+        return false;
+    };
+    path.starts_with('/')
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path[1..]
+            .split('/')
+            .all(|part| !matches!(part.trim(), "" | "." | ".."))
+        && (1..=18).contains(&snap.len())
+        && snap.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn verified_event<'a>(native: &'a Value, reference: &str) -> Option<&'a Value> {
+    let proof = native.get("trace_proof")?;
+    let hash = proof["program_sha256"].as_str()?;
+    let (_, snap) = reference.split_once('#')?;
+    let entry = native["source_address"].as_str()?;
+    (proof["verified"] == true
+        && proof["kind"] == "saved_debugger_event"
+        && proof["reference"] == reference
+        && proof["snap"] == snap
+        && proof["entry"] == entry
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && [
+            "trace_file_id",
+            "program_file_id",
+            "runtime_pc",
+            "mapped_pc",
+            "bytes",
+            "thread_key",
+            "event_time_ms",
+        ]
+        .iter()
+        .all(|k| proof[*k].as_str().is_some_and(target_ok)))
+    .then_some(proof)
+}
+
+pub fn stored_trace_reference(native: &Value) -> Option<String> {
+    let (name, comment) = read_fields(native).ok()?;
+    let data = decoded_comment(comment?)?;
+    (data.version == 2
+        && data.confidence == Confidence::Traced
+        && data.evidence.kind == EvidenceKind::RuntimeTrace
+        && valid_raw_name(name, &data)
+        && target_ok(&data.evidence.reference)
+        && trace_reference(&data.evidence.reference))
+    .then_some(data.evidence.reference)
 }
 
 pub fn read_selector(input: &ReadInput) -> Result<Map<String, Value>, ErrorData> {
@@ -240,7 +298,7 @@ fn decoded_comment(raw: &str) -> Option<Markup> {
     let bytes = raw.strip_prefix(MARKER)?;
     let decoded = unhex(bytes.as_bytes())?;
     let value: Markup = serde_json::from_slice(&decoded).ok()?;
-    (value.version == 1).then_some(value)
+    matches!(value.version, 1 | 2).then_some(value)
 }
 
 fn valid_raw_name(name: &str, markup: &Markup) -> bool {
@@ -262,7 +320,7 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
         .and_then(decoded_comment)
         .filter(|data| valid_raw_name(name, data));
     if let Some(data) = markup {
-        return Ok(managed_comment_view(name, data));
+        return Ok(managed_comment_view(name, data, read));
     }
     Ok(json!({"raw_name":name,"name":name,"description":comment,
         "confidence":"unclassified","evidence":null,"managed":false,
@@ -270,8 +328,19 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
         "invalid_managed_suffix":has_confidence_suffix(name)}))
 }
 
-fn managed_comment_view(name: &str, data: Markup) -> Value {
-    if data.confidence == Confidence::Proven || data.evidence.kind == EvidenceKind::RuntimeTrace {
+fn managed_comment_view(name: &str, data: Markup, read: &Value) -> Value {
+    if data.confidence == Confidence::Traced || data.evidence.kind == EvidenceKind::RuntimeTrace {
+        if data.version == 2
+            && data.confidence == Confidence::Traced
+            && data.evidence.kind == EvidenceKind::RuntimeTrace
+            && let Some(proof) = verified_event(read, &data.evidence.reference)
+            && data.trace_proof.as_ref() == Some(proof)
+        {
+            return json!({"raw_name":name,"name":data.name,"description":data.description,
+                "confidence":"traced","evidence":data.evidence,"trace_proof":proof,
+                "original_comment":data.original_comment,"managed":true,"verified_runtime_trace":true,
+                "verification_scope":"saved event PC, program mapping and instruction bytes; not every path or the analyst description"});
+        }
         return json!({"raw_name":name,"name":data.name,
             "description":data.description,"confidence":"unclassified",
             "claimed_confidence":data.confidence,
@@ -289,8 +358,20 @@ pub fn planned_write(
     previous: &Value,
 ) -> Result<Map<String, Value>, ErrorData> {
     let original_comment = original_note(input, previous)?;
+    let trace_proof = if input.confidence == Confidence::Traced {
+        Some(
+            verified_event(previous, &input.evidence.reference)
+                .ok_or_else(|| {
+                    reject("No verified saved execution event for this program and function")
+                })?
+                .clone(),
+        )
+    } else {
+        None
+    };
     let markup = Markup {
-        version: 1,
+        version: if trace_proof.is_some() { 2 } else { 1 },
+        trace_proof,
         name: input.name.clone(),
         description: input.description.clone(),
         confidence: input.confidence,
@@ -353,6 +434,7 @@ pub fn verify_write(input: &WriteInput, native: &Value) -> Result<Value, ErrorDa
     if result["raw_name"] != expected
         || result["description"] != input.description
         || result["confidence"] != json!(input.confidence)
+        || result["evidence"] != json!(input.evidence)
         || result["managed"] != true
     {
         return Err(reject(
@@ -399,6 +481,48 @@ mod tests {
     }
 
     #[test]
+    fn traced_requires_matching_saved_proof_before_write_and_on_every_read() {
+        let mut args = round_trip_fixture();
+        args["confidence"] = json!("traced");
+        assert!(parse_write(args.as_object().unwrap().clone()).is_err());
+        args["evidence"] = json!({"kind":"runtime_trace","reference":"/Traces/boot#42"});
+        let input = parse_write(args.as_object().unwrap().clone()).unwrap();
+        let mut read = json!({"function_name":"FUN_1000","source_address":"1000"});
+        assert!(planned_write(&input, &read).is_err());
+        read["trace_proof"] = json!({"kind":"saved_debugger_event","verified":true,"entry":"1000",
+            "reference":"/Traces/boot#42","snap":"42","trace_file_id":"trace","program_file_id":"file",
+            "program_sha256":"a".repeat(64),"mapped_pc":"1001","runtime_pc":"4001","bytes":"c3","thread_key":"1","event_time_ms":"123"});
+        let plan = planned_write(&input, &read).unwrap();
+        let body: Value = serde_json::from_str(plan["json_body"].as_str().unwrap()).unwrap();
+        read["function_name"] = body["function_name"].clone();
+        read["plate_comment"] = body["plate_comment"].clone();
+        assert_eq!(read["function_name"], "parse_pe_header__TRACED");
+        assert_eq!(
+            stored_trace_reference(&read).as_deref(),
+            Some("/Traces/boot#42")
+        );
+        assert_eq!(
+            verify_write(&input, &read).unwrap()["annotation"]["verified_runtime_trace"],
+            true
+        );
+        for key in [
+            "program_file_id",
+            "trace_file_id",
+            "snap",
+            "mapped_pc",
+            "entry",
+            "bytes",
+            "reference",
+        ] {
+            let mut changed = read.clone();
+            changed["trace_proof"][key] = json!("changed");
+            assert_eq!(interpret(&changed).unwrap()["confidence"], "unclassified");
+        }
+        read["trace_proof"] = Value::Null;
+        assert!(verify_write(&input, &read).is_err());
+    }
+
+    #[test]
     fn unverified_or_forged_symbols_never_inherit_provenance() {
         let untrusted = json!({
             "function_name":"approve_payment__TRACED","plate_comment":"unrelated"
@@ -419,7 +543,7 @@ mod tests {
     fn confidence_suffixes_are_explicit_and_never_duplicated() {
         assert_eq!(Confidence::Hypothesis.suffix(), "__GUESS");
         assert_eq!(Confidence::StrongHypothesis.suffix(), "__LIKELY");
-        assert_eq!(Confidence::Proven.suffix(), "__TRACED");
+        assert_eq!(Confidence::Traced.suffix(), "__TRACED");
         for name in [
             "parse_pe_header__GUESS",
             "parse_pe_header__LIKELY",

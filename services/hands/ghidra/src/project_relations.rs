@@ -55,6 +55,15 @@ impl PairPlan {
             }
         }
     }
+    fn retain_incident(&mut self, changed: &ProgramBits) {
+        for (index, row) in self.0.iter_mut().enumerate() {
+            if !contains(changed, index) {
+                for (word, mask) in row.iter_mut().zip(changed) {
+                    *word &= mask;
+                }
+            }
+        }
+    }
     fn len(&self) -> usize {
         self.0
             .iter()
@@ -524,6 +533,7 @@ pub(crate) enum LinkMode {
 }
 
 pub(crate) struct LinkOptions<'a> {
+    pub(crate) refresh: &'a [String],
     pub(crate) paths: &'a [String],
     pub(crate) scope: &'a str,
     pub(crate) mode: LinkMode,
@@ -1413,6 +1423,22 @@ pub(crate) async fn link_scope(
     if !complete || !plan_guid_pairs(&mut plan, options.services(), options.cancel, progress) {
         return Ok(false);
     }
+    if !options.refresh.is_empty() {
+        let mut changed = [0; WORDS];
+        for path in options.refresh {
+            let index = plan
+                .indices
+                .get(path)
+                .ok_or(EngineError::Invalid("Missing refresh endpoint"))?;
+            mark(&mut changed, *index);
+        }
+        plan.pairs.retain_incident(&changed);
+        checkpoint(
+            progress,
+            json!({"event":"incident_link_refresh","paths":options.refresh,
+            "scope_sha256":options.scope,"full_graph":false}),
+        )?;
+    }
     link_planned_pairs(lease, &options, &plan, progress, checkpoint).await
 }
 
@@ -1606,7 +1632,6 @@ impl ClosureEvidence {
             || inventory["inventory_sha256"].as_str() != progress.inventory_sha256.as_deref()
             || progress.guid_candidate_incomplete
             || progress.dispatch_incomplete
-            || progress.service_evidence_incomplete
         {
             return Err(EngineError::Rejected(
                 "Native dependency scope incomplete".into(),
@@ -1623,9 +1648,10 @@ impl ClosureEvidence {
     ) -> Result<(), EngineError> {
         let summary = self.summary.as_ref().ok_or(EngineError::InvalidResponse)?;
         if summary["complete"] != true
+            || summary["full_graph"] == false
             || summary["resolved_calls"] != 0
             || summary["dispatch_incomplete"] != false
-            || summary["service_evidence_incomplete"] != false
+            || summary["service_evidence_incomplete"] != progress.service_evidence_incomplete
             || summary["pairs"] != json!(self.imports.len())
             || !summary_pairing(self, paths, services)
             || !summary_counts(self, progress)
@@ -1729,13 +1755,12 @@ pub(crate) fn dependency_closure(
     evidence.validate_summary(&paths, progress, services)?;
     let roots = confirmed_closure_roots(roots, &paths)?;
     let traversal = traversed_closure(&evidence, roots, services);
-    Ok(closure_payload(
-        &evidence,
-        scope,
-        paths.len(),
-        traversal,
-        services,
-    ))
+    let mut result = closure_payload(&evidence, scope, paths.len(), traversal, services);
+    result["service_evidence_incomplete"] = json!(progress.service_evidence_incomplete);
+    if progress.service_evidence_incomplete {
+        result["complete_for_recorded_graph"] = json!(false);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1817,6 +1842,38 @@ mod planner_tests {
         assert_eq!(result["guid_candidates_excluded"], 1);
         assert_eq!(result["dispatch_candidates_excluded"], 1);
         assert_closure_rejects_bad_evidence(&output, &progress, &rows);
+    }
+
+    #[test]
+    fn consistent_warning_receipts_allow_only_a_partial_view() {
+        let (_, mut progress, mut rows) = closure_fixture();
+        progress.service_evidence_incomplete = true;
+        rows.last_mut().unwrap()["service_evidence_incomplete"] = json!(true);
+        let output = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = dependency_closure(&output, &progress, &["/a".into()], true).unwrap();
+        assert_eq!(result["dependency_paths"], json!(["/a", "/b", "/c"]));
+        assert_eq!(result["complete_for_recorded_graph"], false);
+        progress.guid_candidate_incomplete = true;
+        assert!(dependency_closure(&output, &progress, &["/a".into()], true).is_err());
+    }
+
+    #[test]
+    fn refresh_retains_incoming_outgoing_and_prior_pairs_once() {
+        let mut plan = PairPlan::new(72).unwrap();
+        for (a, b) in [(0, 70), (70, 0), (2, 3), (1, 70), (70, 1), (70, 1)] {
+            plan.insert(a, b);
+        }
+        let mut changed = [0; WORDS];
+        mark(&mut changed, 70);
+        plan.retain_incident(&changed);
+        assert_eq!(
+            plan.pairs().collect::<Vec<_>>(),
+            vec![(0, 70), (1, 70), (70, 0), (70, 1)]
+        );
     }
 
     #[test]

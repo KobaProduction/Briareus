@@ -58,6 +58,12 @@ pub struct ProjectAnalysisJob {
     pub reanalyze: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_paths: Vec<String>,
+    /// Saved scope only. Re-index current evidence but refresh only edges
+    /// touching an explicitly selected endpoint, in either direction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refresh_link_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_scope_sha256: Option<String>,
     /// Confirmed earlier relation job used to select a historical directed closure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency_job_id: Option<String>,
@@ -153,8 +159,29 @@ impl ProjectAnalysisJob {
             .is_none_or(|id| self.export_c && Uuid::parse_str(id).is_ok())
     }
 
+    fn refresh_valid(&self) -> bool {
+        if self.refresh_link_paths.is_empty() {
+            return self.refresh_scope_sha256.is_none();
+        }
+        self.link_guid_candidates
+            && self.paths_valid(&self.refresh_link_paths)
+            && self
+                .refresh_scope_sha256
+                .as_deref()
+                .is_some_and(crate::firmware_job::valid_sha)
+            && self.firmware_workspace_path.is_none()
+            && self.dependency_job_id.is_none()
+            && self.resume_from.is_none()
+            && !self.reanalyze
+            && !self.export_c
+            && !self.recover_direct_calls
+            && !self.recover_functions
+            && !self.apply_uefi_types
+    }
+
     pub(crate) fn validate(&self) -> Result<(), EngineError> {
         if self.firmware_selection_valid()
+            && self.refresh_valid()
             && self.analysis_options_valid()
             && self.dependency_selection_valid()
             && self.paths_valid(&self.dependency_roots)
@@ -558,10 +585,14 @@ fn validate_candidates(
         return Err(EngineError::InvalidResponse);
     }
     verified_candidate_evidence(&value, &input)?;
-    value["samples"]
-        .as_array_mut()
-        .expect("verified array")
-        .truncate(1);
+    // Keep all bounded blockers for manual review. A successful stage only
+    // needs its first example. The signed evidence digest is unchanged.
+    let rows = value["samples"].as_array_mut().expect("verified array");
+    if rows.iter().any(|r| r["state"] == "blocked") {
+        rows.retain(|r| r["state"] == "blocked");
+    } else {
+        rows.truncate(1);
+    }
     Ok(value)
 }
 
@@ -1410,6 +1441,18 @@ fn validated_inventory_scope(
         ));
     }
     let digest = scope_digest(&inventory.programs)?;
+    if let Some(expected) = &inventory.spec.refresh_scope_sha256
+        && (expected != &digest
+            || inventory
+                .spec
+                .refresh_link_paths
+                .iter()
+                .any(|path| !inventory.programs.iter().any(|p| &p.path == path)))
+    {
+        return Err(EngineError::Invalid(
+            "Link refresh requires the same saved scope and exact member paths",
+        ));
+    }
     if input
         .resume
         .is_some_and(|prior| prior.scope_sha256 != digest)
@@ -2203,6 +2246,12 @@ async fn run_analysis_stage(
 ) -> Result<Option<bool>, EngineError> {
     if !input.spec.reanalyze && before.analyzed {
         return Ok(Some(false));
+    }
+    if !input.spec.refresh_link_paths.is_empty() {
+        close(lease, input.path).await?;
+        return Err(EngineError::Invalid(
+            "Refresh requires previously analyzed programs",
+        ));
     }
     let value = match native_analysis_request(lease, input).await {
         Ok(value) => value,
@@ -3027,6 +3076,7 @@ async fn link_candidate_programs(
         .collect::<Vec<_>>();
     let options = crate::project_relations::LinkOptions {
         paths: &paths,
+        refresh: &context.parent.spec.refresh_link_paths,
         scope: context.scope_sha256,
         mode: linking_mode(context),
         cancel: context.parent.cancel,
@@ -3056,7 +3106,11 @@ async fn link_scope_phase(
 ) -> Result<(), EngineError> {
     let complete = link_candidate_programs(lease, context, deferred, progress, checkpoint).await?;
     note_link_completion(context, progress, complete);
-    checkpoint(progress, relation_summary(progress, complete))
+    let mut summary = relation_summary(progress, complete);
+    if !context.parent.spec.refresh_link_paths.is_empty() {
+        summary["full_graph"] = json!(false);
+    }
+    checkpoint(progress, summary)
 }
 
 async fn verify_linked_program(

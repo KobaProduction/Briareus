@@ -79,9 +79,25 @@ unknown or conflicting suffixes remain unclassified. Before writing, the
 adapter checks the exact prior native name; the native owner performs one
 transaction for name/comment, followed by exact readback. A failure or
 ambiguous result is **never replayed**. Existing external comments require
-explicit opt-in before replacement. The `proven`/`__TRACED` suffix remains reserved, but its stage is
-**unsupported** until a native runtime trace with authoritative provenance
-is available; static decompilation is not proof of execution.
+explicit opt-in before replacement.
+
+The highest level `traced` uses `__TRACED` and requires
+`"evidence":{"kind":"runtime_trace","reference":"/Traces/boot#42"}`.
+Use an existing, closed Ghidra Debugger recording from a trusted source in
+the same project. The engine verifies the event thread, snapshot, program
+mapping, function and instruction bytes. Analyzer-G stores the proof in
+the native comment and checks again on readback and later reads. Missing or
+changed evidence leaves the name unclassified. A saved event establishes
+one observed point. Recorder authenticity and the whole description remain
+the analyst's responsibility.
+
+For completed firmware jobs inspect `analysis_outcome` and `manual_review`.
+After reviewing a module, use the saved folder and scope digest from
+`manual_review` in `scope.folder` and `scope.refresh_scope_sha256`, and list
+the changed full paths in `scope.refresh_link_paths`. Enable
+`stages.link_guid_candidates` and, for service links, `stages.link_service_evidence`.
+Use a new job ID. Leave import, recovery, reanalysis and export disabled.
+Only incoming and outgoing pairs touching the changed modules are updated.
 
 ### High-value native analysis without tool proliferation
 
@@ -103,9 +119,8 @@ native dispatch, without creating a new public tool for each check.
 
 Ghidra's `analyze_dataflow` is a **static** P-code walk; its
 `emulate_function` is isolated P-code simulation. Neither certifies a real
-running-program trace or allows automatically writing the reserved
-`__TRACED` evidence suffix. An unavailable dynamic tracer must be described
-as unavailable rather than advertised as an implemented capability.
+running-program trace or allows automatically writing the
+`__TRACED` evidence suffix. Live trace capture is unavailable.
 
 The private `GET|PUT /internal/analysis-g/v1/vocabulary` API requires
 `BRIAREUS_SERVICE_TOKEN` and expected revision on writes.

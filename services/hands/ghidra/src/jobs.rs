@@ -2,6 +2,7 @@
 //! Java has no generic interrupt endpoint; cancellation stops waiting only
 //! after dispatch and requires explicit worker recovery for uncertain results.
 mod linked_log;
+mod review;
 use crate::{
     dispatch::NativeRequest,
     engine::{Arguments, EngineError},
@@ -1792,7 +1793,7 @@ fn confirmed_relation_job<'a>(
         .ok_or(EngineError::Invalid(
             "A managed native relation job is required",
         ))?;
-    if !confirmed_relation_state(record, project, spec) {
+    if !spec.refresh_link_paths.is_empty() || !confirmed_relation_state(record, project, spec) {
         return Err(EngineError::Invalid(
             "Confirmed successful retained relation job for selected project required",
         ));
@@ -1838,6 +1839,14 @@ fn relation_result(
     result["job_id"] = json!(id);
     result["project_id"] = json!(project);
     result["journal_sha256"] = json!(record.output_sha256);
+    result["source_job_state"] = json!(record.state);
+    result["read_only_partial_graph"] = json!(record.state == State::Partial);
+    if record.state == State::Partial {
+        result["complete_for_recorded_graph"] = json!(false);
+        result["warning"] = json!(
+            "Incomplete semantic evidence. Only retained verified edges are shown. Missing edges do not establish absence."
+        );
+    }
     Ok(result)
 }
 
@@ -1845,6 +1854,12 @@ fn confirmed_closure_paths(
     closure: &Value,
     spec: &ProjectAnalysisJob,
 ) -> Result<Vec<String>, EngineError> {
+    if closure["read_only_partial_graph"] != false || closure["complete_for_recorded_graph"] != true
+    {
+        return Err(EngineError::Invalid(
+            "Partial graph is read-only and cannot select a new job",
+        ));
+    }
     if spec.include_conditional_dependencies && closure["service_evidence_included"] != true {
         return Err(EngineError::Invalid(
             "Selected relation job lacks conditional service evidence",
@@ -2248,7 +2263,7 @@ impl<'a> VerificationReport<'a> {
 fn confirmed_relation_state(record: &Record, project: &str, spec: &ProjectAnalysisJob) -> bool {
     record.project_id == project
         && spec.project_id == project
-        && record.state == State::Succeeded
+        && (record.state == State::Succeeded || review::warning_only(record))
         && record.native_termination_confirmed
         && !record.output_discarded
         && !record.output_truncated
@@ -2410,12 +2425,10 @@ impl Jobs {
         }))
     }
     pub fn status(&self, id: &str) -> Result<Value, EngineError> {
-        let journal = self.journal.lock().map_err(|_| storage())?;
-        let record = journal
-            .records
-            .get(&job_id(id)?)
-            .ok_or(EngineError::Invalid("unknown job_id"))?;
-        Ok(record.public())
+        let record = self.stored_record(id)?;
+        let mut result = record.public();
+        review::attach(&record, &mut result)?;
+        Ok(result)
     }
 
     fn stored_record(&self, id: &str) -> Result<Record, EngineError> {
@@ -2470,6 +2483,7 @@ impl Jobs {
     ) -> Result<Value, EngineError> {
         let record = self.confirmed_project_record(project, id)?;
         let mut result = self.audit_project_artifacts(&record, transfers).await?;
+        review::attach(&record, &mut result)?;
         result["job_id"] = json!(id);
         Ok(result)
     }
@@ -3138,6 +3152,37 @@ mod corpus_journal_tests {
         let mut record = corpus_record(id);
         record.project_spec.as_mut().unwrap().link_guid_candidates = true;
         record
+    }
+
+    #[test]
+    fn warning_view_preserves_partial_state_and_blocks_job_selection() {
+        let mut r = linked_record(Uuid::new_v4());
+        r.state = State::Partial;
+        r.project_progress = Some(Progress {
+            stage: "finished".into(),
+            total: 1,
+            verified: 1,
+            export_complete: 1,
+            guid_discovery_incomplete: 1,
+            service_evidence_incomplete: true,
+            ..Default::default()
+        });
+        r.append_project_event(&json!({"event":"inventory","scope_sha256":"a".repeat(64)}))
+            .unwrap();
+        r.append_project_event(&json!({"event":"program_verified","path":"/a","name":"a",
+            "guid_discovery":{"complete":false,"blocked_count":3,"samples":[
+                {"state":"blocked","reason":"conflict","address":"1000"}]}}))
+            .unwrap();
+        let mut view = r.public();
+        review::attach(&r, &mut view).unwrap();
+        assert_eq!(view["analysis_outcome"], "completed_with_warnings");
+        assert_eq!(view["state"], "partial");
+        assert_eq!(view["manual_review"]["items"][0]["address"], "1000");
+        assert_eq!(view["manual_review"]["omitted_objects"], 2);
+        let closure = json!({"read_only_partial_graph":true,"complete_for_recorded_graph":false,"native_import_paths":["/a"]});
+        assert!(confirmed_closure_paths(&closure, r.project_spec.as_ref().unwrap()).is_err());
+        r.project_progress.as_mut().unwrap().failed = 1;
+        assert!(!review::warning_only(&r));
     }
 
     #[test]

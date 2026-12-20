@@ -300,11 +300,26 @@ independent verified observations can still be persisted.
 
 Project jobs return terminal `partial` when every module and requested C export
 was verified but semantic recovery remains incomplete. Check the stage counters
-and journal for the affected programs. This does not satisfy full-scope or
-dependency-closure verification. Incomplete GUID inventory still permits later
+and journal for the affected programs. For isolated typing, table or GUID
+conflicts, `analysis_outcome=completed_with_warnings` preserves the partial
+state. `manual_review` shows up to 64 recorded items with reasons, addresses
+when available and the count of omitted objects. Older jobs can have fewer
+examples. A retained, intact journal with all pair receipts allows reading
+verified relationships with `read_only_partial_graph=true`. These results
+cannot select a new job or prove that missing dependencies are absent.
+Incomplete GUID inventory still permits later
 independent scans, but never publishes a partial cross-program link plan.
 Failed writes, lost verification, cancellation and uncertain outcomes retain
 their distinct existing states.
+
+For saved, already analyzed programs, submit the same folder or selected
+inventory with `refresh_scope_sha256` from the review, explicit
+`refresh_link_paths`, `link_guid_candidates=true` and optionally
+`link_service_evidence=true`. This checks the full ordered path digest,
+reindexes evidence and processes only pairs touching a listed endpoint in
+either direction, including prior links. The result has
+`link_scope=incident_pairs_only` and cannot serve as a full dependency graph.
+Use a new job ID and omit import, analysis overrides, recovery and C export.
 
 
 The job explicitly saves changed analysis, closes, reopens and checks
