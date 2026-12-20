@@ -46,6 +46,7 @@ enum State {
     Accepted,
     Running,
     Succeeded,
+    Partial,
     Failed,
     Cancelled,
     OutcomeUnknown,
@@ -1586,6 +1587,28 @@ enum Admission {
     New(Box<Record>),
 }
 
+fn partial_analysis(progress: &Progress, export_c: bool) -> bool {
+    progress.stage == "finished"
+        && progress.total > 0
+        && progress.verified == progress.total
+        && progress.failed == 0
+        && progress.skipped == 0
+        && progress.firmware_failed == 0
+        && progress.firmware_mapping_unavailable == 0
+        && progress.export_incomplete == 0
+        && (!export_c || progress.export_complete == progress.total)
+        && progress.functions_unknown == 0
+        && progress.functions_failed == 0
+        && progress.functions_not_attempted == 0
+        && (progress.recovery_incomplete > 0
+            || progress.uefi_typing_incomplete > 0
+            || progress.uefi_table_incomplete > 0
+            || progress.guid_discovery_incomplete > 0
+            || progress.guid_candidate_incomplete
+            || progress.dispatch_incomplete
+            || progress.service_evidence_incomplete)
+}
+
 fn complete_success(record: &mut Record, work: &Work, value: Value) {
     let failed = value.get("success") == Some(&Value::Bool(false))
         || value.get("error").is_some()
@@ -1593,6 +1616,13 @@ fn complete_success(record: &mut Record, work: &Work, value: Value) {
     let project_job = work.project_analysis.is_some();
     let state = if project_job && value["cancelled"] == true {
         State::Cancelled
+    } else if value["event"] == "summary"
+        && value["success"] == false
+        && value.get("error").is_none()
+        && let (Some(spec), Some(progress)) = (&work.project_analysis, &record.project_progress)
+        && partial_analysis(progress, spec.export_c)
+    {
+        State::Partial
     } else if failed {
         State::Failed
     } else {

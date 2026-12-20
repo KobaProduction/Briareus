@@ -1393,16 +1393,20 @@ pub(crate) async fn link_scope(
 ) -> Result<bool, EngineError> {
     let mut plan = RelationPlan::new(options.paths)?;
     progress.stage = "guid_inventory".into();
+    let mut complete = true;
     for path in options.paths {
+        if *options.cancel.borrow() {
+            return Ok(false);
+        }
         let mut scan = ScanContext {
             options: &options,
             plan: &mut plan,
         };
-        if !scan_path(lease, &mut scan, path, progress, checkpoint).await? {
-            return Ok(false);
-        }
+        // Continue independent observations after a confirmed incomplete inventory.
+        // A transport error still stops immediately. Never link a partial plan.
+        complete &= scan_path(lease, &mut scan, path, progress, checkpoint).await?;
     }
-    if !plan_guid_pairs(&mut plan, options.services(), options.cancel, progress) {
+    if !complete || !plan_guid_pairs(&mut plan, options.services(), options.cancel, progress) {
         return Ok(false);
     }
     link_planned_pairs(lease, &options, &plan, progress, checkpoint).await

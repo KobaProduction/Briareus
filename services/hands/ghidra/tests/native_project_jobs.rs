@@ -41,6 +41,8 @@ struct Model {
     malformed_decompile: bool,
     target_open: Option<String>,
     guid_overlap: bool,
+    incomplete_guid_inventory: bool,
+    inventory_reads: usize,
     guid_links: BTreeMap<(String, String), u64>,
     guid_readbacks: usize,
     block_second_decompile: bool,
@@ -728,7 +730,8 @@ async fn fixture_collect_firmware_guid_evidence(
     State(s): State<Arc<Fixture>>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    let model = s.model.lock().await;
+    let mut model = s.model.lock().await;
+    model.inventory_reads += 1;
     let path = &q["program"];
     assert_eq!(model.opened.as_ref(), Some(path));
     let observations = if model.guid_overlap {
@@ -737,7 +740,7 @@ async fn fixture_collect_firmware_guid_evidence(
         json!([])
     };
     Json(
-        json!({"success":true,"complete":true,"scope_sha256":q["scope_sha256"],
+        json!({"success":true,"complete":!(model.incomplete_guid_inventory && model.inventory_reads==1),"scope_sha256":q["scope_sha256"],
         "program_identity":guid_identity(path),"observations":observations,
         "evidence_kind":"defined_efi_guid",
         "previous_targets":prior_relation_targets(&model.guid_links, path),
@@ -1812,7 +1815,7 @@ async fn project_recovery_stops_when_bounded_pass_makes_no_progress() {
     let mut args = spec(&id, &project);
     args.recover_direct_calls = true;
     let status = finished_analysis(&jobs, &pool, args).await;
-    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["state"], "partial", "{status}");
     assert_eq!(state.model.lock().await.recovery_calls, 2);
     assert_eq!(status["project_progress"]["recovery_incomplete"], 2);
     server.abort();
@@ -2040,6 +2043,31 @@ async fn assert_guid_candidate_refresh(
     let model = state.model.lock().await;
     assert_eq!(model.guid_readbacks, 4);
     assert!(model.opened.is_none() && model.target_open.is_none());
+}
+
+#[tokio::test]
+async fn incomplete_guid_inventory_continues_reads_but_never_links_partial_graph() {
+    let (dir, state, pool, project, _server) = setup(Model {
+        guid_overlap: true,
+        incomplete_guid_inventory: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut args = spec(&id, &project);
+    args.export_c = true;
+    args.link_guid_candidates = true;
+    let result = finished_export(&jobs, &pool, args, exports(&dir)).await;
+    assert_eq!(result["state"], "partial", "{result}");
+    assert_eq!(result["project_progress"]["export_complete"], 2);
+    assert_eq!(
+        result["project_progress"]["guid_candidate_incomplete"],
+        true
+    );
+    let model = state.model.lock().await;
+    assert_eq!(model.inventory_reads, 2);
+    assert!(model.guid_links.is_empty());
 }
 
 #[tokio::test]
@@ -2974,7 +3002,7 @@ async fn unresolved_uefi_typing_preserves_independent_analysis_but_fails_stage()
     let mut args = spec(&id, &project);
     args.apply_uefi_types = true;
     let result = finished_analysis(&jobs, &pool, args).await;
-    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["state"], "partial", "{result}");
     assert_eq!(result["project_progress"]["uefi_typing_incomplete"], 1);
     assert_eq!(result["project_progress"]["uefi_typing_verified"], 1);
     assert_eq!(result["project_progress"]["verified"], 2);
@@ -3030,7 +3058,7 @@ async fn uefi_typing_changed_signature_readback_stops_before_next_program() {
 }
 
 fn assert_guid_discovery_partial_coverage(status: &Value) {
-    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["state"], "partial", "{status}");
     assert_eq!(status["project_progress"]["verified"], 2);
     assert_eq!(status["project_progress"]["guid_discovery_verified"], 1);
     assert_eq!(status["project_progress"]["guid_discovery_incomplete"], 1);
