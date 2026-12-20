@@ -104,10 +104,10 @@ FFS/DEPEX phase metadata. Run:
 ANALYZER_G_TEST_MCP_URL=http://127.0.0.1:8000/mcp \
 ANALYZER_G_TEST_WORKSPACE=/path/to/disposable/workspace \
 cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
-  --test firmware_acceptance -- --ignored --nocapture
+  --test firmware_acceptance real_firmware_job -- --exact --ignored --nocapture
 ```
 
-It asserts public capability gating, private mutation endpoint exclusion,
+The synthetic job omits stage flags. It asserts automatic linking, public capability gating, private mutation endpoint exclusion,
 native import and entry ABI evidence, matching saved signature digests,
 reused DomainFile identities, and no repeated entry typing on a new UUID.
 This is not acceptance of service-call ABI or full firmware coverage.

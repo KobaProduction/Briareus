@@ -716,6 +716,15 @@ async fn uefi_typing(
         native_uefi_typing_request(path, verify_only, timeout_seconds),
     )
     .await?;
+    validate_typing(value, path, name, verify_only)
+}
+
+fn validate_typing(
+    value: Value,
+    path: &str,
+    name: &str,
+    verify_only: bool,
+) -> Result<Value, EngineError> {
     if !uefi_response_identity(&value, path, name, verify_only)
         || !valid_uefi_receipt(&value, verify_only)
     {
@@ -1851,6 +1860,8 @@ struct StageInput<'a> {
     cancel: &'a watch::Receiver<bool>,
     path: &'a str,
     name: &'a str,
+    // Optional receipts from this module's native first analysis only.
+    firmware: Value,
 }
 
 #[derive(Clone, Copy)]
@@ -1960,17 +1971,26 @@ async fn candidate_result(
     lease: &mut ProjectLease<'_>,
     phase: &CandidatePhase<'_, '_>,
 ) -> Result<Value, EngineError> {
-    semantic_candidates(
-        lease,
-        CandidateRequest {
-            path: phase.input.path,
-            name: phase.input.name,
-            verify_only: false,
-            timeout: phase.input.spec.timeout_seconds,
-            kind: phase.kind.candidate_kind(),
-        },
-    )
-    .await
+    let input = phase.input;
+    let request = CandidateRequest {
+        path: input.path,
+        name: input.name,
+        verify_only: false,
+        timeout: input.spec.timeout_seconds,
+        kind: phase.kind.candidate_kind(),
+    };
+    // Recovery runs between table propagation and discovery and can add references.
+    let receipt = match request.kind {
+        CandidateKind::Table => input.firmware.get("tables"),
+        CandidateKind::Guid if input.spec.recover_direct_calls || input.spec.recover_functions => {
+            None
+        }
+        CandidateKind::Guid => input.firmware.get("guids"),
+    };
+    if let Some(value) = receipt {
+        return validate_candidates(value.clone(), request);
+    }
+    semantic_candidates(lease, request).await
 }
 
 fn native_stage_finished(progress: &mut Progress, kind: NativeStage, value: &Value) {
@@ -2048,14 +2068,19 @@ async fn typing_stage_value(
     progress: &mut Progress,
     checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
 ) -> Result<Option<Value>, EngineError> {
-    let result = uefi_typing(
-        lease,
-        input.path,
-        input.name,
-        false,
-        input.spec.timeout_seconds,
-    )
-    .await;
+    let result = match input.firmware.get("typing") {
+        Some(value) => validate_typing(value.clone(), input.path, input.name, false),
+        None => {
+            uefi_typing(
+                lease,
+                input.path,
+                input.name,
+                false,
+                input.spec.timeout_seconds,
+            )
+            .await
+        }
+    };
     let attempt = NativeStageAttempt {
         kind: NativeStage::Typing,
         result,
@@ -2167,7 +2192,7 @@ fn confirmed_analysis_result(value: &Value, input: &StageInput<'_>) -> Result<()
 
 async fn run_analysis_stage(
     lease: &mut ProjectLease<'_>,
-    input: &StageInput<'_>,
+    input: &mut StageInput<'_>,
     before: &AnalysisState,
     progress: &mut Progress,
     checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
@@ -2186,6 +2211,15 @@ async fn run_analysis_stage(
         Err(error) => return Err(error),
     };
     confirmed_analysis_result(&value, input)?;
+    if input.spec.firmware_sha256.is_some()
+        && input.spec.apply_uefi_types
+        && let Some(receipts) = value.get("firmware")
+    {
+        if !receipts["typing"].is_object() {
+            return Err(EngineError::InvalidResponse);
+        }
+        input.firmware = receipts.clone();
+    }
     Ok(Some(true))
 }
 
@@ -2642,6 +2676,7 @@ fn analyzed_stage<'a>(
         cancel: context.cancel,
         path: &task.file.path,
         name: &task.name,
+        firmware: Value::Null,
     }
 }
 
@@ -2689,7 +2724,7 @@ struct LateEvidence {
 
 async fn early_evidence(
     lease: &mut ProjectLease<'_>,
-    stages: &StageInput<'_>,
+    stages: &mut StageInput<'_>,
     before: &AnalysisState,
     progress: &mut Progress,
     checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
@@ -2733,7 +2768,7 @@ async fn late_evidence(
 
 async fn collect_program_evidence(
     lease: &mut ProjectLease<'_>,
-    stages: &StageInput<'_>,
+    stages: &mut StageInput<'_>,
     before: AnalysisState,
     progress: &mut Progress,
     checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
@@ -2821,9 +2856,9 @@ async fn finish_analyzed_program(
     progress: &mut Progress,
     checkpoint: &mut impl FnMut(&Progress, Value) -> Result<(), EngineError>,
 ) -> Result<Option<DeferredProgram>, EngineError> {
-    let stages = analyzed_stage(&task, context);
+    let mut stages = analyzed_stage(&task, context);
     let Some(evidence) =
-        collect_program_evidence(lease, &stages, task.before, progress, checkpoint).await?
+        collect_program_evidence(lease, &mut stages, task.before, progress, checkpoint).await?
     else {
         return Ok(None);
     };

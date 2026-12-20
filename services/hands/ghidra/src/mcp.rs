@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::{
     catalog::{Catalog, LiveCatalog, LocalTool, Target},
     engine::{Arguments, EngineError},
+    project_analysis::ProjectAnalysisJob,
     projects::ProjectPool,
     transfer::{
         ArchiveProject, ExportProgram, ImportFile, ImportFirmwareSection, ImportProgram,
@@ -316,6 +317,41 @@ fn managed_schema_has(catalog: &Catalog, field: &str) -> bool {
         .and_then(|entry| entry.tool.input_schema.get("properties"))
         .and_then(Value::as_object)
         .is_some_and(|properties| properties.contains_key(field))
+}
+
+// Only the managed, digest-checked firmware scope opts into defaults. Keep
+// serde defaults unchanged for ordinary sweeps and historical journal records.
+fn firmware_defaults(
+    job: &mut ProjectAnalysisJob,
+    args: &Arguments,
+    saved: Option<&ProjectAnalysisJob>,
+    available: impl Fn(&str) -> bool,
+) {
+    if job.firmware_workspace_path.is_none() || job.firmware_sha256.is_none() {
+        return;
+    }
+    let enabled = |field: &str, prior: fn(&ProjectAnalysisJob) -> bool, prerequisite: bool| {
+        args.get(field)
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| saved.map_or_else(|| prerequisite && available(field), prior))
+    };
+    job.apply_uefi_types = enabled("apply_uefi_types", |s| s.apply_uefi_types, true);
+    job.propagate_uefi_tables = enabled(
+        "propagate_uefi_tables",
+        |s| s.propagate_uefi_tables,
+        job.apply_uefi_types,
+    );
+    job.discover_uefi_guids = enabled(
+        "discover_uefi_guids",
+        |s| s.discover_uefi_guids,
+        job.apply_uefi_types,
+    );
+    job.link_guid_candidates = enabled("link_guid_candidates", |s| s.link_guid_candidates, true);
+    job.link_service_evidence = enabled(
+        "link_service_evidence",
+        |s| s.link_service_evidence,
+        job.link_guid_candidates,
+    );
 }
 
 fn verify_managed_options(catalog: &Catalog, args: &Arguments) -> Result<(), EngineError> {
@@ -621,12 +657,15 @@ impl Ghidra {
     ) -> Result<Value, EngineError> {
         verify_managed_options(catalog, &args)?;
         verify_managed_firmware(catalog, &args)?;
-        jobs.start_project_analysis_with_export(
-            &self.projects,
-            decode_managed(args)?,
-            self.transfers.clone(),
-        )
-        .await
+        let mut job: ProjectAnalysisJob = decode_managed(args.clone())?;
+        if job.firmware_workspace_path.is_some() && job.firmware_sha256.is_some() {
+            let saved = jobs.saved_firmware_plan(&job)?;
+            firmware_defaults(&mut job, &args, saved.as_ref(), |field| {
+                managed_schema_has(catalog, field)
+            });
+        }
+        jobs.start_project_analysis_with_export(&self.projects, job, self.transfers.clone())
+            .await
     }
 
     fn require_managed_jobs(&self) -> Result<&crate::jobs::Jobs, EngineError> {
@@ -1197,6 +1236,76 @@ impl ServerHandler for Ghidra {
             &self.telemetry,
         );
         Ok(CallToolResponse::Complete(response))
+    }
+}
+
+#[cfg(test)]
+mod firmware_defaults_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn plan(
+        mut fields: Value,
+        prior: Option<&ProjectAnalysisJob>,
+        unavailable: &[&str],
+    ) -> ProjectAnalysisJob {
+        fields["job_id"] = json!(uuid::Uuid::new_v4().to_string());
+        fields["project_id"] = json!("test-firmware");
+        let mut job: ProjectAnalysisJob = serde_json::from_value(fields.clone()).unwrap();
+        firmware_defaults(&mut job, fields.as_object().unwrap(), prior, |key| {
+            !unavailable.contains(&key)
+        });
+        job
+    }
+
+    fn firmware() -> Value {
+        json!({"firmware_workspace_path":"image.fv","firmware_sha256":"a".repeat(64)})
+    }
+
+    #[test]
+    fn only_a_managed_firmware_source_enables_the_supported_pipeline() {
+        let mut existing = firmware();
+        existing["firmware_existing_folder"] = json!("/existing");
+        for fields in [firmware(), existing] {
+            let job = plan(fields, None, &[]);
+            job.validate().unwrap();
+            assert!(job.apply_uefi_types && job.propagate_uefi_tables && job.discover_uefi_guids);
+            assert!(job.link_guid_candidates && job.link_service_evidence);
+            assert!(!job.export_c && !job.reanalyze && !job.repair_compact_pe_mappings);
+        }
+        for fields in [
+            json!({}),
+            json!({"folder":"/firmware"}),
+            json!({"program_paths":["/PEI.efi"]}),
+            json!({"firmware_workspace_path":"x.fv"}),
+        ] {
+            let job = plan(fields, None, &[]);
+            assert!(
+                !job.apply_uefi_types && !job.propagate_uefi_tables && !job.discover_uefi_guids
+            );
+            assert!(!job.link_guid_candidates && !job.link_service_evidence);
+        }
+    }
+
+    #[test]
+    fn explicit_choices_and_missing_capabilities_control_dependent_stages() {
+        let mut fields = firmware();
+        fields["apply_uefi_types"] = json!(false);
+        fields["link_guid_candidates"] = json!(false);
+        let job = plan(fields.clone(), None, &[]);
+        assert!(!job.apply_uefi_types && !job.propagate_uefi_tables && !job.discover_uefi_guids);
+        assert!(!job.link_guid_candidates && !job.link_service_evidence);
+        fields["link_service_evidence"] = json!(true);
+        assert!(plan(fields, None, &[]).validate().is_err());
+        let limited = plan(
+            firmware(),
+            None,
+            &["propagate_uefi_tables", "link_service_evidence"],
+        );
+        assert!(limited.discover_uefi_guids && limited.link_guid_candidates);
+        assert!(!limited.propagate_uefi_tables && !limited.link_service_evidence);
+        let retry = plan(firmware(), Some(&limited), &[]);
+        assert!(!retry.propagate_uefi_tables && !retry.link_service_evidence);
     }
 }
 

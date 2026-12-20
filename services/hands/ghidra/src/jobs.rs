@@ -2571,6 +2571,23 @@ impl Jobs {
             .await
     }
 
+    // Omitted firmware stages on a UUID retry must retain the original plan,
+    // even after an engine upgrade. saved_analysis still checks the full fingerprint.
+    pub(crate) fn saved_firmware_plan(
+        &self,
+        spec: &ProjectAnalysisJob,
+    ) -> Result<Option<ProjectAnalysisJob>, EngineError> {
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        Ok(journal
+            .records
+            .get(&job_id(&spec.job_id)?)
+            .and_then(|record| record.project_spec.as_ref())
+            .filter(|prior| {
+                prior.project_id == spec.project_id && prior.firmware_sha256 == spec.firmware_sha256
+            })
+            .cloned())
+    }
+
     fn saved_analysis(
         &self,
         work: &mut Work,

@@ -64,8 +64,13 @@ impl SyntheticFirmware {
         let client = FirmwareMcpClient::connect().await;
         let tools = client.session.peer().list_all_tools().await.unwrap();
         assert_synthetic_catalog(&tools);
-        let name = format!("analyzer_g_acceptance_firmware_{}", Uuid::new_v4().simple());
-        let project = client.call("create_project", json!({"name":name})).await;
+        let name = format!("test_analyzer_g_firmware_{}", Uuid::new_v4().simple());
+        let project = client
+            .call(
+                "project_create",
+                json!({"operation":"create_project","name":name}),
+            )
+            .await;
         Self {
             project_id: project["project_id"].as_str().unwrap().to_owned(),
             client,
@@ -81,11 +86,6 @@ impl SyntheticFirmware {
             "scope":{
                 "firmware_workspace_path":"firmware.fv",
                 "firmware_sha256":self.digest, "max_programs":2
-            },
-            "stages":{
-                "apply_uefi_types":true, "propagate_uefi_tables":true,
-                "discover_uefi_guids":true, "link_guid_candidates":true,
-                "link_service_evidence":true
             },
             "output":{"export_c":true}
         })
@@ -139,6 +139,13 @@ impl SyntheticFirmware {
         println!("firmware job status: {result}; output: {output}");
         self.verify_progress(&result, pass);
         assert_eq!(output["eof"], true);
+        assert!(
+            rows.iter()
+                .any(|row| row["event"] == "guid_candidate_summary"
+                    && row["complete"] == true
+                    && row["service_evidence_incomplete"] == false)
+        );
+        assert_eq!(result["project_spec"]["link_service_evidence"], true);
         self.verify_native_ids(&rows, pass);
         self.verify_programs(&rows, pass);
         self.assert_idempotent_job(&job_id, request).await;

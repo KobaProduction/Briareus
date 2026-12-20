@@ -66,6 +66,7 @@ struct Model {
     firmware_unknown_first: bool,
     firmware_block_first: bool,
     firmware_identity_mismatch: bool,
+    auto_uefi: bool,
     typing_calls: Vec<(String, bool)>,
     typed: BTreeMap<String, bool>,
     typing_unresolved_first: bool,
@@ -432,8 +433,17 @@ async fn fixture_run_analysis(
     if block {
         s.release.notified().await;
     }
-    if s.model.lock().await.malformed_analysis {
+    let mut model = s.model.lock().await;
+    if model.malformed_analysis {
         return Json(json!("incomplete response"));
+    }
+    if model.auto_uefi {
+        let path = model.opened.clone().unwrap();
+        let typing = firmware_type_receipt(&mut model, &path, false);
+        let tables = propagate_table_type(&mut model, &path, false);
+        let guids = firmware_guid_receipt(&mut model, &path, false);
+        return Json(json!({"success":true,"program":"internal.elf",
+            "firmware":{"typing":typing,"tables":tables,"guids":guids,"complete":true}}));
     }
     Json(json!({"success":true,"program":"internal.elf"}))
 }
@@ -829,7 +839,7 @@ async fn fixture_link_firmware_service_dependencies(
     assert_eq!(m.target_open.as_ref(), Some(b));
     assert_eq!(args["source_evidence_sha256"], guid_digest(1));
     assert_eq!(args["target_evidence_sha256"], guid_digest(1));
-    let count = u64::from(a == "/a.elf" && m.guid_overlap);
+    let count = u64::from((a == "/a.elf" || (m.auto_uefi && a < b)) && m.guid_overlap);
     let old = m
         .service_links
         .insert((a.clone(), b.clone()), count)
@@ -2795,6 +2805,39 @@ fn assert_initial_firmware_scope_events(jobs: &Jobs, id: &str) {
         2
     );
     assert_eq!(rows.last().unwrap()["corpus_complete"], false);
+}
+
+#[tokio::test]
+async fn firmware_first_pass_reuses_verified_native_receipts_and_links_before_export() {
+    let (dir, fixture, pool, project, _task) = setup(Model {
+        auto_uefi: true,
+        guid_overlap: true,
+        ..Default::default()
+    })
+    .await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let (mut args, transfer) = firmware_spec(&dir, &id, &project);
+    args.export_c = true;
+    args.apply_uefi_types = true;
+    args.discover_uefi_guids = true;
+    args.propagate_uefi_tables = true;
+    args.link_guid_candidates = true;
+    args.link_service_evidence = true;
+    let status = finished_export(&jobs, &pool, args, transfer).await;
+    assert_static_service_counts(&status);
+    assert_service_readback_precedes_export(&jobs, &id);
+    let model = fixture.model.lock().await;
+    for calls in [
+        &model.typing_calls,
+        &model.table_calls,
+        &model.guid_discovery_calls,
+    ] {
+        assert_eq!(calls.iter().filter(|(_, verify)| !verify).count(), 2);
+        for path in model.firmware_files.keys() {
+            assert!(calls.contains(&(path.clone(), true)));
+        }
+    }
 }
 
 #[tokio::test]

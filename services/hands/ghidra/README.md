@@ -226,6 +226,24 @@ computed dependency selection is not evidence that the underlying program
 relations are still current. No additional graph database or native program
 mutation is involved.
 
+For a managed firmware sweep, supply `firmware_workspace_path` and
+`firmware_sha256` together. The Hand enables supported UEFI entry typing,
+table propagation, GUID discovery, GUID linking and static service linking
+when omitted. This also covers a verified `firmware_existing_folder`.
+A folder name, extension, project name or list of paths never opts in.
+Set `link_guid_candidates=false` to skip both link stages, or set only
+`link_service_evidence=false` to retain GUID linking. Explicit contradictory
+options are rejected. C export, forced reanalysis and mapping repair remain
+opt-in. A retry of the same job UUID uses its stored plan for omitted stages.
+Inspect `project_spec` for the effective choices and `guid_candidate_summary`
+for graph completeness. Unsupported stages are not enabled automatically.
+
+For managed firmware, the Hand validates native first-analysis receipts
+against the exact open module before reusing them. Engines without inline
+receipts run the dedicated operations. Recovery can add references, so a
+requested recovery pass still triggers fresh GUID discovery. Saved evidence
+is rechecked after reopen in either case.
+
 With `link_guid_candidates=true`, the sweep first verifies every
 selected program, indexes defined EFI_GUID values, and then persists
 scoped candidate matches in native Program property maps before C

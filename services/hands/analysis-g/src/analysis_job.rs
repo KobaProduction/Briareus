@@ -12,7 +12,7 @@ pub const NATIVE_ID: &str = "start_project_analysis_job";
 pub fn tool() -> Tool {
     Tool::new(
         NATIVE_ID,
-        "Start one Ghidra-owned durable project sweep with typed scope, stages, output and resume.",
+        "Start one Ghidra-owned durable project sweep. For firmware, supply scope.firmware_workspace_path and scope.firmware_sha256 together. Ghidra defaults to supported UEFI typing, tables, GUID discovery and static linking before optional C export. Ordinary sweeps are unchanged.",
         schema().as_object().unwrap().clone(),
     )
 }
@@ -51,7 +51,8 @@ fn stage_schema() -> Value {
         "reanalyze":{"type":"boolean"},"recover_direct_calls":{"type":"boolean"},
         "recover_functions":{"type":"boolean"},"apply_uefi_types":{"type":"boolean"},
         "propagate_uefi_tables":{"type":"boolean"},"discover_uefi_guids":{"type":"boolean"},
-        "link_guid_candidates":{"type":"boolean"},"link_service_evidence":{"type":"boolean"},
+        "link_guid_candidates":{"type":"boolean","description":"Defaults on for managed firmware when supported. Set false to skip both link stages."},
+        "link_service_evidence":{"type":"boolean","description":"Defaults on with managed firmware linking when supported. Set false for GUID candidates only. Static dependencies do not prove runtime calls."},
         "repair_compact_pe_mappings":{"type":"boolean"}}})
 }
 
@@ -213,10 +214,16 @@ fn check_firmware_source(native: &Arguments, source: bool) -> Result<(), ErrorDa
     Ok(())
 }
 
+fn prerequisite(native: &Arguments, key: &str) -> bool {
+    // Leave omitted fields absent. Only the owning Hand knows the live
+    // capabilities and the frozen stage selection of a previous job.
+    bool_enabled(native, key) || (has(native, "firmware_sha256") && !has(native, key))
+}
+
 fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
     check_uefi_type_prerequisites(native)?;
     if bool_enabled(native, "link_service_evidence")
-        && !bool_enabled(native, "link_guid_candidates")
+        && !prerequisite(native, "link_guid_candidates")
     {
         return Err(reject());
     }
@@ -232,10 +239,10 @@ fn stage_consistency(native: &Arguments) -> Result<(), ErrorData> {
 }
 
 fn check_uefi_type_prerequisites(native: &Arguments) -> Result<(), ErrorData> {
-    if bool_enabled(native, "discover_uefi_guids") && !bool_enabled(native, "apply_uefi_types") {
+    if bool_enabled(native, "discover_uefi_guids") && !prerequisite(native, "apply_uefi_types") {
         return Err(reject());
     }
-    if bool_enabled(native, "propagate_uefi_tables") && !bool_enabled(native, "apply_uefi_types") {
+    if bool_enabled(native, "propagate_uefi_tables") && !prerequisite(native, "apply_uefi_types") {
         return Err(reject());
     }
     Ok(())
@@ -289,6 +296,32 @@ fn add_optional_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_omissions_reach_the_owner_and_false_is_preserved() {
+        let request = json!({"job_id":uuid::Uuid::new_v4().to_string(),"project_id":"test-fixture",
+            "scope":{"firmware_workspace_path":"image.fv","firmware_sha256":"a".repeat(64)}});
+        let mut args = request.as_object().unwrap().clone();
+        let (_, native) = route(args.clone()).unwrap();
+        assert!(STAGE_KEYS.iter().all(|key| !native.contains_key(*key)));
+        args.insert("stages".into(), json!({"link_guid_candidates":false}));
+        assert_eq!(
+            route(args.clone()).unwrap().1["link_guid_candidates"],
+            false
+        );
+        args.insert(
+            "stages".into(),
+            json!({"link_service_evidence":true,"link_guid_candidates":false}),
+        );
+        assert!(route(args.clone()).is_err());
+        args.insert(
+            "stages".into(),
+            json!({"link_service_evidence":true,"discover_uefi_guids":true}),
+        );
+        assert!(route(args.clone()).is_ok());
+        args.remove("scope");
+        assert!(route(args).is_err());
+    }
 
     #[test]
     fn full_typed_firmware_job_retains_native_options_and_ids() {
