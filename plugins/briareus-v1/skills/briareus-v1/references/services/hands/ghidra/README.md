@@ -133,8 +133,11 @@ Results retain native JSON, including explicit native failures. Successful
 RPC completion does not prove that every batch item succeeded. Read each
 item. One-shot records retain up to 2 MiB of UTF-8 output, with original
 size/hash and explicit truncation. Project jobs retain up to 6 MiB of structured
-checkpoints without truncation. Admission reserves the corresponding capacity
-within the existing 512 MiB total output budget and 256-record limit.
+checkpoints, or 32 MiB when intermodule linking is enabled. Check
+`job_status.output_limit_bytes` for the effective ceiling. Admission reserves
+that capacity within the existing 512 MiB total output budget and 256-record
+limit. Terminal linked jobs return unused space above the greater of 6 MiB
+and their actual retained size. Checkpoints are never silently truncated.
 Retention maintenance is explicit; there is no automatic replay or deletion.
 A running record from a previous router process becomes `outcome_unknown`,
 not succeeded or cancelled. An unconfirmed worker must be recovered explicitly;

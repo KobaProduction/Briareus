@@ -253,14 +253,14 @@ impl FirmwareMcpClient {
         }
     }
 
-    async fn read_job(&self, id: &str) -> (Vec<Value>, String, u64) {
+    async fn read_job(&self, id: &str, expected: u64) -> (Vec<Value>, String, u64) {
         let mut cursor = 0;
         let mut output = String::new();
         loop {
             let part = self.read_job_page(id, cursor).await;
             output.push_str(part["output"].as_str().unwrap());
             let next = part["next_cursor"].as_u64().unwrap();
-            assert!(next >= cursor && next <= 6 * 1024 * 1024);
+            assert!(next <= expected && (next > cursor || part["eof"] == true));
             cursor = next;
             if part["eof"] == true {
                 break;
@@ -352,7 +352,8 @@ impl CorpusAttempt<'_> {
     async fn verify_completed_job(&mut self, id: &str, request: Value, repeat: usize) {
         let result = self.client.await_job(id, self.fixture.deadline).await;
         println!("Existing corpus terminal status: {result}");
-        let (rows, output, cursor) = self.client.read_job(id).await;
+        let expected = result["retained_bytes"].as_u64().unwrap();
+        let (rows, output, cursor) = self.client.read_job(id, expected).await;
         self.verify_attempt(&result, &rows, &output, cursor).await;
         if self.fixture.mode.requires_full_analysis() {
             self.verify_full_attempt(id, &result, &rows, repeat).await;

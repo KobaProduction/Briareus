@@ -35,6 +35,11 @@ const MAX_RECORD: u64 = 16 * 1024 * 1024;
 // budget. Reserve capacity at admission, rather than silently dropping rows.
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_PROJECT_OUTPUT: usize = 6 * 1024 * 1024;
+// Linking produces a GUID and (optionally) a service receipt per directed
+// pair, in addition to the per-program analysis and export receipts.
+const MAX_LINK_OUTPUT: usize = 32 * 1024 * 1024;
+// The NDJSON output is escaped once more in the outer JSON record.
+const MAX_LINK_RECORD: u64 = MAX_RECORD + 2 * (MAX_LINK_OUTPUT - MAX_PROJECT_OUTPUT) as u64;
 const MAX_RETAINED_OUTPUT_BUDGET: usize = MAX_JOBS * MAX_OUTPUT;
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_READ: usize = 64 * 1024;
@@ -95,14 +100,36 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transfer_progress: Option<Value>,
 }
+fn output_limit(spec: Option<&ProjectAnalysisJob>) -> usize {
+    match spec {
+        Some(job) if job.link_guid_candidates => MAX_LINK_OUTPUT,
+        Some(_) => MAX_PROJECT_OUTPUT,
+        None => MAX_OUTPUT,
+    }
+}
+
 impl Record {
+    fn record_limit(&self) -> u64 {
+        if self
+            .project_spec
+            .as_ref()
+            .is_some_and(|job| job.link_guid_candidates)
+        {
+            MAX_LINK_RECORD
+        } else {
+            MAX_RECORD
+        }
+    }
+
     fn output_budget(&self) -> usize {
         if self.output_discarded {
             0
-        } else if self.project_spec.is_some() {
-            MAX_PROJECT_OUTPUT
+        } else if self.project_spec.is_some() && self.state.terminal() {
+            // Return unused pair capacity at completion. Existing terminal
+            // jobs keep their original reservation when the Hand upgrades.
+            MAX_PROJECT_OUTPUT.max(self.output.len())
         } else {
-            MAX_OUTPUT
+            output_limit(self.project_spec.as_ref())
         }
     }
 
@@ -113,7 +140,7 @@ impl Record {
             .len()
             .saturating_add(text.len())
             .saturating_add(1)
-            > MAX_PROJECT_OUTPUT
+            > output_limit(self.project_spec.as_ref())
         {
             return Err(EngineError::CallerRejected(
                 "Project checkpoint output capacity reached; prior records retained".into(),
@@ -133,6 +160,7 @@ impl Record {
         object.remove("fingerprint");
         result["terminal"] = json!(self.state.terminal());
         result["retained_bytes"] = json!(self.output.len());
+        result["output_limit_bytes"] = json!(output_limit(self.project_spec.as_ref()));
         result
     }
     fn finish(
@@ -281,14 +309,14 @@ fn read_journal_record(dir: &Dir, name: &str, id: Uuid) -> Result<Record, Engine
         return Err(storage());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_RECORD + 1)
+    file.take(MAX_LINK_RECORD + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| storage())?;
-    if bytes.len() as u64 > MAX_RECORD {
+    if bytes.len() as u64 > MAX_LINK_RECORD {
         return Err(storage());
     }
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| storage())?;
-    if record.job_id != id {
+    if record.job_id != id || bytes.len() as u64 > record.record_limit() {
         return Err(storage());
     }
     Ok(record)
@@ -316,7 +344,7 @@ fn read_journal_records(dir: &Dir) -> Result<HashMap<Uuid, Record>, EngineError>
             continue;
         };
         let meta = entry.metadata().map_err(|_| storage())?;
-        if !meta.is_file() || meta.len() > MAX_RECORD || records.len() >= MAX_IDENTITIES {
+        if !meta.is_file() || meta.len() > MAX_LINK_RECORD || records.len() >= MAX_IDENTITIES {
             return Err(storage());
         }
         let record = read_journal_record(dir, name, id)?;
@@ -344,7 +372,7 @@ fn interrupted_record(mut record: Record) -> Record {
 
 fn durable_record_bytes(record: &Record) -> Result<Vec<u8>, EngineError> {
     let bytes = serde_json::to_vec(record).map_err(|_| storage())?;
-    if bytes.len() as u64 > MAX_RECORD {
+    if bytes.len() as u64 > record.record_limit() {
         return Err(storage());
     }
     Ok(bytes)
@@ -1461,11 +1489,7 @@ fn capacity_reserved(journal: &Journal, work: &Work) -> bool {
         .values()
         .map(Record::output_budget)
         .sum::<usize>()
-        .saturating_add(if work.project_analysis.is_some() {
-            MAX_PROJECT_OUTPUT
-        } else {
-            MAX_OUTPUT
-        });
+        .saturating_add(output_limit(work.project_analysis.as_ref()));
     journal.records.len() >= MAX_IDENTITIES
         || retained >= MAX_JOBS
         || budget > MAX_RETAINED_OUTPUT_BUDGET
@@ -2083,6 +2107,7 @@ fn journal_usage(journal: &Journal) -> Value {
             .map(Record::output_budget).sum::<usize>(),
         "retained_output_budget_limit_bytes":MAX_RETAINED_OUTPUT_BUDGET,
         "project_output_limit_bytes":MAX_PROJECT_OUTPUT,
+        "linked_project_output_limit_bytes":MAX_LINK_OUTPUT,
     })
 }
 
@@ -3093,6 +3118,72 @@ mod corpus_journal_tests {
         let (id, expected, digest) = stored_corpus(dir.path());
         let jobs = Jobs::open(dir.path(), None, false).unwrap();
         verify_corpus(&jobs, id, &expected, &digest);
+    }
+
+    fn linked_record(id: Uuid) -> Record {
+        let mut record = corpus_record(id);
+        record.project_spec.as_mut().unwrap().link_guid_candidates = true;
+        record
+    }
+
+    #[test]
+    fn linked_checkpoints_outgrow_plain_records_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut record = linked_record(id);
+        let pair = json!({"event":"guid_candidate_pair_verified",
+            "source":"/module/path".repeat(12), "target":"/another/path".repeat(12),
+            "relation_sha256":"a".repeat(64),"relation_count":1});
+        let line = format!("{pair}\n");
+        record.output = line.repeat(MAX_RECORD as usize / line.len());
+        record.append_project_event(&pair).unwrap();
+        let expected = record.output.clone();
+        assert!(expected.len() > MAX_RECORD as usize);
+        assert_eq!(record.output_budget(), expected.len());
+        Journal::open(dir.path()).unwrap().put(record).unwrap();
+        let jobs = Jobs::open(dir.path(), None, false).unwrap();
+        let status = jobs.status(&id.to_string()).unwrap();
+        assert_eq!(status["output_limit_bytes"], MAX_LINK_OUTPUT);
+        assert_eq!(
+            status["output_sha256"],
+            format!("{:x}", Sha256::digest(&expected))
+        );
+        assert_eq!(read_corpus(&jobs, id), expected);
+    }
+
+    #[test]
+    fn only_running_link_jobs_reserve_extra_capacity_and_never_exceed_global_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        let id = Uuid::new_v4();
+        let linked = linked_record(id);
+        assert_eq!(linked.output_budget(), MAX_PROJECT_OUTPUT);
+        assert_eq!(output_limit(None), MAX_OUTPUT);
+        let work = analysis_work(linked.project_spec.as_ref().unwrap(), id, None);
+        for _ in 0..MAX_RETAINED_OUTPUT_BUDGET / MAX_LINK_OUTPUT {
+            assert!(!capacity_reserved(&journal, &work));
+            let mut active = linked_record(Uuid::new_v4());
+            active.state = State::Running;
+            assert_eq!(active.output_budget(), MAX_LINK_OUTPUT);
+            journal.records.insert(active.job_id, active);
+        }
+        assert!(capacity_reserved(&journal, &work));
+        let plain = corpus_record(id);
+        let work = analysis_work(plain.project_spec.as_ref().unwrap(), id, None);
+        journal.records.values_mut().next().unwrap().state = State::Succeeded;
+        assert!(!capacity_reserved(&journal, &work));
+    }
+
+    #[test]
+    fn linked_append_at_limit_preserves_the_prior_checkpoint() {
+        let mut record = linked_record(Uuid::new_v4());
+        let event = json!({"event":"summary"});
+        record.output = "x".repeat(MAX_LINK_OUTPUT - event.to_string().len() - 1);
+        record.append_project_event(&event).unwrap();
+        let digest = record.output_sha256.clone();
+        assert!(record.append_project_event(&event).is_err());
+        assert_eq!(record.output.len(), MAX_LINK_OUTPUT);
+        assert_eq!(record.output_sha256, digest);
     }
 
     fn selector_copy_fixture() -> CrossProjectCopyJob {
