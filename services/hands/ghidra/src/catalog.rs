@@ -1166,9 +1166,13 @@ fn needed_job_routes(schema: &NativeSchema, flags: CatalogRuntime) -> Vec<JobRou
 }
 
 fn has_job_route_contract(tool: &NativeTool, required: JobRoute) -> bool {
-    let (_, method, params) = required;
+    let (path, method, params) = required;
+    let structured = path == "/decompile_function"
+        && tool.params.iter().any(|p| {
+            p.name == "structured" && p.kind == "boolean" && p.source == "query" && !p.required
+        });
     tool.method == method
-        && tool.params.len() == params.len()
+        && tool.params.len() == params.len() + usize::from(structured)
         && params.iter().all(|(name, kind, source)| {
             tool.params
                 .iter()
@@ -1573,6 +1577,34 @@ impl Catalog {
         let requested = results.len();
         json!({"results":results,"summary":format!("{count}/{requested} callable")})
     }
+}
+
+#[cfg(test)]
+#[test]
+fn decompiler_contract_allows_only_optional_structured_query_extension() {
+    let route = CORE_JOB_ROUTES[0];
+    let params: Vec<_> = route
+        .2
+        .iter()
+        .map(|(name, kind, source)| json!({"name":name,"type":kind,"source":source}))
+        .collect();
+    let mut tool: NativeTool = serde_json::from_value(json!({
+        "path":route.0,"method":route.1,"params":params
+    }))
+    .unwrap();
+    assert!(has_job_route_contract(&tool, route));
+    tool.params.push(
+        serde_json::from_value(json!({
+            "name":"structured","type":"boolean","source":"query"
+        }))
+        .unwrap(),
+    );
+    assert!(has_job_route_contract(&tool, route));
+    tool.params.last_mut().unwrap().required = true;
+    assert!(!has_job_route_contract(&tool, route));
+    tool.params.last_mut().unwrap().required = false;
+    tool.params.last_mut().unwrap().name = "unknown".into();
+    assert!(!has_job_route_contract(&tool, route));
 }
 
 #[cfg(test)]
