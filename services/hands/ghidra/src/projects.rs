@@ -94,7 +94,7 @@ pub struct ProjectPool {
 // Keep the same worker reserved for an entire multi-request operation.
 pub(crate) struct ProjectLease<'a> {
     engine: &'a Engine,
-    structured_export: Option<bool>,
+    features: Option<WorkerFeatures>,
     state: tokio::sync::MutexGuard<'a, Slot>,
     project: Project,
     routes: &'a Mutex<Routes>,
@@ -227,24 +227,39 @@ impl ProjectLease<'_> {
         false
     }
 }
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WorkerFeatures {
+    pub structured_export: bool,
+    pub parallel_readback: bool,
+}
+
 impl ProjectLease<'_> {
-    pub(crate) async fn structured_export(&mut self) -> bool {
-        if let Some(enabled) = self.structured_export {
-            return enabled;
+    pub(crate) async fn features(&mut self) -> WorkerFeatures {
+        if let Some(features) = self.features {
+            return features;
         }
-        let enabled = self.engine.probe_schema().await.is_ok_and(|schema| {
-            schema.tools.iter().any(|tool| {
-                tool.path == "/decompile_function"
-                    && tool.method == "GET"
-                    && tool.params.iter().any(|p| p.name == "functions")
-                    && tool
-                        .params
+        let mut flags = WorkerFeatures::default();
+        if let Ok(schema) = self.engine.probe_schema().await {
+            for tool in schema.tools.iter().filter(|t| t.method == "GET") {
+                let has = |name, kind| {
+                    tool.params
                         .iter()
-                        .any(|p| p.name == "structured" && p.kind == "boolean")
-            })
-        });
-        self.structured_export = Some(enabled);
-        enabled
+                        .any(|p| p.name == name && p.kind == kind && p.source == "query")
+                };
+                match tool.path.as_str() {
+                    "/decompile_function" => {
+                        flags.structured_export =
+                            has("functions", "string") && has("structured", "boolean")
+                    }
+                    "/verify_firmware_evidence" => {
+                        flags.parallel_readback = tool.params.len() == 1 && has("program", "string")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.features = Some(flags);
+        flags
     }
 
     pub(crate) fn confirmed(&self) -> bool {
@@ -1096,7 +1111,7 @@ impl ProjectPool {
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
-            structured_export: None,
+            features: None,
             state,
             project,
             routes: &self.routes,

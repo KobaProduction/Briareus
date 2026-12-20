@@ -536,7 +536,14 @@ async fn semantic_candidates(
     lease: &mut ProjectLease<'_>,
     input: CandidateRequest<'_>,
 ) -> Result<Value, EngineError> {
-    let mut value = native_candidates(lease, &input).await?;
+    let value = native_candidates(lease, &input).await?;
+    validate_candidates(value, input)
+}
+
+fn validate_candidates(
+    mut value: Value,
+    input: CandidateRequest<'_>,
+) -> Result<Value, EngineError> {
     if !semantic_base(&value, &input) {
         return Err(EngineError::InvalidResponse);
     }
@@ -2405,10 +2412,68 @@ async fn checked_scope_open(lease: &mut ProjectLease<'_>) -> Result<(), EngineEr
     Ok(())
 }
 
+fn check_parallel_candidate(
+    evidence: &NativeEvidence<'_>,
+    kind: CandidateKind,
+    prior: &Value,
+    value: Value,
+) -> Result<(), EngineError> {
+    let input = CandidateRequest {
+        path: evidence.path,
+        name: evidence.name,
+        verify_only: true,
+        timeout: evidence.timeout,
+        kind,
+    };
+    if !same_semantic_evidence(&validate_candidates(value, input)?, prior) {
+        return Err(changed_semantic_evidence(kind));
+    }
+    Ok(())
+}
+
+fn check_parallel_readback(e: &NativeEvidence<'_>, mut response: Value) -> Result<(), EngineError> {
+    let typing = &response["typing"];
+    if !uefi_response_identity(typing, e.path, e.name, true)
+        || !valid_uefi_receipt(typing, true)
+        || typing["complete"] != true
+        || typing["signature_sha256"] != e.typing["signature_sha256"]
+    {
+        return Err(EngineError::InvalidResponse);
+    }
+    check_parallel_candidate(
+        e,
+        CandidateKind::Guid,
+        e.discovered,
+        response["guids"].take(),
+    )?;
+    check_parallel_candidate(e, CandidateKind::Table, e.tables, response["tables"].take())
+}
+
+async fn parallel_readback(
+    lease: &mut ProjectLease<'_>,
+    e: &NativeEvidence<'_>,
+) -> Result<(), EngineError> {
+    let call = NativeRequest::scoped(
+        Method::GET,
+        "/verify_firmware_evidence",
+        &[("program", e.path)],
+        None,
+        Duration::from_secs(e.timeout),
+    );
+    check_parallel_readback(e, request(lease, call).await?)
+}
+
 async fn verify_evidence(
     lease: &mut ProjectLease<'_>,
     evidence: NativeEvidence<'_>,
 ) -> Result<(), EngineError> {
+    if evidence.typing["complete"] == true
+        && evidence.discovered.get("evidence_sha256").is_some()
+        && evidence.tables.get("evidence_sha256").is_some()
+        && lease.features().await.parallel_readback
+    {
+        return parallel_readback(lease, &evidence).await;
+    }
     verify_guid_and_typing(lease, &evidence).await?;
     verify_semantic_candidates(
         lease,

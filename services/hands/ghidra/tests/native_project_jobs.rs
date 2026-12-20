@@ -31,6 +31,7 @@ struct Model {
     readonly: bool,
     decompile_calls: usize,
     structured: bool,
+    parallel_checks: usize,
     batches: usize,
     decompile_failure: bool,
     identity_revision: u64,
@@ -513,7 +514,12 @@ async fn fixture_schema(State(s): State<Arc<Fixture>>) -> Json<Value> {
     if s.model.lock().await.structured {
         params.push(json!({"name":"structured","type":"boolean","source":"query"}));
     }
-    Json(json!({"tools":[{"path":"/decompile_function","method":"GET","params":params}]}))
+    let mut tools = vec![json!({"path":"/decompile_function","method":"GET","params":params})];
+    if s.model.lock().await.structured {
+        tools.push(json!({"path":"/verify_firmware_evidence","method":"GET",
+            "params":[{"name":"program","type":"string","source":"query"}]}));
+    }
+    Json(json!({"tools":tools}))
 }
 
 async fn fixture_bulk(s: &Fixture, refs: &str) -> Json<Value> {
@@ -638,6 +644,20 @@ fn firmware_guid_receipt(model: &mut Model, path: &str, verify: bool) -> Value {
         "evidence_sha256":if mismatch {"b".repeat(64)} else {"a".repeat(64)},
         "evidence_kind":"known_guid_bytes_with_native_data_reference",
         "resolved_calls":0,"samples":[]})
+}
+
+async fn fixture_parallel_readback(
+    State(s): State<Arc<Fixture>>,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Json<Value> {
+    let mut model = s.model.lock().await;
+    let path = &q["program"];
+    assert_eq!(model.opened.as_ref(), Some(path));
+    model.parallel_checks += 1;
+    let typing = firmware_type_receipt(&mut model, path, true);
+    let guids = firmware_guid_receipt(&mut model, path, true);
+    let tables = propagate_table_type(&mut model, path, true);
+    Json(json!({"typing":typing,"guids":guids,"tables":tables}))
 }
 
 async fn fixture_discover_firmware_guids(
@@ -1013,6 +1033,7 @@ fn program_persistence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixtur
 
 fn job_router(state: Arc<Fixture>) -> Router {
     let router = project_admission_routes(Router::new().route("/mcp/schema", get(fixture_schema)));
+    let router = router.route("/verify_firmware_evidence", get(fixture_parallel_readback));
     let router = firmware_stage_routes(router);
     let router = program_analysis_routes(router);
     let router = firmware_typing_routes(router);
@@ -3086,6 +3107,30 @@ async fn guid_discovery_requires_explicit_uefi_typing() {
     let m = fixture.model.lock().await;
     assert!(m.guid_discovery_calls.is_empty());
     assert!(m.analyze_calls.is_empty());
+}
+
+#[tokio::test]
+async fn parallel_readback_validates_all_three_receipts() {
+    for mismatch in [false, true] {
+        let model = Model {
+            structured: true,
+            typing_readback_mismatch: mismatch,
+            ..Default::default()
+        };
+        let (dir, state, pool, project, server) = setup(model).await;
+        let jobs = Jobs::open(dir.path(), None, false).unwrap();
+        let mut args = spec(&Uuid::new_v4().to_string(), &project);
+        args.apply_uefi_types = true;
+        args.propagate_uefi_tables = true;
+        args.discover_uefi_guids = true;
+        let status = finished_analysis(&jobs, &pool, args).await;
+        assert_eq!(status["state"] == "succeeded", !mismatch, "{status}");
+        assert_eq!(
+            state.model.lock().await.parallel_checks,
+            if mismatch { 1 } else { 2 }
+        );
+        server.abort();
+    }
 }
 
 #[tokio::test]

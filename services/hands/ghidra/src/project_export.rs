@@ -666,12 +666,7 @@ impl ExportProgress {
             .map(|row| ExportRow::Success(row, true))
     }
 
-    async fn append(
-        &mut self,
-        row: ExportRow,
-        batch: &ExportBatch<'_>,
-        notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
-    ) -> Result<(), EngineError> {
+    async fn append(&mut self, row: ExportRow) -> Result<(), EngineError> {
         let value = match row {
             ExportRow::Success(value, reused) => {
                 self.stats.succeeded += 1;
@@ -686,8 +681,7 @@ impl ExportProgress {
             }
             ExportRow::Unknown => return Err(EngineError::OutcomeUnknown),
         };
-        self.output.append(&value).await?;
-        self.checkpoint(batch, notify).await
+        self.output.append(&value).await
     }
 
     async fn publish(mut self, batch: &ExportBatch<'_>) -> Result<ExportOutcome, EngineError> {
@@ -864,10 +858,11 @@ async fn export_groups(
             result => result?,
         };
         for function in group {
-            progress
-                .append(bulk_row(&mut response, function)?, batch, notify)
-                .await?;
+            progress.append(bulk_row(&mut response, function)?).await?;
         }
+        // A bulk response is one native operation. Publish its prefix only after
+        // all rows are written, before dispatching another operation.
+        progress.checkpoint(batch, notify).await?;
     }
     Ok(())
 }
@@ -879,7 +874,10 @@ async fn export_rows(
     notify: &mut impl FnMut(Value) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     progress.checkpoint(batch, notify).await?;
-    if progress.partial.is_none() && batch.functions.len() > 1 && lease.structured_export().await {
+    if progress.partial.is_none()
+        && batch.functions.len() > 1
+        && lease.features().await.structured_export
+    {
         return export_groups(lease, batch, progress, notify).await;
     }
     export_individual(lease, batch, progress, notify).await
@@ -904,7 +902,8 @@ async fn export_individual(
             progress.stats.unknown = 1;
             break;
         }
-        progress.append(row, batch, notify).await?;
+        progress.append(row).await?;
+        progress.checkpoint(batch, notify).await?;
     }
     Ok(())
 }
