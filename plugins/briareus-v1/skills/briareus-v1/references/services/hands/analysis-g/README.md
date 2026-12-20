@@ -53,6 +53,16 @@ transfers, workers, durable jobs and native authorization. The project-wide
 sweep preserves its native options under `scope/stages/output/resume`
 without introducing a second journal in Analyzer-G.
 
+For a managed firmware sweep, pass `scope.firmware_workspace_path` and
+`scope.firmware_sha256` together in `start_project_analysis_job`. Omit
+`stages` to let the Ghidra Hand select supported UEFI typing, tables,
+GUID discovery and static intermodule linking before optional C export.
+The same applies when binding `scope.firmware_existing_folder` to that source.
+Ordinary project, folder and program selections keep opt-in stages.
+Use `stages.link_guid_candidates=false` to skip both link stages, or
+`stages.link_service_evidence=false` for GUID candidates only. Check
+`job_query` with `job_status` for the recorded `project_spec` and progress.
+
 A persisted `command` vocabulary is the default; an authorized owner
 setting may select `standard`. Exactly one public namespace is advertised
 at a time. The owner-managed selected revision survives restarts in
