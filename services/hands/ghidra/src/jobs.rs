@@ -1,6 +1,7 @@
 //! Durable one-shot analysis operations. A lost client never authorizes replay.
 //! Java has no generic interrupt endpoint; cancellation stops waiting only
 //! after dispatch and requires explicit worker recovery for uncertain results.
+mod linked_log;
 use crate::{
     dispatch::NativeRequest,
     engine::{Arguments, EngineError},
@@ -134,20 +135,24 @@ impl Record {
     }
 
     fn append_project_event(&mut self, event: &Value) -> Result<(), EngineError> {
-        let text = serde_json::to_string(event).map_err(|_| storage())?;
-        if self
-            .output
-            .len()
-            .saturating_add(text.len())
-            .saturating_add(1)
-            > output_limit(self.project_spec.as_ref())
-        {
+        let rows = event
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(event));
+        if rows.is_empty() || rows.iter().any(|r| !r.is_object()) {
+            return Err(EngineError::InvalidResponse);
+        }
+        let mut text = String::new();
+        for row in rows {
+            text.push_str(&serde_json::to_string(row).map_err(|_| storage())?);
+            text.push('\n');
+        }
+        if self.output.len().saturating_add(text.len()) > output_limit(self.project_spec.as_ref()) {
             return Err(EngineError::CallerRejected(
                 "Project checkpoint output capacity reached; prior records retained".into(),
             ));
         }
         self.output.push_str(&text);
-        self.output.push('\n');
         self.output_bytes = self.output.len();
         self.output_sha256 = format!("{:x}", Sha256::digest(self.output.as_bytes()));
         Ok(())
@@ -315,7 +320,7 @@ fn read_journal_record(dir: &Dir, name: &str, id: Uuid) -> Result<Record, Engine
     if bytes.len() as u64 > MAX_LINK_RECORD {
         return Err(storage());
     }
-    let record: Record = serde_json::from_slice(&bytes).map_err(|_| storage())?;
+    let record = linked_log::read(dir, id, &bytes)?;
     if record.job_id != id || bytes.len() as u64 > record.record_limit() {
         return Err(storage());
     }
@@ -393,16 +398,21 @@ fn write_journal_file(
     dir: &Dir,
     temp: &str,
     target: &str,
-    record: &Record,
+    previous: Option<&Record>,
+    record: &mut Record,
 ) -> Result<(), EngineError> {
-    let bytes = durable_record_bytes(record)?;
+    let bytes = linked_log::write(dir, previous, record)?;
     let mut file = dir
         .open_with(temp, &journal_write_options())
         .map_err(|_| storage())?;
     file.write_all(&bytes).map_err(|_| storage())?;
     file.sync_all().map_err(|_| storage())?;
     dir.rename(temp, dir, target).map_err(|_| storage())?;
-    sync_directory(dir)
+    sync_directory(dir)?;
+    if record.state.terminal() {
+        linked_log::cleanup(dir, record)?;
+    }
+    Ok(())
 }
 impl Journal {
     fn recover_interrupted(&mut self) -> Result<(), EngineError> {
@@ -422,6 +432,9 @@ impl Journal {
         let dir = journal_directory(root)?;
         let lock = locked_journal(&dir)?;
         let records = read_journal_records(&dir)?;
+        for record in records.values().filter(|r| r.state.terminal()) {
+            linked_log::cleanup(&dir, record)?;
+        }
         let mut journal = Self {
             dir,
             _lock: lock,
@@ -434,13 +447,14 @@ impl Journal {
         Ok(journal)
     }
 
-    fn put(&mut self, record: Record) -> Result<(), EngineError> {
+    fn put(&mut self, mut record: Record) -> Result<(), EngineError> {
         if self.failed {
             return Err(storage());
         }
         let temp = format!(".job-{}.tmp", Uuid::new_v4());
         let target = format!("{}.json", record.job_id);
-        let result = write_journal_file(&self.dir, &temp, &target, &record);
+        let previous = self.records.get(&record.job_id);
+        let result = write_journal_file(&self.dir, &temp, &target, previous, &mut record);
         if result.is_err() {
             let _ = self.dir.remove_file(&temp);
             self.failed = true;
@@ -3124,6 +3138,60 @@ mod corpus_journal_tests {
         let mut record = corpus_record(id);
         record.project_spec.as_mut().unwrap().link_guid_candidates = true;
         record
+    }
+
+    #[test]
+    fn linked_log_appends_once_and_recovers_only_the_published_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut r = linked_record(id);
+        r.state = State::Running;
+        let mut journal = Journal::open(dir.path()).unwrap();
+        let event = json!({"event":"guid_candidate_pair_verified","target":"α".repeat(4096)});
+        r.append_project_event(&event).unwrap();
+        journal.put(r.clone()).unwrap();
+        let name = format!(".job-events-{id}.tmp");
+        let path = dir.path().join("analyzer-jobs").join(name);
+        let file = std::fs::File::open(&path).unwrap();
+        let batch = json!([{"event":"service_dependency_pair_verified"},event]);
+        checkpoint_record(&mut r, &Progress::default(), batch).unwrap();
+        journal.put(r.clone()).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), r.output.len() as u64);
+        assert_eq!(r.output.lines().count(), 3);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r.output);
+        assert!(journal.dir.metadata(format!("{id}.json")).unwrap().len() < r.output_bytes as u64);
+        drop(journal);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"uncommitted")
+            .unwrap();
+        let reopened = Journal::open(dir.path()).unwrap();
+        assert_eq!(reopened.records[&id].state, State::OutcomeUnknown);
+        assert_eq!(reopened.records[&id].output, r.output);
+        assert!(!path.exists());
+        drop(reopened);
+        assert_eq!(
+            Journal::open(dir.path()).unwrap().records[&id].output,
+            r.output
+        );
+    }
+
+    #[test]
+    fn linked_log_rejects_modified_evidence_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut r = linked_record(id);
+        r.state = State::Running;
+        r.append_project_event(&json!({"event":"stored"})).unwrap();
+        Journal::open(dir.path()).unwrap().put(r.clone()).unwrap();
+        let path = dir
+            .path()
+            .join("analyzer-jobs")
+            .join(format!(".job-events-{id}.tmp"));
+        std::fs::write(path, r.output.replace("stored", "forged")).unwrap();
+        assert!(Journal::open(dir.path()).is_err());
     }
 
     #[test]

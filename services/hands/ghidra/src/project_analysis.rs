@@ -339,6 +339,10 @@ pub(crate) struct Progress {
     #[serde(default)]
     pub(crate) guid_candidate_pairs: usize,
     #[serde(default)]
+    pub(crate) link_batches: usize,
+    #[serde(default)]
+    pub(crate) link_workers_peak: u64,
+    #[serde(default)]
     pub(crate) guid_candidate_relations: u64,
     #[serde(default)]
     pub(crate) native_import_bindings: u64,

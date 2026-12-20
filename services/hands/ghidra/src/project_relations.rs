@@ -1,6 +1,7 @@
 //! Candidate GUID relations are native Program property maps, not call edges.
-//! Index complete scope evidence before writing anything. At most two open
-//! programs are owned at any point, with exact path and saved readback.
+//! Index complete scope evidence before writing anything. One project owner
+//! verifies exact paths and saved readback, including on legacy pair workers.
+pub(crate) mod batch;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -1373,6 +1374,9 @@ async fn link_planned_pairs(
         identities: &plan.identities,
         service_digests: &plan.service_digests,
     };
+    if lease.features().await.relation_batches {
+        return batch::run(lease, plan, &context, options.cancel, progress, checkpoint).await;
+    }
     for (a, b) in plan.pairs.pairs() {
         if *options.cancel.borrow() {
             return Ok(false);

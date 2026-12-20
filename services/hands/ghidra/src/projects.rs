@@ -231,6 +231,7 @@ impl ProjectLease<'_> {
 pub(crate) struct WorkerFeatures {
     pub structured_export: bool,
     pub parallel_readback: bool,
+    pub relation_batches: bool,
 }
 
 impl ProjectLease<'_> {
@@ -240,6 +241,7 @@ impl ProjectLease<'_> {
         }
         let mut flags = WorkerFeatures::default();
         if let Ok(schema) = self.engine.probe_schema().await {
+            flags.relation_batches = crate::project_relations::batch::available(&schema);
             for tool in schema.tools.iter().filter(|t| t.method == "GET") {
                 let has = |name, kind| {
                     tool.params

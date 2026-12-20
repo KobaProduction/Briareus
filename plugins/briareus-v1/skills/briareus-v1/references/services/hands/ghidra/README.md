@@ -250,14 +250,31 @@ is rechecked after reopen in either case.
 With `link_guid_candidates=true`, the sweep first verifies every
 selected program, indexes defined EFI_GUID values, and then persists
 scoped candidate matches in native Program property maps before C
-export. It verifies source/target provenance, opens at most two
-programs at a time, saves and reads back the graph digest, and refreshes
+export. It verifies source and target provenance, saves and reads back
+the graph digest, and refreshes
 previous pairs that no longer match. Choose the scope for a single
 firmware version; native imported-program relations exclude distinct
 container identities. Bounds or incomplete evidence prevent a complete
 candidate-pass result. A compact directed bitset plan covers the full
 512-program scope without a 1,024-pair planning cutoff. The separate
-relation-count budget and per-pair native persistence remain in force. Explicit native library path bindings to unique registered exports are
+relation-count budget and per-pair native persistence remain in force.
+
+With the exact native batch contract, a single project owner groups up to
+32 targets per source. Native compute workers read saved targets in parallel.
+Only the owner writes the source, then closes and reopens it once per group
+to verify every digest before publishing the ordered pair receipts. The
+progress fields `link_batches` and `link_workers_peak` report verified groups
+and peak configured group width. Cancellation takes effect between groups.
+Older engines keep the two-program path. A batch failure never triggers
+automatic replay through the older route.
+
+Running linked jobs append NDJSON under the exclusive journal lock. Keep
+the active `.job-events-<uuid>.tmp` file with its JSON header. On restart
+the owner checks the committed byte count and SHA-256, ignores any
+uncommitted tail and fences interrupted work. Terminal records contain
+the entire journal in a single JSON file again.
+
+Explicit native library path bindings to unique registered exports are
 recorded separately. With `link_service_evidence=true` (requires the
 GUID pass and compatible native contracts), a bounded native decompiler
 pass persists typed static UEFI service calls and verifies their digests.

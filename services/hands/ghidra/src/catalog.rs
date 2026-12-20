@@ -141,6 +141,7 @@ impl LiveCatalog {
 }
 
 const NATIVE_ROUTING_EXCLUSIONS: &[&str] = &[
+    "/batch_firmware_relations",
     "/verify_firmware_evidence",
     "/run_ghidra_script",
     "/run_script_inline",
