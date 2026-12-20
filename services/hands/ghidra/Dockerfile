@@ -17,11 +17,21 @@ COPY services/hands/ghidra/Cargo.toml services/hands/ghidra/Cargo.toml
 COPY services/hands/ghidra/Cargo.lock services/hands/ghidra/Cargo.lock
 COPY services/hands/ghidra/src/ services/hands/ghidra/src/
 ARG TARGETARCH
-ARG CARGO_BUILD_JOBS=2
+# Default to half the build CPU budget. Keep explicit overrides for shared builders.
+ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,id=briareus-v1-ghidra-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=briareus-v1-ghidra-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    set -eu; \
+    cpus=$(nproc); \
+    if [ -r /sys/fs/cgroup/cpu.max ]; then \
+        read -r quota period < /sys/fs/cgroup/cpu.max; \
+        if [ "$quota" != max ] && [ "$quota" -lt "$((cpus * period))" ]; then cpus=$((quota / period)); fi; \
+    fi; \
+    jobs=${CARGO_BUILD_JOBS:-$((cpus > 1 ? cpus / 2 : 1))}; \
+    case "$jobs" in 0*|*[!0-9]*) echo "Expected positive CARGO_BUILD_JOBS" >&2; exit 1 ;; esac; \
+    echo "Build CPUs=$cpus jobs=$jobs"; \
     find /src -type f -exec touch {} + \
-    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --target-dir /cargo-target --manifest-path services/hands/ghidra/Cargo.toml \
+    && cargo build --locked --release --jobs "$jobs" --target-dir /cargo-target --manifest-path services/hands/ghidra/Cargo.toml \
     && install -D -m 0755 /cargo-target/release/briareus-ghidra /out/briareus-ghidra
 
 FROM debian:bookworm-slim
