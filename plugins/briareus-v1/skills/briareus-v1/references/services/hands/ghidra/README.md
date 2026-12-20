@@ -260,6 +260,14 @@ Saved maps are historical until explicit fresh native revalidation of both
 programs with the matching scope. An incomplete semantic stage is reported;
 independent verified observations can still be persisted.
 
+Project jobs return terminal `partial` when every module and requested C export
+was verified but semantic recovery remains incomplete. Check the stage counters
+and journal for the affected programs. This does not satisfy full-scope or
+dependency-closure verification. Incomplete GUID inventory still permits later
+independent scans, but never publishes a partial cross-program link plan.
+Failed writes, lost verification, cancellation and uncertain outcomes retain
+their distinct existing states.
+
 
 The job explicitly saves changed analysis, closes, reopens and checks
 the flag and function count. It never closes pre-existing caller
