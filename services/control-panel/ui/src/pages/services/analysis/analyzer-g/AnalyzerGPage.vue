@@ -6,6 +6,7 @@ import { settingsApi, type AnalysisVocabulary, type AnalysisVocabularySnapshot }
 import { panelFailure, type PanelFailure } from "@/shared/auth/errors"
 import { notifications } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
+import GuidancePanel from "./GuidancePanel.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 
 const { t } = useI18n()
@@ -75,6 +76,7 @@ onMounted(() => { void load() })
 <template>
   <div class="space-y-5">
     <PageHeader :title="t('analyzerG.title')" :description="t('analyzerG.description')" />
+    <GuidancePanel :vocabulary="owner?.vocabulary" />
     <section class="settings-card max-w-3xl" aria-labelledby="analyzer-vocabulary-heading">
       <h2 id="analyzer-vocabulary-heading">{{ t("analyzerG.vocabulary") }}</h2>
       <p class="mt-1 text-sm text-muted-foreground">{{ t("analyzerG.vocabularyHint") }}</p>

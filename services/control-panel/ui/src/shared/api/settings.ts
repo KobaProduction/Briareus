@@ -67,7 +67,31 @@ export interface AnalysisVocabularyUpdate {
   vocabulary: AnalysisVocabulary
 }
 
+export interface GuidanceEntry {
+  name: string
+  kind: "prompt" | "hint"
+  text: string
+  enabled: boolean
+}
+export interface GuidanceUser { revision: number; entries: GuidanceEntry[] }
+export interface GuidanceProfile {
+  developer: { instructions: string; guide: string; description: string | null }
+  user: GuidanceUser
+  tools: Array<{ name: string; operations: string[] }>
+}
+export interface GuidanceSelection { tool?: string; operation?: string }
+function guidancePath(selection: GuidanceSelection): string {
+  const params = new URLSearchParams()
+  if (selection.tool) params.set("tool", selection.tool)
+  if (selection.operation) params.set("operation", selection.operation)
+  return "/api/guidance/analysis-g" + (params.size ? "?" + params.toString() : "")
+}
+
 export const settingsApi = {
+  analysisGuidance: (selection: GuidanceSelection): Promise<GuidanceProfile> =>
+    request(guidancePath(selection), {}, { notifyErrors: false }),
+  saveAnalysisGuidance: (selection: GuidanceSelection, expected_revision: number, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
+    request(guidancePath(selection), { method: "PUT", body: jsonBody({ expected_revision, entries }) }, { notifyErrors: false }),
   analysisVocabulary: (): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary"),
   updateAnalysisVocabulary: (payload: AnalysisVocabularyUpdate): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary", { method: "PUT", body: jsonBody(payload) }),
   signozPolicy: (): Promise<SignozPolicy> => request("/api/settings/signoz"),

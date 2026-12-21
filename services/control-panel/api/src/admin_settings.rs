@@ -1,3 +1,4 @@
+mod analysis_guidance;
 mod analysis_vocabulary;
 
 use crate::{
@@ -190,6 +191,10 @@ struct Payload {
 }
 pub fn routes() -> Router<AdminState> {
     Router::new()
+        .route(
+            "/admin/api/guidance/analysis-g",
+            get(analysis_guidance::read).put(analysis_guidance::update),
+        )
         .route("/admin/api/settings", get(settings).put(update))
         .route(
             "/admin/api/settings/grafana",

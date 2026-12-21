@@ -8,7 +8,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const ORIGIN: &str = "http://analysis-g-mcp-hand:8000";
+pub(super) const ORIGIN: &str = "http://analysis-g-mcp-hand:8000";
 const PATH: &str = "/internal/analysis-g/v1/vocabulary";
 const RESPONSE_LIMIT: usize = 2048;
 
@@ -33,7 +33,7 @@ pub struct Update {
     pub vocabulary: Vocabulary,
 }
 
-fn client(token: &ServiceToken) -> Result<Client, ApiError> {
+pub(super) fn client(token: &ServiceToken) -> Result<Client, ApiError> {
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,

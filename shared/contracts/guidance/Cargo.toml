@@ -1,0 +1,17 @@
+[package]
+name = "briareus-guidance"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[features]
+mcp = ["dep:rmcp", "dep:serde_json"]
+
+[dependencies]
+rmcp = { version = "=3.10.0", default-features = false, features = ["server"], optional = true }
+serde_json = { version = "1", optional = true }
+hex = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }

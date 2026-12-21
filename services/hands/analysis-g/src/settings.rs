@@ -106,6 +106,7 @@ async fn prepare_postgres(pool: &PgPool, initial: VocabularyMode) -> anyhow::Res
     } else {
         create_schema(&mut tx, initial).await?;
     }
+    crate::guidance::prepare(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -262,7 +263,7 @@ struct Management {
     update_guard: Arc<Mutex<()>>,
 }
 
-async fn authorize(
+pub(crate) async fn authorize(
     State(expected): State<Zeroizing<String>>,
     request: Request,
     next: Next,

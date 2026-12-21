@@ -470,6 +470,13 @@ async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<Gatew
     let telemetry = start_telemetry(config.telemetry).await?;
     let shutdown_guard = StartupTelemetryGuard(Some(telemetry.clone()));
     let auth = prepare_gateway_auth(runtime.mode, config.identity, &telemetry)?;
+    let guidance = config.private_identity.as_ref().and_then(|private| {
+        briareus_guidance::Authority::new(
+            &private.service_token,
+            &config.directory.environment,
+            "analysis-g",
+        )
+    });
     let directory = build_gateway_directory(config.directory)?;
     let security = prepare_gateway_security(
         &runtime,
@@ -479,7 +486,8 @@ async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<Gatew
         &telemetry,
     )
     .await?;
-    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_capture)?;
+    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_capture)?
+        .with_guidance(guidance);
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());
     let launch = GatewayLaunch::new(runtime, config.commit, config.websocket_max_bytes);
     Ok(launch.finish(dependencies, telemetry, shutdown_guard))

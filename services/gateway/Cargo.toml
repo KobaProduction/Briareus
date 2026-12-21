@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+briareus-guidance = { path = "../../shared/contracts/guidance" }
 rand = "=0.8.8"
 briareus-skills-contracts = { path = "../../shared/contracts/skills" }
 briareus-telemetry = { path = "../../shared/telemetry" }

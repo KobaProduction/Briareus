@@ -6,6 +6,7 @@ mod catalog;
 mod confidence;
 mod config;
 mod families;
+mod guidance;
 mod hashes;
 mod mcp;
 mod operations;

@@ -1,6 +1,7 @@
 //! Semantic projection of the Ghidra MCP catalog. No Java descriptors here.
 use std::{collections::BTreeMap, sync::Arc};
 
+use briareus_guidance::help;
 use rmcp::{ErrorData, model::Tool};
 use serde_json::{Map, Value, json};
 
@@ -602,6 +603,20 @@ impl Catalog {
             return Err(invalid());
         }
         Self::insert_diagnostics(&mut entries, mode)?;
+        for tool in [help::tool(), help::first_tool()] {
+            let name = tool.name.to_string();
+            let entry = CatalogEntry {
+                tool,
+                native_name: String::new(),
+                group: None,
+                mode,
+                arguments: BTreeMap::new(),
+                variants: None,
+            };
+            if entries.insert(name, entry).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok(Self(Arc::new(entries), mode))
     }
 
@@ -943,7 +958,13 @@ impl Catalog {
         self.0.get(name)
     }
     pub fn tools(&self) -> Vec<Tool> {
-        self.0.values().map(|e| e.tool.clone()).collect()
+        // Tools-only clients may show just the first few entries.
+        self.0
+            .get(help::FIRST)
+            .into_iter()
+            .chain(self.0.values().filter(|e| e.tool.name != help::FIRST))
+            .map(|e| e.tool.clone())
+            .collect()
     }
     // Projected discovery describes the public catalog, never worker state.
     pub fn groups(&self) -> Value {
@@ -1053,18 +1074,69 @@ impl Catalog {
     }
 
     fn tool_help(&self, arguments: &Arguments) -> Result<Value, ErrorData> {
-        let name = Self::subject(arguments)?;
+        let operation = arguments
+            .get("operation")
+            .map(|value| value.as_str().ok_or_else(Self::catalog_query_error))
+            .transpose()?;
+        self.help_for(Self::subject(arguments)?, operation)
+    }
+
+    pub fn help_for(&self, name: &str, operation: Option<&str>) -> Result<Value, ErrorData> {
         if name.len() > 128 {
             return Err(Self::catalog_query_error());
         }
         let entry = self.get(name).ok_or_else(Self::catalog_query_error)?;
         if let Some(variants) = &entry.variants {
-            return self.family_help(entry, variants, arguments);
+            return self.family_help(entry, variants, operation);
         }
-        if arguments.contains_key("operation") {
+        if operation.is_some() {
             return Err(Self::catalog_query_error());
         }
         Ok(self.tool_metadata_help(entry))
+    }
+
+    pub fn guidance_tools(&self) -> Vec<briareus_guidance::instructions::ToolChoice> {
+        self.0
+            .iter()
+            .map(
+                |(name, entry)| briareus_guidance::instructions::ToolChoice {
+                    name: name.clone(),
+                    operations: entry
+                        .variants
+                        .as_ref()
+                        .map(|v| v.keys().cloned().collect())
+                        .unwrap_or_default(),
+                },
+            )
+            .collect()
+    }
+
+    pub fn guidance_targets(
+        &self,
+        tool: Option<&str>,
+        operation: Option<&str>,
+    ) -> Result<Vec<String>, ErrorData> {
+        let mut keys = vec![String::new()];
+        if let Some(name) = tool {
+            let entry = self.get(name).ok_or_else(Self::catalog_query_error)?;
+            let id = if entry.native_name.is_empty() {
+                name
+            } else {
+                &entry.native_name
+            };
+            keys.push(format!("tool:{id}"));
+            if let Some(op) = operation {
+                let variant = entry
+                    .variants
+                    .as_ref()
+                    .and_then(|v| v.get(op))
+                    .ok_or_else(Self::catalog_query_error)?;
+                keys.push(format!("operation:{}", variant.native_name));
+            }
+        } else if operation.is_some() {
+            return Err(Self::catalog_query_error());
+        }
+        Ok(keys)
     }
 
     fn tool_metadata_help(&self, entry: &CatalogEntry) -> Value {
@@ -1074,11 +1146,15 @@ impl Catalog {
         } else {
             "ghidra"
         };
-        let id =
-            synthetic_operation_id(native).or_else(|| operations::known(native).map(|op| op.id));
+        let id = if native.is_empty() {
+            Some(entry.tool.name.as_ref())
+        } else {
+            synthetic_operation_id(native).or_else(|| operations::known(native).map(|op| op.id))
+        };
+        let effect = semantic_effect(native);
         json!({"name":entry.tool.name,"description":entry.tool.description,
             "input_schema":entry.tool.input_schema.as_ref(),"owner":owner,
-            "effect":semantic_effect(native),"vocabulary":self.1.as_str(),
+            "effect":effect,"vocabulary":self.1.as_str(),
             "operation_id":id})
     }
 
@@ -1086,15 +1162,14 @@ impl Catalog {
         &self,
         family: &CatalogEntry,
         variants: &BTreeMap<String, CatalogEntry>,
-        arguments: &Arguments,
+        operation: Option<&str>,
     ) -> Result<Value, ErrorData> {
-        let Some(operation) = arguments.get("operation") else {
+        let Some(operation) = operation else {
             let names: Vec<_> = variants.keys().collect();
             return Ok(json!({"name":family.tool.name,"owner":"ghidra",
                 "vocabulary":self.1.as_str(),"operations":names,
                 "help":"Pass operation for its input schema and declared effect."}));
         };
-        let operation = operation.as_str().ok_or_else(Self::catalog_query_error)?;
         let entry = variants
             .get(operation)
             .ok_or_else(Self::catalog_query_error)?;
@@ -1448,7 +1523,7 @@ pub(crate) mod tests {
         let known = catalog
             .tools()
             .into_iter()
-            .find(|tool| tool.name.as_ref() != "diagnostics")
+            .find(|tool| !matches!(tool.name.as_ref(), "diagnostics" | help::TOOL | help::FIRST))
             .unwrap()
             .name
             .to_string();
@@ -1475,7 +1550,7 @@ pub(crate) mod tests {
             tools.push(native_tool(name, "utility", json!({}), json!([])));
         }
         let catalog = Catalog::new(tools).unwrap();
-        assert_eq!(catalog.tools().len(), 2);
+        assert_eq!(catalog.tools().len(), 4);
         assert!(catalog.get("diagnostics").is_some());
         for name in names {
             assert!(catalog.get(name).is_none());
@@ -1510,7 +1585,7 @@ pub(crate) mod tests {
         let standard = project_metadata_catalog(VocabularyMode::Standard);
         let c = &command.get("diagnostics").unwrap().tool;
         let s = &standard.get("diagnostics").unwrap().tool;
-        assert_eq!(command.tools().len(), 2);
+        assert_eq!(command.tools().len(), 4);
         assert_eq!(command.tools().len(), standard.tools().len());
         assert_eq!(c.input_schema, s.input_schema);
         assert_eq!(c.name, s.name);
@@ -1801,7 +1876,7 @@ pub(crate) mod tests {
             .map(|name| native_tool(name, "jobs", json!({}), json!([])))
             .collect();
         let catalog = Catalog::new(tools).unwrap();
-        assert_eq!(catalog.tools().len(), 2);
+        assert_eq!(catalog.tools().len(), 4);
         assert!(catalog.get("start_managed_script_job").is_some());
         for name in names {
             assert!(catalog.get(name).is_none());
@@ -1864,7 +1939,7 @@ pub(crate) mod tests {
         let catalog = Catalog::new(vec![known, extra]).unwrap();
         assert!(catalog.get("new_unreviewed_native_method").is_none());
         assert!(catalog.get("action_behavior").is_some());
-        assert_eq!(catalog.tools().len(), 2);
+        assert_eq!(catalog.tools().len(), 4);
     }
 
     #[test]

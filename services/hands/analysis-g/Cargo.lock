@@ -172,6 +172,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "briareus-guidance",
  "briareus-hand-core",
  "briareus-mcp-runtime",
  "briareus-service-catalog",
@@ -185,6 +186,18 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "briareus-guidance"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]

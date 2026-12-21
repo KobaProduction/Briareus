@@ -190,6 +190,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "briareus-guidance",
  "briareus-oidc-verifier-rs",
  "briareus-service-catalog",
  "briareus-service-discovery-rs",
@@ -216,6 +217,16 @@ dependencies = [
  "tower",
  "url",
  "yaml-rust2",
+]
+
+[[package]]
+name = "briareus-guidance"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac 0.13.0",
+ "serde",
+ "sha2 0.11.1",
 ]
 
 [[package]]

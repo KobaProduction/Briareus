@@ -1,6 +1,10 @@
 # Restricted context: only native gateway and its explicit shared crates.
 **
 !shared/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/contracts/
 !shared/contracts/skills/
 !shared/contracts/skills/Cargo.toml

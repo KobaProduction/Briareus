@@ -44,6 +44,7 @@ struct ProviderSurface {
 }
 
 struct RequestAuthority {
+    guidance: Option<header::HeaderValue>,
     owner: SessionOwner,
     method: Method,
     deadline: Instant,
@@ -238,6 +239,7 @@ pub struct McpGateway {
     audit_telemetry: GatewayTelemetry,
     audit_journal: AuditJournal,
     details: detail::DetailStore,
+    guidance: Option<briareus_guidance::Authority>,
 }
 
 fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
@@ -483,6 +485,7 @@ fn request_authority(
         return Err(Box::new(StatusCode::METHOD_NOT_ALLOWED.into_response()));
     }
     Ok(RequestAuthority {
+        guidance: None,
         owner,
         method: method.clone(),
         deadline,
@@ -660,7 +663,31 @@ impl McpGateway {
             audit_telemetry: GatewayTelemetry::default(),
             audit_journal,
             details: Default::default(),
+            guidance: None,
         })
+    }
+
+    pub(crate) fn with_guidance(mut self, signer: Option<briareus_guidance::Authority>) -> Self {
+        self.guidance = signer;
+        self
+    }
+
+    fn guidance_header(
+        &self,
+        principal: &VerifiedPrincipal,
+        service: &str,
+        method: &Method,
+    ) -> Option<header::HeaderValue> {
+        if service != "analysis-g" || *method != Method::POST {
+            return None;
+        }
+        let proof = self
+            .guidance
+            .as_ref()?
+            .issue(&principal.subject, principal.expires_at)?;
+        let mut header = header::HeaderValue::from_str(&proof).ok()?;
+        header.set_sensitive(true);
+        Some(header)
     }
 
     pub(crate) fn with_details(
@@ -797,10 +824,14 @@ impl McpGateway {
         body: Body,
         audit: &Option<AuditTap>,
     ) -> reqwest::RequestBuilder {
+        let mut headers = transport_headers(&parts.headers);
+        if let Some(proof) = &admission.authority.guidance {
+            headers.insert(briareus_guidance::HEADER, proof.clone());
+        }
         self.outbound_request(OutboundRequest {
             method: admission.authority.method.clone(),
             target: admission.surface.target.clone(),
-            headers: transport_headers(&parts.headers),
+            headers,
             body,
             observer: audit.as_ref().map(AuditTap::observer),
             journal: self.audit_journal.clone(),
@@ -877,12 +908,14 @@ impl McpGateway {
         principal: &VerifiedPrincipal,
         request: Request<Body>,
     ) -> Result<(ExchangeAdmission, Request<Body>), Response> {
-        let (authority, permit) = self
+        let (mut authority, permit) = self
             .authority_and_permit(principal, &request)
             .map_err(|response| *response)?;
         let (surface, request) = self
             .admit_request_surface(service, backend_url, request, &authority)
             .await?;
+        authority.guidance =
+            self.guidance_header(principal, &surface.service_id, &authority.method);
         let ticket = self
             .begin_audit(&surface.service_id, principal, &authority.method)
             .await?;

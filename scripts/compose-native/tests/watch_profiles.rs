@@ -32,6 +32,7 @@ const FILE_CASES: &[(&str, usize)] = &[
     ("shared/provider-accounts/src/lib.rs", 6),
     ("shared/contracts/grafana/Cargo.toml", 2),
     ("shared/contracts/skills/src/lib.rs", 3),
+    ("shared/contracts/guidance/src/help.rs", 3),
     ("shared/services/catalog/src/new.rs", 2),
     ("shared/mcp-runtime/README.md", 0),
     ("shared/mcp-runtime/src/some_secrets/src.rs", 15),

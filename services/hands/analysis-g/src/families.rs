@@ -714,19 +714,19 @@ mod tests {
             .lines()
             .filter(|name| group(name).is_some())
             .collect();
-        assert_eq!(inventory.lines().count(), 251);
-        assert_eq!(grouped.len(), 221);
-        assert_eq!(grouped.len() + private.len(), 251);
+        assert_eq!(inventory.lines().count(), 252);
+        assert_eq!(grouped.len(), 222);
+        assert_eq!(grouped.len() + private.len(), 252);
         let unique: std::collections::BTreeSet<_> =
             grouped.iter().chain(private.iter()).copied().collect();
-        assert_eq!(unique.len(), 251);
+        assert_eq!(unique.len(), 252);
     }
 
     #[test]
     fn compact_public_family_inventory_is_below_80_without_dynamic_publish() {
         let mapping = checked_mapping().unwrap();
         let groups: std::collections::BTreeSet<_> = mapping.values().copied().collect();
-        assert_eq!(groups.len(), 53);
+        assert_eq!(groups.len(), 54);
         assert!(groups.len() + 12 < 80);
         assert_eq!(
             group("start_cross_project_copy_job"),

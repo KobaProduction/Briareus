@@ -83,6 +83,7 @@ fn vocabulary_router(backend: Backend) -> axum::Router {
     let handler = Analyzer {
         backend,
         telemetry: fixture_telemetry(),
+        guidance: Default::default(),
     };
     private_mcp_router(
         handler,
@@ -142,6 +143,10 @@ async fn metadata_help(wire: &WireFixture, alias: &str, old: &str) -> (CatalogMe
         .structured("diagnostics", json!({"topic":"help","subject":alias}))
         .await;
     assert_eq!(help["input_schema"], json!(tool.input_schema.as_ref()));
+    assert_eq!(
+        wire.structured("get_help", json!({"tool":alias})).await,
+        help
+    );
     let stale = wire
         .structured("diagnostics", json!({"topic":"check","subject":old}))
         .await;
@@ -235,7 +240,7 @@ async fn fixture_page_signature(wire: &WireFixture) -> Value {
     let page = peer.list_tools(None).await.unwrap();
     assert!(page.next_cursor.is_none());
     assert_eq!(page.tools, peer.list_all_tools().await.unwrap());
-    assert_eq!(page.tools.len(), 5);
+    assert_eq!(page.tools.len(), 7);
     let diagnostics = page
         .tools
         .iter()

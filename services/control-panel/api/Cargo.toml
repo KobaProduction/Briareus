@@ -14,6 +14,7 @@ path = "src/bin/local_ui_dev.rs"
 required-features = ["local-ui-dev"]
 
 [dependencies]
+briareus-guidance = { path = "../../../shared/contracts/guidance" }
 tower = { version = "0.5", features = ["util"], optional = true }
 briareus-grafana-policy = { path = "../../../shared/contracts/grafana" }
 briareus-provider-accounts = { path = "../../../shared/provider-accounts" }

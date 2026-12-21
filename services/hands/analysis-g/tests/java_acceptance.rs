@@ -92,6 +92,66 @@ impl JavaMcpClient {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated local Analyzer-G, Ghidra Hand and Java worker with project storage"]
+async fn real_java_project_rename() {
+    let client = JavaMcpClient::connect(JavaEndpoint::AnalyzerG).await;
+    let name = format!("test-rename-{}", Uuid::new_v4());
+    let new_name = format!("{name}-new");
+    let created = client
+        .call(
+            "project_create",
+            json!({"operation":"create_project","name":name}),
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+    let request = json!({"operation":"rename_project","project_id":id,"new_name":new_name});
+    client.expect_error("project_rename", request.clone()).await;
+    client
+        .call(
+            "project_session",
+            json!({"operation":"close_project","project_id":id}),
+        )
+        .await;
+    client
+        .expect_error(
+            "project_rename",
+            json!({"operation":"rename_project","project_id":id,"new_name":"../invalid"}),
+        )
+        .await;
+    let renamed = client.call("project_rename", request).await;
+    assert_eq!(renamed["previous_project_id"], id);
+    assert_eq!(renamed["name"], new_name);
+    let next = renamed["project_id"].as_str().unwrap();
+    assert_ne!(next, id);
+    client
+        .expect_error(
+            "project_session",
+            json!({"operation":"open_project","project_id":id}),
+        )
+        .await;
+    client
+        .call(
+            "project_session",
+            json!({"operation":"open_project","project_id":next}),
+        )
+        .await;
+    let info = client
+        .call(
+            "project_read",
+            json!({"operation":"get_project_info","project_id":next}),
+        )
+        .await;
+    assert_eq!(info["project_name"], new_name);
+    client
+        .call(
+            "project_delete",
+            json!({"operation":"delete_project","project_id":next}),
+        )
+        .await;
+    client.close().await;
+}
+
 struct JavaFixture {
     client: JavaMcpClient,
     tools: Vec<Tool>,

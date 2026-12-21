@@ -675,6 +675,32 @@ async fn retired_calls_routes_are_unavailable(f: &Fixture) {
     }
 }
 #[tokio::test]
+async fn guidance_requires_panel_session_and_rejects_developer_edits() {
+    let f = Fixture::start().await;
+    let path = "/guidance/analysis-g";
+    let update = json!({"expected_revision":0,"entries":[]});
+    for method in [reqwest::Method::GET, reqwest::Method::PUT] {
+        let response = f.req(method, path).json(&update).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let url = format!("{}{API}{path}", f.base);
+    for field in ["developer", "subject", "owner_key", "guide", "instructions"] {
+        let mut bad = update.clone();
+        bad[field] = json!("overwrite");
+        let response = f
+            .http
+            .put(&url)
+            .bearer_auth(SKILL_PANEL_TOKEN)
+            .header("Origin", ORIGIN)
+            .json(&bad)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test]
 async fn retired_panel_audit_topic_is_rejected() {
     let f = Fixture::start().await;
     let mut ws = f.ws(TOKEN).await;

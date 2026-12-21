@@ -129,6 +129,49 @@ Production uses the existing node PostgreSQL service, with
 `analysis_g` schema. The explicit local fixture mode is unavailable in
 production; no silent database fallback or privileged Java change occurs.
 
+### Help in ChatGPT and other MCP clients
+
+Call `read_skill_first({})` before using Analyzer-G. This ordinary read-only
+MCP tool returns the bundled [agent guide](src/guidance/SKILL.md) and enabled
+personal defaults. It works even when a client does not display inline skills.
+Server instructions recommend this call. Clients decide whether to make it.
+The static guide is also available via `resources/read` at
+`skill://analyzer-g/SKILL.md` and via `get_help({})`.
+
+Use `get_help({"tool":"project_session"})` for the currently published variants,
+then `get_help({"tool":"project_session","operation":"close_project"})` for
+the exact input schema, description, owner and effect. Lookups use the same
+public catalog and vocabulary as legacy `diagnostics` help. A lookup can
+refresh the inventory and never dispatches the operation being described.
+
+### Personal guidance
+
+In Control Panel, open Analyzer-G and select the whole service, a tool or a
+specific operation. **Developer** displays the startup instructions, the
+bundled guide and any matching description. These come from code and are
+read-only. **User** lets the signed-in user add, reorder, disable or delete
+personal prompts and hints for that selection. Only a browser session can
+save changes through Control Panel. No MCP tool can edit either profile.
+
+For example, select `firmware_read` and `get_firmware_guid_relations` and add a
+hint asking for the source of each relationship. When looking up that operation,
+`get_help` and legacy `diagnostics` help return enabled entries in order from
+general preferences to tool and operation preferences. The storage keys use
+stable operation IDs. Guidance grants no permissions. Never include secrets.
+
+Saving replaces the selected list using its revision. On a conflict, copy any
+unsaved edits before reloading and merging. Each selection allows eight
+entries with 96 bytes per name, 4096 bytes per body and 8192 bytes of combined
+text.
+
+Analyzer-G persists personal preferences and a metadata-only change journal
+in its PostgreSQL schema. Gateway and Analyzer-G must use the same environment
+and service token. The Control Panel API authenticates to the private settings
+route with the service token and derives the owner from the signed-in session.
+Without a verified caller only the static guide and catalog are available.
+Public schemas, resources and server instructions never contain personal text.
+Refresh the client's tool inventory after deployment.
+
 Read-only catalog and capability inspection is exposed through
 `diagnostics(topic, subject?, operation?, project_id?, limit?)`. Arguments
 are topic-specific:

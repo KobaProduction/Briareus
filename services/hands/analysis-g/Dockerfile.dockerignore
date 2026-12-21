@@ -1,6 +1,11 @@
 # Only the Analyzer-G native owner and explicitly consumed shared Rust crates.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/telemetry/
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/

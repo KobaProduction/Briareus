@@ -23,9 +23,18 @@ fn private_router(
     backend: Backend,
     telemetry: Telemetry,
 ) -> anyhow::Result<Router> {
-    let management = management_router(&options, &backend)?;
     let enabled = telemetry.enabled();
-    let handler = Analyzer { backend, telemetry };
+    let guidance = crate::guidance::Guidance::new(
+        &options.settings,
+        &options.service_token,
+        &options.environment,
+    );
+    let management = management_router(&options, &backend, &guidance)?;
+    let handler = Analyzer {
+        backend,
+        telemetry,
+        guidance,
+    };
     let router = private_mcp_router(
         handler,
         options.identity,
@@ -50,7 +59,11 @@ fn observability_snapshot(enabled: bool) -> axum::Json<serde_json::Value> {
     }))
 }
 
-fn management_router(options: &RouterOptions, backend: &Backend) -> anyhow::Result<Option<Router>> {
+fn management_router(
+    options: &RouterOptions,
+    backend: &Backend,
+    guidance: &crate::guidance::Guidance,
+) -> anyhow::Result<Option<Router>> {
     if options.service_token.is_empty() {
         anyhow::ensure!(
             options.environment.is_empty(),
@@ -61,7 +74,7 @@ fn management_router(options: &RouterOptions, backend: &Backend) -> anyhow::Resu
     options
         .settings
         .private_router(backend.clone(), &options.service_token)
-        .map(Some)
+        .map(|router| Some(router.merge(guidance.router(backend.clone(), &options.service_token))))
 }
 
 const CATALOG_READY_GRACE: Duration = Duration::from_secs(90);

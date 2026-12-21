@@ -1,6 +1,8 @@
 # Gateway; launch boundary is chosen by its Compose entrypoint.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
+COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/oidc-verifier/Cargo.toml shared/oidc-verifier/Cargo.toml

@@ -232,7 +232,7 @@ fn section_owner(section: &str) -> Option<&'static str> {
 }
 
 fn section_session_required(section: &str) -> bool {
-    matches!(section, "skills" | "appium")
+    matches!(section, "skills" | "appium" | "guidance")
 }
 
 fn authorized_admin_session(headers: &HeaderMap, section: &str) -> bool {

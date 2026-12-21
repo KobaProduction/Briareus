@@ -65,6 +65,20 @@ async fn fixture_close_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
     Json(json!({"success":true}))
 }
 
+async fn fixture_rename_project(
+    State(s): State<Arc<Fixture>>,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    let source = PathBuf::from(args["projectPath"].as_str().unwrap());
+    let name = args["newName"].as_str().unwrap();
+    let dest = source.with_file_name(format!("{name}.gpr"));
+    if !s.fail_delete {
+        std::fs::rename(source.with_extension("rep"), dest.with_extension("rep")).unwrap();
+        std::fs::rename(&source, &dest).unwrap();
+    }
+    Json(json!({"success":true,"name":name,"project_path":dest}))
+}
+
 async fn fixture_delete_project(
     State(s): State<Arc<Fixture>>,
     Json(args): Json<Value>,
@@ -85,6 +99,7 @@ fn lifecycle_fixture_router(state: Arc<Fixture>) -> Router {
         .route("/create_project", post(fixture_create_project))
         .route("/save_all_programs", get(fixture_save_all_programs))
         .route("/close_project", post(fixture_close_project))
+        .route("/rename_project", post(fixture_rename_project))
         .route("/delete_project", post(fixture_delete_project))
         .with_state(state)
 }
@@ -151,6 +166,60 @@ async fn orphaned_native_storage_cannot_be_overwritten() {
         std::os::unix::fs::symlink(&state.root, state.root.join("alias")).unwrap();
         assert!(pool.create_project("escape", "alias").await.is_err());
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn rename_checks_source_destination_and_replaces_the_route() {
+    let (_directory, state, pool, server) = setup(false).await;
+    let before = pool.create_project("test-old", "nested").await.unwrap();
+    let id = before["project_id"].as_str().unwrap();
+    let dir = state.root.join("nested");
+    std::fs::write(dir.join("test-old.rep/keep"), "saved").unwrap();
+    assert!(pool.rename_project(id, "test-new").await.is_err());
+    pool.close_project(id).await.unwrap();
+    std::fs::create_dir(dir.join("orphan.rep")).unwrap();
+    std::fs::write(dir.join("marker.gpr"), "other").unwrap();
+    for invalid in [
+        "test-old",
+        "orphan",
+        "marker",
+        "../outside",
+        "other/sub",
+        "bad.gpr",
+        "",
+    ] {
+        assert!(pool.rename_project(id, invalid).await.is_err());
+    }
+    let renamed = pool.rename_project(id, "test-new").await.unwrap();
+    assert_eq!(renamed["previous_project_id"], id);
+    let next = renamed["project_id"].as_str().unwrap();
+    assert_ne!(id, next);
+    assert_eq!(renamed["path"], dir.join("test-new.gpr").to_str().unwrap());
+    assert_eq!(
+        std::fs::read(dir.join("test-new.rep/keep")).unwrap(),
+        b"saved"
+    );
+    assert!(pool.session_info(id).await.is_err());
+    assert_eq!(
+        pool.session_info(next).await.unwrap()["session"],
+        "available"
+    );
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn rename_without_storage_readback_quarantines_the_worker() {
+    let (_directory, _, pool, server) = setup(true).await;
+    let before = pool.create_project("test-old", "").await.unwrap();
+    let id = before["project_id"].as_str().unwrap();
+    pool.close_project(id).await.unwrap();
+    assert!(matches!(
+        pool.rename_project(id, "test-new").await,
+        Err(EngineError::OutcomeUnknown)
+    ));
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "uncertain");
     server.abort();
 }
 

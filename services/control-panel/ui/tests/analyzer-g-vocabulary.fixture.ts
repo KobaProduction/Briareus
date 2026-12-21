@@ -1,5 +1,6 @@
 /** Render the real settings page against inert, same-page settings data. */
 import { createApp } from "vue"
+import type { GuidanceSelection, GuidanceUser } from "@/shared/api/settings"
 import "@/app/styles.css"
 
 const localOrigins = ["127.0.0.1", "localhost", "server-mcp-hand"]
@@ -42,6 +43,33 @@ settingsApi.updateAnalysisVocabulary = async (update) => {
   vocabulary = update.vocabulary
   revision += 1
   return { revision, vocabulary }
+}
+
+const profiles = new Map<string, GuidanceUser>()
+const profileKey = ({ tool, operation }: GuidanceSelection) => JSON.stringify([tool || "", operation || ""])
+const userFor = (selection: GuidanceSelection) => profiles.get(profileKey(selection)) ?? { revision: 0, entries: [] }
+settingsApi.analysisGuidance = async (selection) => ({
+  developer: {
+    instructions: "Call read_skill_first before using Analyzer-G.",
+    guide: "# Analyzer-G\n\nUse get_help for the exact operation schema.\n\nPersonal preferences are advisory.",
+    description: selection.operation || selection.tool || null,
+  },
+  user: userFor(selection),
+  tools: [
+    { name: "read_skill_first", operations: [] },
+    { name: "get_help", operations: [] },
+    { name: "firmware_read", operations: ["get_firmware_guid_relations"] },
+  ],
+})
+settingsApi.saveAnalysisGuidance = async (selection, expected, entries) => {
+  const current = userFor(selection)
+  if (expected !== current.revision || (scenario === "guidance-conflict" && expected === 0)) {
+    profiles.set(profileKey(selection), { ...current, revision: current.revision + 1 })
+    throw new ControlPanelApiError("Raw fixture conflict", "http", 409, "conflict", "fixture-409")
+  }
+  const user = { revision: expected + 1, entries: entries.map(entry => ({ ...entry })) }
+  profiles.set(profileKey(selection), user)
+  return user
 }
 
 const { i18n, setLocale } = await import("@/shared/i18n")

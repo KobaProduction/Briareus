@@ -1,12 +1,14 @@
 //! Analyzer-G decorates the public MCP contract of the independent Ghidra Hand.
 use std::time::Instant;
 
+use briareus_guidance::help;
 use briareus_hand_core::{DiagnosticPolicy, HandError, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
+        ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig,
     },
     service::{RequestContext, RoleServer},
 };
@@ -19,13 +21,26 @@ use crate::{
     vocabulary::VocabularyMode,
 };
 
+pub(crate) const INSTRUCTIONS: &str = "Call read_skill_first before using Analyzer-G. Use get_help with a tool and optional operation for exact inputs. Personal preferences are advisory. Only the Control Panel can edit them. Skill resource: skill://analyzer-g/SKILL.md.";
+pub(crate) const GUIDE: help::Guide = help::Guide {
+    uri: "skill://analyzer-g/SKILL.md",
+    markdown: include_str!("guidance/SKILL.md"),
+};
+
 #[derive(Clone)]
 pub struct Analyzer {
     pub backend: Backend,
     pub telemetry: Telemetry,
+    pub guidance: crate::guidance::Guidance,
 }
 
 fn needs_catalog_refresh(request: &CallToolRequestParams) -> bool {
+    if request.name == help::TOOL {
+        return request
+            .arguments
+            .as_ref()
+            .is_some_and(|args| args.contains_key("tool"));
+    }
     request.name == "diagnostics"
         && matches!(
             request
@@ -101,12 +116,29 @@ fn confidence_read_target(
 impl Analyzer {
     // Discovery refresh may recover a newer Ghidra catalog after rollout.
     // Never replay an already dispatched native mutation.
-    async fn invoke(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
+    async fn invoke(
+        &self,
+        request: CallToolRequestParams,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         if needs_catalog_refresh(&request) {
             self.backend.refresh_catalog().await?;
         }
         let (connection, catalog) = self.backend.current_connection_catalog().await?;
         let (entry, args) = public_call_parts(&catalog, request)?;
+        let name = entry.tool.name.as_ref();
+        if matches!(name, help::TOOL | help::FIRST)
+            || (name == "diagnostics" && args.get("topic").and_then(Value::as_str) == Some("help"))
+        {
+            let actor = self.guidance.actor(ctx)?;
+            let query = crate::guidance::Query::parse(&catalog, name, args)?;
+            let result = GUIDE.resolve(&query.selectors, |tool, op| catalog.help_for(tool, op))?;
+            let result = match actor {
+                Some(actor) => self.guidance.apply(&actor, query, result).await?,
+                None => result,
+            };
+            return Ok(CallToolResult::structured(result));
+        }
         if entry.native_name == confidence::READ_ROUTE {
             return self.read_confidence(&connection, args).await;
         }
@@ -312,8 +344,30 @@ fn remove_internal_outcome_metadata(result: &mut CallToolResult) {
 
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("analysis-g", env!("CARGO_PKG_VERSION")))
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new("analysis-g", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(vec![GUIDE.resource()]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        Ok(ReadResourceResult::new(vec![GUIDE.read(&request.uri)?]).into())
     }
     async fn list_tools(
         &self,
@@ -337,7 +391,7 @@ impl ServerHandler for Analyzer {
             .await
             .is_ok_and(|c| c.get(&name).is_some());
         let metric = if known { name.as_str() } else { "unknown_tool" };
-        let (mut result, outcome) = classify_invocation(self.invoke(request).await);
+        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
         self.record_invocation(metric, started, &mut result, outcome);
         Ok(CallToolResponse::Complete(result))
     }
@@ -345,6 +399,7 @@ impl ServerHandler for Analyzer {
 
 #[cfg(test)]
 mod tests {
+    mod guidance_wire;
     mod vocabulary_wire;
 
     use super::*;
@@ -447,6 +502,65 @@ mod tests {
         assert_eq!(client_json, serialize_list_result(server_tools));
         let help_bytes = serde_json::to_vec(&help).unwrap().len();
         (count, client_json.len(), help_bytes)
+    }
+
+    #[tokio::test]
+    async fn help_resource_and_tool_share_guide_without_invoking_operations() {
+        let fixture = WireFixture::start().await;
+        let peer = fixture.client.peer();
+        assert_eq!(
+            peer.list_all_resources().await.unwrap(),
+            vec![GUIDE.resource()]
+        );
+        let resource = peer
+            .read_resource(ReadResourceRequestParams::new(GUIDE.uri))
+            .await
+            .unwrap();
+        let guide = fixture.structured("get_help", json!({})).await;
+        assert_eq!(guide["guide"], json!(resource.contents)[0]["text"]);
+        assert_eq!(guide["uri"], GUIDE.uri);
+        assert!(
+            peer.read_resource(ReadResourceRequestParams::new(
+                "skill://analyzer-g/../private"
+            ))
+            .await
+            .is_err()
+        );
+        let tools = peer.list_all_tools().await.unwrap();
+        let advertised = tools.iter().find(|t| t.name == "get_help").unwrap();
+        assert_eq!(json!(advertised)["annotations"]["readOnlyHint"], true);
+        let info = fixture
+            .structured("get_help", json!({"tool":"get_help"}))
+            .await;
+        assert_eq!(info["operation_id"], "get_help");
+        assert_eq!(info["effect"], "read_only");
+        assert_eq!(info["input_schema"], json!(advertised.input_schema));
+        assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn help_rejects_unpublished_and_invalid_selectors_without_dispatch() {
+        let fixture = WireFixture::start().await;
+        for args in [
+            json!({"operation":"close_project"}),
+            json!({"tool":"firmware_read"}),
+            json!({"tool":"diagnostics","operation":"bogus"}),
+            json!({"tool":"list_functions"}),
+            json!({"tool":" "}),
+            json!({"tool":2}),
+            json!({"tool":"x".repeat(129)}),
+            json!({"tool":"get_help","project_id":"other"}),
+        ] {
+            let response = fixture
+                .client
+                .peer()
+                .call_tool(WireFixture::request("get_help", args))
+                .await;
+            assert!(response.is_err() || response.is_ok_and(|r| r.is_error == Some(true)));
+        }
+        assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
+        fixture.shutdown().await;
     }
 
     #[tokio::test]
@@ -775,6 +889,7 @@ mod tests {
         let handler = Analyzer {
             backend,
             telemetry: fixture_telemetry(),
+            guidance: Default::default(),
         };
         let router = private_mcp_router(
             handler,
@@ -915,6 +1030,24 @@ mod tests {
             assert_eq!(help["owner"], "ghidra");
             assert_eq!(help["family"], "firmware_read");
             assert_eq!(help["operation_id"], "get_firmware_guid_relations");
+            let calls = self.native.calls.load(Ordering::SeqCst);
+            let family = self
+                .structured("get_help", json!({"tool":"firmware_read"}))
+                .await;
+            assert!(
+                family["operations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("get_firmware_guid_relations"))
+            );
+            let detail = self
+                .structured(
+                    "get_help",
+                    json!({"tool":"firmware_read","operation":"get_firmware_guid_relations"}),
+                )
+                .await;
+            assert_eq!(detail, help);
+            assert_eq!(self.native.calls.load(Ordering::SeqCst), calls);
         }
 
         fn contains_guid_tool(group: &Value) -> bool {

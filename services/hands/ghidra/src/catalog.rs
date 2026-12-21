@@ -19,6 +19,7 @@ pub enum LocalTool {
     ReleaseSession,
     CreateProject,
     DeleteProject,
+    RenameProject,
     SetWorkerEnabled,
     ClearWorkerQueue,
     SessionSettings,
@@ -912,12 +913,23 @@ const SESSION_SETTINGS_SPECS: &[ToolSpec] = &[
     ),
 ];
 
+const RENAME_SPEC: &[ToolSpec] = &[(
+    LocalTool::RenameProject,
+    "rename_project",
+    "Rename a closed project in its existing folder. Use the returned project_id for subsequent calls. Existing destinations are refused.",
+    &[("project_id", "string", true), ("new_name", "string", true)],
+)];
+
 const STORAGE_NATIVE_ROUTES: &[(&str, &[(&str, &str)])] = &[
     (
         "/create_project",
         &[("name", "string"), ("parentDir", "string")],
     ),
     ("/delete_project", &[("projectPath", "string")]),
+    (
+        "/rename_project",
+        &[("projectPath", "string"), ("newName", "string")],
+    ),
 ];
 
 fn matches_storage_route(tool: &NativeTool, params: &[(&str, &str)]) -> bool {
@@ -940,6 +952,10 @@ fn include_storage_contract(
             .iter()
             .filter(|tool| tool.path == path)
             .collect::<Vec<_>>();
+        // Keep older workers usable, without advertising rename until Java supports it.
+        if path == "/rename_project" && found.is_empty() {
+            continue;
+        }
         let [tool] = found.as_slice() else {
             return Err(EngineError::InvalidResponse);
         };
@@ -971,6 +987,9 @@ fn local_catalog_entries(
     }
     if flags.storage {
         add_catalog_specs(&mut entries, STORAGE_SPECS);
+        if contract.contains_key("/rename_project") {
+            add_catalog_specs(&mut entries, RENAME_SPEC);
+        }
     }
     if flags.supervisor {
         add_catalog_specs(&mut entries, SUPERVISOR_SPECS);

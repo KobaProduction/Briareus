@@ -839,6 +839,15 @@ impl Ghidra {
                     )
                     .await
             }
+            LocalTool::RenameProject => {
+                local_args(args, &["project_id", "new_name"])?;
+                self.projects
+                    .rename_project(
+                        string_arg(args, "project_id", true)?,
+                        string_arg(args, "new_name", true)?,
+                    )
+                    .await
+            }
             LocalTool::DeleteProject => {
                 local_args(args, &["project_id"])?;
                 self.projects
@@ -925,9 +934,10 @@ impl Ghidra {
 
     async fn action_misc(&self, kind: LocalTool, args: &Arguments) -> Result<Value, EngineError> {
         match kind {
-            LocalTool::CreateProject | LocalTool::DeleteProject | LocalTool::ReleaseSession => {
-                self.project_mutation_misc(kind, args).await
-            }
+            LocalTool::CreateProject
+            | LocalTool::DeleteProject
+            | LocalTool::RenameProject
+            | LocalTool::ReleaseSession => self.project_mutation_misc(kind, args).await,
             LocalTool::ListProjects
             | LocalTool::OpenProject
             | LocalTool::CloseProject

@@ -203,6 +203,7 @@ remove_semantic_relation
 remove_struct_field
 rename_data_type
 rename_function
+rename_project
 rename_symbol
 rename_variables
 resize_struct

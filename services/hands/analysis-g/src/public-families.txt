@@ -180,6 +180,7 @@ remove_semantic_relation reference_delete
 remove_struct_field type_edit
 rename_data_type type_edit
 rename_function function_edit
+rename_project project_rename
 rename_symbol annotation_bookmark_write
 rename_variables function_edit
 resize_struct type_edit
