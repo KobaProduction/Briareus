@@ -233,7 +233,13 @@ fn docker_context_contains_only_native_source() {
     let recipe = fs::read_to_string(gateway().join("Dockerfile")).unwrap();
     let ignored = fs::read_to_string(gateway().join("Dockerfile.dockerignore")).unwrap();
     assert!(recipe.contains("USER 10001:10001"));
-    assert!(recipe.contains("cargo build --release --locked"));
+    assert!(recipe.lines().any(|line| {
+        let Some((_, arguments)) = line.split_once("cargo build ") else {
+            return false;
+        };
+        let flags: Vec<_> = arguments.split_whitespace().collect();
+        flags.contains(&"--release") && flags.contains(&"--locked")
+    }));
     assert!(ignored.contains("**/target/**"));
     for line in recipe.lines() {
         assert_docker_copy_inputs(line);

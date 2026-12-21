@@ -34,7 +34,8 @@ jobs:
         with:
           bun-version: '1.4.2'
       - run: bun install --frozen-lockfile
-      - run: bun test
+      # Fixtures replace browser globals. Keep Vue feature detection local to each test file.
+      - run: bun test --isolate
       - name: Typecheck isolated native CDP browser fixtures
         run: >-
           ./node_modules/.bin/tsc --noEmit --strict --target ES2022
