@@ -192,27 +192,6 @@ impl Binding {
     }
 }
 
-#[cfg(test)]
-mod retention {
-    use super::*;
-    #[tokio::test]
-    async fn detail_expired_and_displaced_entries_are_not_readable() {
-        let config = r#"{"node":"fixture-node","service":"fixture","tools":["list_fixture"]}"#;
-        let store = DetailStore::configure("fixture-node", Some(config)).unwrap();
-        for id in 0..=MAX_ENTRIES as u64 {
-            store
-                .bind("fixture", id)
-                .unwrap()
-                .request("list_fixture", &json!({}));
-        }
-        assert_eq!(store.lookup(0)["request"]["state"], "not_recorded");
-        assert_eq!(store.lookup(1)["request"]["state"], "recorded");
-        let cache = store.0.as_ref().unwrap();
-        cache.entries.lock().unwrap()[0].until = Instant::now();
-        assert_eq!(store.lookup(1)["request"]["state"], "not_recorded");
-    }
-}
-
 pub(super) struct ResponseCapture {
     bytes: Option<Vec<u8>>,
     mode: WireMode,
@@ -250,5 +229,26 @@ impl ResponseCapture {
         if let Some(value) = value {
             self.binding.result(value);
         }
+    }
+}
+
+#[cfg(test)]
+mod retention {
+    use super::*;
+    #[tokio::test]
+    async fn detail_expired_and_displaced_entries_are_not_readable() {
+        let config = r#"{"node":"fixture-node","service":"fixture","tools":["list_fixture"]}"#;
+        let store = DetailStore::configure("fixture-node", Some(config)).unwrap();
+        for id in 0..=MAX_ENTRIES as u64 {
+            store
+                .bind("fixture", id)
+                .unwrap()
+                .request("list_fixture", &json!({}));
+        }
+        assert_eq!(store.lookup(0)["request"]["state"], "not_recorded");
+        assert_eq!(store.lookup(1)["request"]["state"], "recorded");
+        let cache = store.0.as_ref().unwrap();
+        cache.entries.lock().unwrap()[0].until = Instant::now();
+        assert_eq!(store.lookup(1)["request"]["state"], "not_recorded");
     }
 }
