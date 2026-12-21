@@ -202,7 +202,8 @@ of the folder inventory; `reanalyze=true` explicitly reruns analysis.
 
 After a confirmed successful native relation job,
 `get_firmware_dependency_closure(project_id, job_id, roots)` traverses
-the exact directed saved pair checkpoints for selected root program paths.
+the saved directed dependencies for selected root program paths. Both
+native source receipts and historical pair checkpoints remain readable.
 It separates explicit native import reachability from conditional typed
 producer-consumer reachability. Shared GUIDs and DEPEX/ordering candidates
 are not traversed as mandatory dependencies. The returned paths can also
@@ -255,18 +256,22 @@ the graph digest, and refreshes
 previous pairs that no longer match. Choose the scope for a single
 firmware version; native imported-program relations exclude distinct
 container identities. Bounds or incomplete evidence prevent a complete
-candidate-pass result. A compact directed bitset plan covers the full
-512-program scope without a 1,024-pair planning cutoff. The separate
-relation-count budget and per-pair native persistence remain in force.
+candidate-pass result. The headless Ghidra MCP owner builds the
+directed plan for up to 512 programs, checks previous targets and keeps
+a temporary cache of evidence. Its worker pool compares targets in parallel.
+The owner saves each source once and reopens it to verify every map digest.
+Cancellation takes effect between sources. A single-use cursor expires
+after 15 idle minutes. A failed write is never replayed automatically.
 
-With the exact native batch contract, a single project owner groups up to
-32 targets per source. Native compute workers read saved targets in parallel.
-Only the owner writes the source, then closes and reopens it once per group
-to verify every digest before publishing the ordered pair receipts. The
-progress fields `link_batches` and `link_workers_peak` report verified groups
-and peak configured group width. Cancellation takes effect between groups.
-Older engines keep the two-program path. A batch failure never triggers
-automatic replay through the older route.
+The Hand passes the selected scope and verified service evidence digests
+to `/run_firmware_relations`. Engines without this contract do not advertise
+managed linking. Each `firmware_source_verified` checkpoint retains one
+source digest and ordered triples of target index, import count and service
+count (-1 for unavailable evidence). Indices use lexicographically sorted
+scope paths. Native Program maps retain the full evidence. The graph has
+no cumulative relation-count cutoff. The journal byte ceiling still protects
+the connector's memory. `link_batches` and `link_workers_peak` report
+verified native groups and peak configured group width.
 
 Running linked jobs append NDJSON under the exclusive journal lock. Keep
 the active `.job-events-<uuid>.tmp` file with its JSON header. On restart
@@ -304,7 +309,7 @@ and journal for the affected programs. For isolated typing, table or GUID
 conflicts, `analysis_outcome=completed_with_warnings` preserves the partial
 state. `manual_review` shows up to 64 recorded items with reasons, addresses
 when available and the count of omitted objects. Older jobs can have fewer
-examples. A retained, intact journal with all pair receipts allows reading
+examples. A retained, intact journal with complete relation receipts allows reading
 verified relationships with `read_only_partial_graph=true`. These results
 cannot select a new job or prove that missing dependencies are absent.
 Incomplete GUID inventory still permits later

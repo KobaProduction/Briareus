@@ -46,7 +46,7 @@ struct Model {
     guid_links: BTreeMap<(String, String), u64>,
     guid_readbacks: usize,
     block_second_decompile: bool,
-    service_links: BTreeMap<(String, String), u64>,
+    relation_plan: Option<(Uuid, Vec<String>, usize, bool)>,
     service_readbacks: usize,
     firmware_stage_calls: usize,
     firmware_cleanup_calls: usize,
@@ -725,78 +725,75 @@ async fn fixture_recover_evidenced_functions(
     )
 }
 
-fn prior_relation_targets<'a>(
-    links: &'a BTreeMap<(String, String), u64>,
-    path: &str,
-) -> Vec<&'a String> {
-    links
-        .iter()
-        .filter(|((source, _), n)| source == path && **n > 0)
-        .map(|((_, target), _)| target)
-        .collect()
-}
-
-async fn fixture_collect_firmware_guid_evidence(
+async fn fixture_run_firmware_relations(
     State(s): State<Arc<Fixture>>,
-    Query(q): Query<BTreeMap<String, String>>,
-) -> Json<Value> {
-    let mut model = s.model.lock().await;
-    model.inventory_reads += 1;
-    let path = &q["program"];
-    assert_eq!(model.opened.as_ref(), Some(path));
-    let observations = if model.guid_overlap {
-        json!([{"guid":"12345678-1234-1234-1234-123456789abc","evidence_kind":"defined_efi_guid"}])
-    } else {
-        json!([])
-    };
-    Json(
-        json!({"success":true,"complete":!(model.incomplete_guid_inventory && model.inventory_reads==1),"scope_sha256":q["scope_sha256"],
-        "program_identity":guid_identity(path),"observations":observations,
-        "evidence_kind":"defined_efi_guid",
-        "previous_targets":prior_relation_targets(&model.guid_links, path),
-        "previous_service_targets":prior_relation_targets(&model.service_links, path),
-        "bound_targets":[]}),
-    )
-}
-
-async fn fixture_link_firmware_guid_candidates(
-    State(s): State<Arc<Fixture>>,
-    Query(q): Query<BTreeMap<String, String>>,
     Json(args): Json<Value>,
 ) -> Json<Value> {
     let mut m = s.model.lock().await;
-    let a = &q["program"];
-    let b = &q["target_program"];
-    assert_eq!(m.opened.as_ref(), Some(a));
-    assert_eq!(m.target_open.as_ref(), Some(b));
-    assert_eq!(args["dry_run"], false);
-    let count = u64::from(m.guid_overlap);
-    let old = m
-        .guid_links
-        .insert((a.clone(), b.clone()), count)
-        .unwrap_or(0);
-    Json(
-        json!({"success":true,"dry_run":false,"changed":old!=count,"kind":"candidate_guid_match",
-                "resolved_calls":0,"scope_sha256":args["scope_sha256"],"source_identity":guid_identity(a),
-                "target_identity":guid_identity(b),"relation_count":count,"relation_sha256":guid_digest(count)}),
-    )
+    assert!(m.opened.is_none() && m.target_open.is_none());
+    let request: Value = serde_json::from_str(args["request_json"].as_str().unwrap()).unwrap();
+    let mut response = json!({"success":true,"scope_sha256":args["scope_sha256"]});
+    if let Some(rows) = request["programs"].as_array() {
+        let paths = rows
+            .iter()
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        let services = request["services"] == true;
+        if services {
+            assert!(rows.iter().all(|r| r["service_sha256"] == guid_digest(1)));
+        }
+        m.inventory_reads += paths.len();
+        let complete = !m.incomplete_guid_inventory;
+        let pairs = if complete && paths.len() == 2 && (m.guid_overlap || !m.guid_links.is_empty())
+        {
+            2
+        } else {
+            0
+        };
+        response["pairs"] = json!(pairs);
+        response["complete"] = json!(complete);
+        response["programs"] = json!(paths.len());
+        response["dispatch_complete"] = json!(true);
+        response["observations"] = json!(paths.len());
+        if pairs > 0 {
+            let id = Uuid::new_v4();
+            m.relation_plan = Some((id, paths, 0, services));
+            response["cursor"] = json!(id);
+        }
+    } else {
+        fixture_relation_step(&mut m, &request, &mut response);
+    }
+    Json(response)
 }
 
-async fn fixture_get_firmware_guid_relations(
-    State(s): State<Arc<Fixture>>,
-    Query(q): Query<BTreeMap<String, String>>,
-) -> Json<Value> {
-    let mut m = s.model.lock().await;
-    let a = &q["program"];
-    let b = &q["target_path"];
-    assert_eq!(m.opened.as_ref(), Some(a));
-    assert!(m.target_open.is_none());
-    let count = m.guid_links[&(a.clone(), b.clone())];
+fn fixture_relation_step(m: &mut Model, request: &Value, response: &mut Value) {
+    let (id, paths, i, services) = m.relation_plan.take().unwrap();
+    assert_eq!(request["cursor"], json!(id));
+    if request["cancel"] == true {
+        return;
+    }
+    let count = u64::from(m.guid_overlap);
+    m.guid_links
+        .insert((paths[i].clone(), paths[1 - i].clone()), count);
     m.guid_readbacks += 1;
-    Json(
-        json!({"success":true,"kind":"candidate_guid_match","source_identity":guid_identity(a),
-                "target_path":b,"scope_sha256":q["scope_sha256"],"relation_count":count,"relation_sha256":guid_digest(count)}),
-    )
+    let service = if services {
+        m.service_readbacks += 1;
+        i32::from(m.guid_overlap && i == 0)
+    } else {
+        -1
+    };
+    let fields = json!({"source":i,"verified":true,"resolved_calls":0,"edges":[[1-i,0,service]],
+        "relation_count":count,"relation_sha256":guid_digest(count),"dispatch_relation_count":0,
+        "interface_candidate_count":0,"workers":1,"batches":1});
+    response
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    if i == 0 {
+        let next = Uuid::new_v4();
+        response["cursor"] = json!(next);
+        m.relation_plan = Some((next, paths, 1, services));
+    }
 }
 
 async fn fixture_analyze_firmware_services(
@@ -824,47 +821,6 @@ async fn fixture_get_firmware_service_evidence(
     Json(
         json!({"success":true,"scope_sha256":q["scope_sha256"],"program_identity":guid_identity(path),
                 "evidence_sha256":q["evidence_sha256"],"records":[{"kind":"typed_static_service_call"}]}),
-    )
-}
-
-async fn fixture_link_firmware_service_dependencies(
-    State(s): State<Arc<Fixture>>,
-    Query(q): Query<BTreeMap<String, String>>,
-    Json(args): Json<Value>,
-) -> Json<Value> {
-    let mut m = s.model.lock().await;
-    let a = &q["program"];
-    let b = &q["target_program"];
-    assert_eq!(m.opened.as_ref(), Some(a));
-    assert_eq!(m.target_open.as_ref(), Some(b));
-    assert_eq!(args["source_evidence_sha256"], guid_digest(1));
-    assert_eq!(args["target_evidence_sha256"], guid_digest(1));
-    let count = u64::from((a == "/a.elf" || (m.auto_uefi && a < b)) && m.guid_overlap);
-    let old = m
-        .service_links
-        .insert((a.clone(), b.clone()), count)
-        .unwrap_or(0);
-    Json(
-        json!({"success":true,"dry_run":false,"changed":old!=count,"kind":"static_service_dependency",
-                "scope_sha256":args["scope_sha256"],"source_identity":guid_identity(a),"target_identity":guid_identity(b),
-                "relation_count":count,"relation_sha256":guid_digest(count),"resolved_calls":0}),
-    )
-}
-
-async fn fixture_get_firmware_service_dependencies(
-    State(s): State<Arc<Fixture>>,
-    Query(q): Query<BTreeMap<String, String>>,
-) -> Json<Value> {
-    let mut m = s.model.lock().await;
-    let a = &q["program"];
-    let b = &q["target_path"];
-    assert_eq!(m.opened.as_ref(), Some(a));
-    assert!(m.target_open.is_none());
-    let count = m.service_links[&(a.clone(), b.clone())];
-    m.service_readbacks += 1;
-    Json(
-        json!({"success":true,"kind":"static_service_dependency","source_identity":guid_identity(a),
-                "target_path":b,"scope_sha256":q["scope_sha256"],"relation_count":count,"relation_sha256":guid_digest(count),"resolved_calls":0}),
     )
 }
 
@@ -998,22 +954,6 @@ fn firmware_typing_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> 
     firmware_recovery_routes(firmware_abi_routes(router))
 }
 
-fn guid_evidence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
-    router
-        .route(
-            "/collect_firmware_guid_evidence",
-            get(fixture_collect_firmware_guid_evidence),
-        )
-        .route(
-            "/link_firmware_guid_candidates",
-            post(fixture_link_firmware_guid_candidates),
-        )
-        .route(
-            "/get_firmware_guid_relations",
-            get(fixture_get_firmware_guid_relations),
-        )
-}
-
 fn service_evidence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
     router
         .route(
@@ -1025,17 +965,13 @@ fn service_evidence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>>
             get(fixture_get_firmware_service_evidence),
         )
         .route(
-            "/link_firmware_service_dependencies",
-            post(fixture_link_firmware_service_dependencies),
-        )
-        .route(
-            "/get_firmware_service_dependencies",
-            get(fixture_get_firmware_service_dependencies),
+            "/run_firmware_relations",
+            post(fixture_run_firmware_relations),
         )
 }
 
 fn relation_evidence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
-    service_evidence_routes(guid_evidence_routes(router))
+    service_evidence_routes(router)
 }
 
 fn program_persistence_routes(router: Router<Arc<Fixture>>) -> Router<Arc<Fixture>> {
@@ -2001,7 +1937,7 @@ fn assert_candidate_readback_before_export(jobs: &Jobs, id: &str) {
     let rows = events(jobs, id);
     let last_link = rows
         .iter()
-        .rposition(|row| row["event"] == "guid_candidate_pair_verified")
+        .rposition(|row| row["event"] == "firmware_source_verified")
         .unwrap();
     let first_export = rows
         .iter()
@@ -2135,7 +2071,7 @@ fn assert_service_readback_precedes_export(jobs: &Jobs, id: &str) {
     let list = events(jobs, id);
     let linked = list
         .iter()
-        .rposition(|e| e["event"] == "service_dependency_pair_verified")
+        .rposition(|e| e["event"] == "firmware_source_verified")
         .unwrap();
     let exported = list
         .iter()
