@@ -133,7 +133,7 @@ fn service_diagnostics(result: &Value) -> Result<Value, EngineError> {
                 || !key
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                || count.as_u64().is_none_or(|number| number > 250_000)
+                || count.as_u64().is_none()
         })
     {
         return Err(EngineError::InvalidResponse);
@@ -862,6 +862,16 @@ pub(crate) fn dependency_closure(
 #[cfg(test)]
 mod planner_tests {
     use super::*;
+
+    #[test]
+    fn service_counts_do_not_inherit_the_old_native_scan_cutoff() {
+        let counts = json!({"unsupported_or_untyped_call":250_001});
+        let result = service_diagnostics(&json!({"diagnostics":counts})).unwrap();
+        assert_eq!(result, counts);
+        for bad in [json!(-1), json!(1.5), json!("100")] {
+            assert!(service_diagnostics(&json!({"diagnostics":{"calls":bad}})).is_err());
+        }
+    }
 
     #[test]
     fn incomplete_service_review_keeps_provenance_without_guessing_legacy_limits() {
