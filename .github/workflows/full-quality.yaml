@@ -1,6 +1,12 @@
 name: Full native quality CI
 
 on:
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact commit published by the Skill workflow
+        required: true
+        type: string
   push:
     branches:
       - v1
@@ -11,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-quality-${{ github.ref }}
+  group: full-quality-${{ github.ref }}-${{ inputs.revision || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -20,12 +26,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      EXPECTED_SHA: ${{ github.sha }}
+      EXPECTED_SHA: ${{ inputs.revision || github.sha }}
 
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.EXPECTED_SHA }}
           # The structural ratchet independently validates against the first parent.
           fetch-depth: 0
           persist-credentials: false

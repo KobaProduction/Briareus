@@ -31,6 +31,13 @@ no live-service credentials, and disposable PostgreSQL plus SQLite fixtures.
 A namespace, dependency, or test failure fails the job. The existing scoped
 `test` and `docker` jobs remain independent; they are not the full-suite result.
 
+When changing a Skill source such as a service README, run
+`cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --marketplace`
+and then repeat with `--marketplace-check` before committing. Include the
+generated changes under `plugins/briareus-v1` and `.agents/plugins/marketplace.json`
+in the same commit. If the publisher has to push a correction, it explicitly
+runs the isolated suite on that new SHA. The original check keeps its result.
+
 For deployment-sensitive changes, first publish to an unwatched
 `quality-candidates/**` branch. Verify **Full native quality (isolated)** passed
 for the exact SHA to be deployed, then promote that same SHA without force.

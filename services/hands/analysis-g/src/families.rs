@@ -404,10 +404,26 @@ fn check_function_graph(args: &Arguments) -> Result<(), ErrorData> {
 
 fn check_full_graph(args: &Arguments) -> Result<(), ErrorData> {
     bounded_integer(args, "limit", 1000)?;
+    if args.get("cursor").is_some_and(|cursor| {
+        cursor.as_str().is_none_or(|s| {
+            s.len() > 256
+                || (!s.is_empty()
+                    && args.get("format").and_then(Value::as_str) != Some("unresolved_calls"))
+        })
+    }) {
+        return Err(reject());
+    }
     accepted_string(
         args,
         "format",
-        &["edges", "adjacency", "dot", "mermaid", "json_edges"],
+        &[
+            "edges",
+            "adjacency",
+            "dot",
+            "mermaid",
+            "json_edges",
+            "unresolved_calls",
+        ],
     )
 }
 
@@ -885,6 +901,16 @@ mod tests {
         assert!(refine_variant("get_function_call_graph", safe.as_object().unwrap()).is_ok());
         let unbounded = json!({"format":"json_edges","limit":0});
         assert!(refine_variant("get_full_call_graph", unbounded.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn unresolved_call_pages_are_bounded_and_only_resume_their_own_format() {
+        let check = |args: Value| refine_variant("get_full_call_graph", args.as_object().unwrap());
+        assert!(check(json!({"format":"unresolved_calls","limit":1000})).is_ok());
+        assert!(check(json!({"format":"unresolved_calls","cursor":"page"})).is_ok());
+        assert!(check(json!({"format":"json_edges","cursor":"page"})).is_err());
+        assert!(check(json!({"format":"unresolved_calls","limit":1001})).is_err());
+        assert!(check(json!({"format":"unresolved_calls","cursor":"x".repeat(257)})).is_err());
     }
 
     #[test]

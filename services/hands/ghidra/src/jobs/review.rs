@@ -56,6 +56,7 @@ pub(super) fn finished_with_missing_functions(p: &Progress) -> bool {
 struct Queue {
     items: Vec<Value>,
     remaining: usize,
+    by_stage: std::collections::BTreeMap<String, usize>,
     scope: Option<String>,
     programs: std::collections::BTreeSet<String>,
 }
@@ -65,6 +66,7 @@ impl Queue {
         let path = &row["path"];
         self.programs
             .insert(path.as_str().unwrap_or_default().into());
+        *self.by_stage.entry(stage.to_owned()).or_default() += 1;
         if self.items.len() >= 64 {
             self.remaining += 1;
             return;
@@ -96,7 +98,10 @@ impl Queue {
         if shown == 0 {
             self.add(row, stage, proof);
         }
-        self.remaining += count.saturating_sub(shown);
+        // A stage-level fallback already occupies one slot if there are no samples.
+        let missing = count.saturating_sub(shown.max(1));
+        self.remaining += missing;
+        *self.by_stage.entry(stage.to_owned()).or_default() += missing;
     }
 
     fn accept(&mut self, row: &Value) {
@@ -118,6 +123,12 @@ impl Queue {
                 for stage in ["uefi_typing", "uefi_tables", "guid_discovery"] {
                     self.stage(row, stage);
                 }
+            }
+            Some("service_evidence_incomplete") if row["reason"].is_null() => {
+                // Older journals only carried counters. Keep the saved evidence intact.
+                let mut item = row.clone();
+                item["reason"] = json!(crate::project_relations::service_review_reason(row));
+                self.add(row, "service_evidence", &item);
             }
             Some("service_evidence_incomplete") => self.add(row, "service_evidence", row),
             _ => {}
@@ -142,6 +153,38 @@ impl Queue {
         }
         Ok(queue)
     }
+}
+
+#[test]
+fn review_counts_include_stages_after_the_preview_and_unsampled_objects() {
+    let mut queue = Queue::default();
+    for index in 0..65 {
+        queue.accept(
+            &json!({"event":"program_verified","path":format!("/{index}"),
+            "uefi_typing":{"complete":false}}),
+        );
+    }
+    queue.accept(&json!({"event":"program_verified","path":"/a",
+        "guid_discovery":{"complete":false,"blocked_count":3,"samples":[]}}));
+    queue.accept(&json!({"event":"service_evidence_incomplete","path":"/a","bounded":true}));
+    assert_eq!(queue.by_stage["uefi_typing"], 65);
+    assert_eq!(queue.by_stage["guid_discovery"], 3);
+    assert_eq!(queue.by_stage["service_evidence"], 1);
+    assert_eq!(queue.items.len(), 64);
+    assert_eq!(queue.remaining, 5);
+}
+
+#[test]
+fn legacy_service_review_distinguishes_limits_from_decompile_failures() {
+    let queue = Queue::project(
+        r#"{"event":"service_evidence_incomplete","path":"/a","bounded":true}
+{"event":"service_evidence_incomplete","path":"/b","bounded":false,"decompile_failures":1}
+{"event":"service_evidence_incomplete","path":"/c","reason":"confirmed native rejection"}"#,
+    )
+    .unwrap();
+    assert_eq!(queue.items[0]["reason"], "service_limit_unspecified");
+    assert_eq!(queue.items[1]["reason"], "service_decompile_failed");
+    assert_eq!(queue.items[2]["reason"], "confirmed native rejection");
 }
 
 pub(super) fn attach(record: &Record, result: &mut Value) -> Result<(), EngineError> {
@@ -184,7 +227,7 @@ pub(super) fn attach(record: &Record, result: &mut Value) -> Result<(), EngineEr
         })
         .unwrap_or_else(|| spec.folder.clone());
     result["manual_review"] = json!({"items":q.items,"affected_program_count":q.programs.len(),
-        "omitted_objects":q.remaining,"truncated":q.remaining>0,
+        "objects_by_stage":q.by_stage,"omitted_objects":q.remaining,"truncated":q.remaining>0,
         "refresh_folder":folder,"refresh_scope_sha256":q.scope,
         "refresh_requires_original_inventory":true});
     Ok(())

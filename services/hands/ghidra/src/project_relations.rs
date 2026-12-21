@@ -240,6 +240,31 @@ async fn verify_service_artifact(
     Ok(())
 }
 
+pub(crate) fn service_review_reason(result: &Value) -> &str {
+    if result["bounded"] == true {
+        match result["limit_reason"].as_str() {
+            Some(
+                reason @ ("service_item_limit"
+                | "service_function_limit"
+                | "service_time_limit"
+                | "service_output_limit"),
+            ) => reason,
+            _ if result["diagnostics"]["service_output_limit"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0 =>
+            {
+                "service_output_limit"
+            }
+            _ => "service_limit_unspecified",
+        }
+    } else if result["decompile_failures"].as_u64().unwrap_or(0) > 0 {
+        "service_decompile_failed"
+    } else {
+        "service_evidence_incomplete"
+    }
+}
+
 fn incomplete_service_record(
     result: &Value,
     diagnostics: Value,
@@ -250,7 +275,9 @@ fn incomplete_service_record(
     checkpoint(
         progress,
         json!({"event":"service_evidence_incomplete",
-        "path":target.path,"bounded":result["bounded"],
+        "path":target.path,"name":target.name,"bounded":result["bounded"],
+        "reason":service_review_reason(result),
+        "address":result["first_failed_entry"].as_str().filter(|s| !s.is_empty() && s.len() <= 128 && !s.contains(char::is_control)),
         "decompile_failures":result["decompile_failures"],
         "diagnostics":diagnostics}),
     )
@@ -333,7 +360,7 @@ async fn rejected_service_evidence(
     checkpoint(
         progress,
         json!({"event":"service_evidence_incomplete",
-        "path":target.path,"reason":"confirmed native rejection"}),
+        "path":target.path,"name":target.name,"reason":"confirmed native rejection"}),
     )
 }
 
@@ -835,6 +862,41 @@ pub(crate) fn dependency_closure(
 #[cfg(test)]
 mod planner_tests {
     use super::*;
+
+    #[test]
+    fn incomplete_service_review_keeps_provenance_without_guessing_legacy_limits() {
+        let path = "/program".to_string();
+        let target = ScanTarget {
+            path: &path,
+            name: "test-module",
+            scope: "scope",
+        };
+        let mut row = Value::Null;
+        let failure = json!({"decompile_failures":1,"first_failed_entry":"ram:001000"});
+        incomplete_service_record(
+            &failure,
+            json!({}),
+            &target,
+            &Progress::default(),
+            &mut |_, event| {
+                row = event;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(row["name"], "test-module");
+        assert_eq!(row["address"], "ram:001000");
+        assert_eq!(row["reason"], "service_decompile_failed");
+        for (limit, expected) in [
+            (Value::Null, "service_limit_unspecified"),
+            (json!("service_time_limit"), "service_time_limit"),
+        ] {
+            assert_eq!(
+                service_review_reason(&json!({"bounded":true,"limit_reason":limit})),
+                expected
+            );
+        }
+    }
 
     fn closure_pair_rows(hash: &str) -> Vec<Value> {
         let mut rows = Vec::new();

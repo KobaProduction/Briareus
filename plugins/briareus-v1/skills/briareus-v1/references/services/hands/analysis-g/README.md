@@ -4,8 +4,14 @@
 
 Incoming action links, route maps and full graphs can include `unresolved_calls`.
 Each item identifies a call site and target with no known owning function.
-These are references, separate from confirmed edges. Check
-`unresolved_calls_truncated` and query the target directly for a narrower view.
+These references are separate from confirmed edges. Check `edges_truncated`
+and `unresolved_calls_truncated` independently. For a module-wide review use
+`analysis_graph` with `operation=get_full_link_map` (native `get_full_call_graph`),
+`format=unresolved_calls` and a `limit` from 1 to 1000.
+Pass back `next_cursor` as `cursor` on the same unchanged program until
+`complete=true`, including after an empty page. Restart if the cursor is
+rejected. Only executable reference sources without an owning function are
+covered. Unrecognized instructions without references remain outside this scan.
 An action listing uses actual body ranges. `inspect_low_level_region` can
 disassemble bytes and requires native write policy.
 

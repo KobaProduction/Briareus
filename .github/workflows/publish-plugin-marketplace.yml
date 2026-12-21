@@ -17,14 +17,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-concurrency:
-  group: briareus-v1-project-skill
-  cancel-in-progress: false
+  contents: read
 
 jobs:
   publish:
+    permissions:
+      contents: write
+    concurrency:
+      group: briareus-v1-project-skill
+      cancel-in-progress: false
+    outputs:
+      published_sha: ${{ steps.publish_snapshot.outputs.sha }}
     name: Generate, verify and publish Skill
     runs-on: ubuntu-latest
     steps:
@@ -51,6 +54,7 @@ jobs:
           git diff --check
 
       - name: Publish only native Briareus project Skill snapshots
+        id: publish_snapshot
         run: |
           git add -- .agents/plugins/marketplace.json plugins/briareus-v1
           if git diff --cached --quiet; then
@@ -61,4 +65,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(skills): refresh Briareus V1 project plugin"
           git push origin HEAD:v1
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Updated Briareus native project Skill on v1." >> "$GITHUB_STEP_SUMMARY"
+
+  # A push with GITHUB_TOKEN does not trigger the usual push workflows.
+  verify-snapshot:
+    needs: publish
+    if: needs.publish.outputs.published_sha != ''
+    uses: ./.github/workflows/full-quality.yaml
+    with:
+      revision: ${{ needs.publish.outputs.published_sha }}

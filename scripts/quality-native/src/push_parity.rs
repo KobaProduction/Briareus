@@ -143,6 +143,9 @@ fn fmt_manifests(root: &Path, paths: &[String]) -> Result<BTreeSet<&'static str>
 
 fn check_static(root: &Path, paths: &BTreeSet<String>) -> Result<()> {
     verify_implementation_language(root)?;
+    crate::marketplace::update(root, true).context(
+        "Refresh Skill snapshots with cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --marketplace and include them in the outgoing commit",
+    )?;
     first_parent_ratchet(root)?;
     briareus_compose::audit::check_foundation_policy(root)?;
     println!("Hand foundation Watch Paths policy passed.");

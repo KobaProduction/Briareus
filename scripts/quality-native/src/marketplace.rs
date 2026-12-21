@@ -705,8 +705,21 @@ mod tests {
                 .unwrap();
         assert!(workflow.contains("branches: [v1]"));
         assert!(workflow.contains("workflow_dispatch:"));
-        assert!(workflow.contains("git push origin HEAD:v1"));
-        assert!(workflow.contains("if git diff --cached --quiet"));
+        let push = workflow.find("git push origin HEAD:v1").unwrap();
+        let output = workflow
+            .find(r#"echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT""#)
+            .unwrap();
+        assert!(workflow.find("if git diff --cached --quiet").unwrap() < push && push < output);
+        assert!(workflow.contains("published_sha: ${{ steps.publish_snapshot.outputs.sha }}"));
+        assert!(workflow.contains("if: needs.publish.outputs.published_sha != ''"));
+        assert!(workflow.contains("uses: ./.github/workflows/full-quality.yaml"));
+        assert!(workflow.contains("revision: ${{ needs.publish.outputs.published_sha }}"));
+        let quality = fs::read_to_string(root.join(".github/workflows/full-quality.yaml")).unwrap();
+        assert!(quality.contains("workflow_call:"));
+        assert!(quality.contains("EXPECTED_SHA: ${{ inputs.revision || github.sha }}"));
+        assert!(quality.contains("ref: ${{ env.EXPECTED_SHA }}"));
+        assert!(quality.contains(r#"test "$(git rev-parse HEAD)" = "$EXPECTED_SHA""#));
+        assert!(quality.contains("--all --tests"));
         assert!(workflow.contains("--marketplace") && workflow.contains("--marketplace-check"));
         assert!(!workflow.contains("scripts/briareus_marketplace.py"));
         assert!(!workflow.contains("BRIAREUS_DISPATCH_TOKEN"));
