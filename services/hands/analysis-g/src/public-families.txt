@@ -165,6 +165,7 @@ project_session_settings project_read
 read_analysis_script script_source
 read_memory program_memory_read
 reanalyze program_analysis
+recover_call_site function_quality_write
 recover_direct_call_functions function_quality_write
 recover_evidenced_functions function_quality_write
 recover_worker worker_control

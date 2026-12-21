@@ -1654,7 +1654,8 @@ async fn bulk_export_checks_each_identity_and_keeps_neighbors_of_errors() {
 }
 
 fn assert_definite_function_failure_receipt(status: &Value) {
-    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["state"], "partial", "{status}");
+    assert_eq!(status["analysis_outcome"], "incomplete_c_export");
     assert_eq!(status["project_progress"]["verified"], 2);
     assert_eq!(status["project_progress"]["export_incomplete"], 2);
     assert_eq!(status["project_progress"]["functions_succeeded"], 4);
@@ -1796,7 +1797,7 @@ async fn assert_failed_export_then_resume(
     state: &Fixture,
 ) {
     let initial = finished_export(jobs, pool, args.clone(), transfer.clone()).await;
-    assert_eq!(initial["state"], "failed");
+    assert_eq!(initial["state"], "partial");
     state.model.lock().await.decompile_failure = false;
     let status = resume_verified_function_rows(jobs, pool, transfer, args).await;
     assert_partial_function_resume(&status);

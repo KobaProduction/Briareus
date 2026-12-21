@@ -714,12 +714,13 @@ mod tests {
             .lines()
             .filter(|name| group(name).is_some())
             .collect();
-        assert_eq!(inventory.lines().count(), 252);
-        assert_eq!(grouped.len(), 222);
-        assert_eq!(grouped.len() + private.len(), 252);
+        assert_eq!(inventory.lines().count(), 253);
+        assert_eq!(group("recover_call_site"), Some("function_quality_write"));
+        assert_eq!(grouped.len(), 223);
+        assert_eq!(grouped.len() + private.len(), 253);
         let unique: std::collections::BTreeSet<_> =
             grouped.iter().chain(private.iter()).copied().collect();
-        assert_eq!(unique.len(), 252);
+        assert_eq!(unique.len(), 253);
     }
 
     #[test]

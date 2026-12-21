@@ -247,7 +247,6 @@ fn synthetic_operation_id(native: &str) -> Option<&'static str> {
 const EXPLICIT_NATIVE_EFFECTS: &[&str] = &[
     "decompile_function",
     "disassemble_function",
-    "disassemble_bytes",
     "get_function_pcode",
     "get_function_by_address",
     "get_function_signature",
@@ -1485,6 +1484,40 @@ pub(crate) mod tests {
             json!(["not_in_schema"]),
         );
         assert!(Catalog::new(vec![tool]).is_err());
+    }
+
+    #[test]
+    fn targeted_recovery_routes_only_the_selected_call_site() {
+        let catalog = Catalog::new(vec![native_tool(
+            "recover_call_site",
+            "analysis",
+            json!({
+                "project_id":{"type":"string"}, "program":{"type":"string"},
+                "call_site":{"type":"string"}, "caller_entry":{"type":"string"},
+                "repair_start":{"type":"string"}, "dry_run":{"type":"boolean","default":true}
+            }),
+            json!(["project_id", "program", "call_site", "caller_entry"]),
+        )])
+        .unwrap();
+        let entry = catalog.get("action_quality_write").unwrap();
+        let mut args = json!({"operation":"recover_call_site", "project_id":"ghp_example",
+            "program":"sample", "call_site":"1012", "caller_entry":"1000",
+            "repair_start":"1008", "dry_run":true});
+        let (name, routed) = entry.route(args.as_object().unwrap().clone()).unwrap();
+        assert_eq!(name, "recover_call_site");
+        args.as_object_mut().unwrap().remove("operation");
+        assert_eq!(Value::Object(routed), args);
+        args["operation"] = json!("recover_call_site");
+        args.as_object_mut().unwrap().remove("caller_entry");
+        assert!(entry.route(args.as_object().unwrap().clone()).is_err());
+    }
+
+    #[test]
+    fn disassembly_and_call_site_repair_are_never_advertised_as_reads() {
+        for name in ["disassemble_bytes", "recover_call_site"] {
+            assert_eq!(semantic_effect(name), "native_policy_required");
+        }
+        assert_eq!(semantic_effect("disassemble_function"), "read_only");
     }
 
     #[test]

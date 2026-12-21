@@ -1,5 +1,23 @@
 # Briareus V1 / Analyzer-G
 
+### Targeted call-site review
+
+Incoming action links, route maps and full graphs can include `unresolved_calls`.
+Each item identifies a call site and target with no known owning function.
+These are references, separate from confirmed edges. Check
+`unresolved_calls_truncated` and query the target directly for a narrower view.
+An action listing uses actual body ranges. `inspect_low_level_region` can
+disassemble bytes and requires native write policy.
+
+Use `get_help` for `action_quality_write` / `recover_call_site` on a supporting
+engine. Supply the program, `call_site` and the independently identified
+`caller_entry`. Start with `dry_run=true`. An optional `repair_start` must be
+the first undefined byte reached by fall-through from that caller. A preview
+of a realignment reports `requires_redecode` with unverified reachability.
+Use `dry_run=false` only after review. Read the links again and explicitly save
+the program after checking the result. No folder job or firmware import is needed.
+
+
 Native Rust semantic MCP decorator over the independently deployed
 [Ghidra Hand](../ghidra/README.md). Analyzer-G does not connect to Java
 workers, manage projects, own file transfer or job execution, or mount
@@ -9,7 +27,7 @@ Ghidra storage. Its existing service identity and public MCP route remain
 - `backend.rs`: bounded MCP transport to the actual Ghidra Hand endpoint
   selected by `GHIDRA_MCP_URL` (default
   `http://ghidra-mcp-hand:8000/mcp`). No automatic replay of native calls.
-- `operations.rs` and `native-operations.txt`: baseline 251 native Ghidra
+- `operations.rs` and `native-operations.txt`: 253 reviewed native Ghidra
   capabilities are **private inventory**, never a publishing allowlist.
   `families.rs` and `public-families.txt` own the explicit mapped native
   routes and smaller typed public semantic family registry, including

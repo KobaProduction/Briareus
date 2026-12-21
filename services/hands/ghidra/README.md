@@ -303,18 +303,22 @@ Saved maps are historical until explicit fresh native revalidation of both
 programs with the matching scope. An incomplete semantic stage is reported;
 independent verified observations can still be persisted.
 
-Project jobs return terminal `partial` when every module and requested C export
-was verified but semantic recovery remains incomplete. Check the stage counters
-and journal for the affected programs. For isolated typing, table or GUID
-conflicts, `analysis_outcome=completed_with_warnings` preserves the partial
-state. `manual_review` shows up to 64 recorded items with reasons, addresses
+Project jobs return terminal `partial` for incomplete semantic recovery after
+module verification. Check the stage counters and journal for affected programs.
+Typing, table, GUID and service evidence warnings can return
+`analysis_outcome=completed_with_warnings`. A service-only warning also permits
+read-only traversal when verified link receipts cover the entire inventory.
+`manual_review` shows up to 64 recorded items with reasons, addresses
 when available and the count of omitted objects. Older jobs can have fewer
 examples. A retained, intact journal with complete relation receipts allows reading
 verified relationships with `read_only_partial_graph=true`. These results
 cannot select a new job or prove that missing dependencies are absent.
-A finished job with confirmed function failures in C export keeps its
-`failed` state. When all programs were verified and the graph is intact,
-`analysis_outcome=incomplete_c_export` exposes the recorded review queue.
+New jobs with confirmed per-function export failures return `partial` when at
+least one function succeeded, every module was verified and every requested
+function was attempted with a definite outcome. A total export failure stays
+`failed`. Retained legacy states stay unchanged. `analysis_outcome=incomplete_c_export`
+identifies missing C output. Inspect the module artifact from `manual_review`
+for failed addresses. Strict export coverage remains false.
 Read-only traversal still requires the retained digest, full-scope source
 proofs and matching counts. This graph cannot select another job.
 Incomplete GUID inventory still permits later

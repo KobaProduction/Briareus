@@ -12,7 +12,13 @@ pub(super) fn warning_only(record: &Record) -> bool {
         && !p.guid_candidate_incomplete
         && !p.dispatch_incomplete
         && p.recovery_incomplete == 0
-        && (p.uefi_typing_incomplete + p.uefi_table_incomplete + p.guid_discovery_incomplete > 0)
+        && record.error.is_none()
+        && !record.output_truncated
+        && !record.output_discarded
+        && (p.service_evidence_incomplete
+            || p.uefi_typing_incomplete > 0
+            || p.uefi_table_incomplete > 0
+            || p.guid_discovery_incomplete > 0)
 }
 
 /// C output follows native link verification. An incomplete export can
@@ -21,16 +27,15 @@ pub(super) fn incomplete_export(record: &Record) -> bool {
     let (Some(spec), Some(p)) = (&record.project_spec, &record.project_progress) else {
         return false;
     };
-    record.state == State::Failed
+    matches!(record.state, State::Failed | State::Partial)
         && record.error.is_none()
         && confirmed_export_state(record, &record.project_id, spec)
-        && spec.link_guid_candidates
         && spec.export_c
         && spec.refresh_link_paths.is_empty()
         && finished_with_missing_functions(p)
 }
 
-fn finished_with_missing_functions(p: &Progress) -> bool {
+pub(super) fn finished_with_missing_functions(p: &Progress) -> bool {
     p.stage == "finished"
         && p.total > 0
         && p.verified == p.total
@@ -41,8 +46,8 @@ fn finished_with_missing_functions(p: &Progress) -> bool {
         && !p.guid_candidate_incomplete
         && !p.dispatch_incomplete
         && p.export_incomplete > 0
+        && p.functions_failed >= p.export_incomplete as u64
         && p.export_complete.checked_add(p.export_incomplete) == Some(p.total)
-        && p.functions_failed > 0
         && p.functions_not_attempted == 0
         && p.functions_unknown == 0
 }
@@ -68,7 +73,7 @@ impl Queue {
             "address":item.get("address").or_else(||row[stage]["evidence"].get("entry")),
             "space":item["address_space"],"reason":item.get("reason").or_else(||row[stage].get("reason")),
             "object":item.get("database_name").or_else(||item.get("type")),
-            "reference":item.get("referenced_from").or_else(||item.get("write")),
+            "reference":item.get("referenced_from").or_else(||item.get("write")).or_else(||item.get("reference")),
             "guid":item["guid"],"read_only_candidate":item["read_only_guid_candidate"]}));
     }
 
@@ -98,6 +103,18 @@ impl Queue {
         match row["event"].as_str() {
             Some("inventory") => self.scope = row["scope_sha256"].as_str().map(str::to_owned),
             Some("program_verified") => {
+                if row["export"]["artifact"]["coverage"]["failed"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 0
+                {
+                    self.add(
+                        row,
+                        "export",
+                        &json!({"reason":"C export missing functions",
+                        "reference":row["export"]["artifact"]["workspace_path"]}),
+                    );
+                }
                 for stage in ["uefi_typing", "uefi_tables", "guid_discovery"] {
                     self.stage(row, stage);
                 }
@@ -151,7 +168,7 @@ pub(super) fn attach(record: &Record, result: &mut Value) -> Result<(), EngineEr
     };
     if record.output_discarded
         || record.output_truncated
-        || (!warning && !spec.link_guid_candidates)
+        || (!warning && !spec.link_guid_candidates && !incomplete_export(record))
     {
         return Ok(());
     }

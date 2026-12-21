@@ -188,6 +188,7 @@ project_session_settings
 read_analysis_script
 read_memory
 reanalyze
+recover_call_site
 recover_direct_call_functions
 recover_evidenced_functions
 recover_worker
