@@ -418,23 +418,33 @@ struct NativeProofs {
     rows: Vec<batch::Receipt>,
 }
 
+fn plan_cardinality(plan: &Value, size: usize) -> Result<usize, EngineError> {
+    if !(1..=MAX_PROGRAMS).contains(&size) {
+        return Err(EngineError::InvalidResponse);
+    }
+    plan["pairs"]
+        .as_u64()
+        .filter(|n| *n <= (size * (size - 1)) as u64)
+        .map(|n| n as usize)
+        .ok_or(EngineError::InvalidResponse)
+}
+
 impl NativeProofs {
     fn new(inventory: &Value, plan: &Value) -> Result<Self, EngineError> {
         let scope = scope_identity(inventory)?.to_owned();
         let paths = scope_inventory_paths(inventory)?
             .into_iter()
             .collect::<Vec<_>>();
-        let pairs = closure_count(plan, "pairs")?;
-        if plan["scope_sha256"] != scope
-            || paths.len() > MAX_PROGRAMS
-            || pairs > (paths.len() * paths.len().saturating_sub(1)) as u64
-        {
+        // Plan cardinality is bounded by the scoped inventory. A per-map
+        // relation limit only applies to one legacy source/target pair.
+        let pairs = plan_cardinality(plan, paths.len())?;
+        if plan["scope_sha256"] != scope {
             return Err(EngineError::InvalidResponse);
         }
         Ok(Self {
             scope,
             paths,
-            pairs: pairs as usize,
+            pairs,
             rows: Vec::new(),
         })
     }
@@ -501,18 +511,18 @@ fn closure_pair(record: &Value) -> Result<(String, String), EngineError> {
     Ok((source.to_owned(), target.to_owned()))
 }
 
-fn closure_count(record: &Value, field: &str) -> Result<u64, EngineError> {
+fn legacy_pair_count(record: &Value, field: &str) -> Result<u64, EngineError> {
     record[field]
         .as_u64()
         .filter(|n| *n <= 4096)
         .ok_or(EngineError::InvalidResponse)
 }
 
-fn optional_closure_count(record: &Value, field: &str) -> Result<u64, EngineError> {
+fn optional_legacy_pair_count(record: &Value, field: &str) -> Result<u64, EngineError> {
     if record[field].is_null() {
         Ok(0)
     } else {
-        closure_count(record, field)
+        legacy_pair_count(record, field)
     }
 }
 
@@ -633,19 +643,19 @@ impl ClosureEvidence {
 
     fn accept_guid(&mut self, record: &Value) -> Result<(), EngineError> {
         let pair = closure_pair(record)?;
-        let imports = closure_count(record, "native_import_binding_count")?;
+        let imports = legacy_pair_count(record, "native_import_binding_count")?;
         if record["kind"] != "candidate_guid_match" || self.imports.insert(pair, imports).is_some()
         {
             return Err(EngineError::InvalidResponse);
         }
-        self.guid_count += closure_count(record, "relation_count")?;
-        self.dispatch_count += closure_count(record, "dispatch_relation_count")?;
+        self.guid_count += legacy_pair_count(record, "relation_count")?;
+        self.dispatch_count += legacy_pair_count(record, "dispatch_relation_count")?;
         Ok(())
     }
 
     fn accept_service(&mut self, record: &Value, services: bool) -> Result<(), EngineError> {
         let pair = closure_pair(record)?;
-        let count = closure_count(record, "relation_count")?;
+        let count = legacy_pair_count(record, "relation_count")?;
         if !services
             || record["kind"] != "static_service_dependency"
             || record["resolved_calls"] != 0
@@ -653,8 +663,8 @@ impl ClosureEvidence {
         {
             return Err(EngineError::InvalidResponse);
         }
-        self.dispatch_count += optional_closure_count(record, "dispatch_relation_count")?;
-        self.interfaces += optional_closure_count(record, "interface_candidate_count")?;
+        self.dispatch_count += optional_legacy_pair_count(record, "dispatch_relation_count")?;
+        self.interfaces += optional_legacy_pair_count(record, "interface_candidate_count")?;
         Ok(())
     }
 }

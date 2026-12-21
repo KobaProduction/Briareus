@@ -75,6 +75,44 @@ mod tests {
     }
 
     #[test]
+    fn dense_native_journal_round_trips_dependencies_beyond_one_map() {
+        let size = MAX_PROGRAMS;
+        let scope = "b".repeat(64);
+        let programs = (0..size)
+            .map(|i| json!({"path":format!("/p{i:04}")}))
+            .collect::<Vec<_>>();
+        let count = size * (size - 1);
+        let mut lines=vec![
+            json!({"event":"inventory","scope_sha256":scope,"programs":programs,"inventory_sha256":scope}).to_string(),
+            json!({"event":"guid_candidate_plan","scope_sha256":scope,"receipts":"native_source_v1","pairs":count}).to_string(),
+        ];
+        let mut progress = Progress {
+            total: size,
+            verified: size,
+            inventory_sha256: Some(scope.clone()),
+            service_evidence_incomplete: true,
+            ..Default::default()
+        };
+        for i in 0..size {
+            let mut proof = row(&scope, i, size);
+            if i == 0 {
+                proof.edges[0].2 = 1;
+            }
+            proof.edges.last_mut().unwrap().2 = -1;
+            proof.account(&mut progress);
+            lines.push(proof.event().to_string());
+        }
+        lines.push(json!({"event":"guid_candidate_summary","complete":true,"resolved_calls":0,"pairs":count,
+            "dispatch_incomplete":false,"service_evidence_incomplete":true}).to_string());
+        let view =
+            dependency_closure(&lines.join("\n"), &progress, &["/p0000".into()], true).unwrap();
+        assert_eq!(view["conditional_service_paths"], json!(["/p0001"]));
+        assert_eq!(view["complete_for_recorded_graph"], false);
+        assert!(plan_cardinality(&json!({"pairs":count+1}), size).is_err());
+        assert!(legacy_pair_count(&json!({"relation_count":4097}), "relation_count").is_err());
+    }
+
+    #[test]
     fn source_proofs_reject_duplicate_edges_replays_wrong_scope_and_missing_services() {
         let scope = "c".repeat(64);
         let paths = ["/a".to_owned(), "/b".to_owned(), "/c".to_owned()];
@@ -229,11 +267,8 @@ impl Session<'_> {
 }
 
 fn check_plan(result: &Value, size: usize) -> Result<usize, EngineError> {
-    let count = result["pairs"]
-        .as_u64()
-        .ok_or(EngineError::InvalidResponse)?;
+    let count = plan_cardinality(result, size)?;
     if result["programs"] != size
-        || count > (size * size.saturating_sub(1)) as u64
         || !result["dispatch_complete"].is_boolean()
         || !result["complete"].is_boolean()
         || !result["observations"].is_u64()
@@ -241,7 +276,7 @@ fn check_plan(result: &Value, size: usize) -> Result<usize, EngineError> {
     {
         return Err(EngineError::InvalidResponse);
     }
-    Ok(count as usize)
+    Ok(count)
 }
 
 pub(super) async fn run(
