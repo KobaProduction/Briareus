@@ -15,6 +15,38 @@ pub(super) fn warning_only(record: &Record) -> bool {
         && (p.uefi_typing_incomplete + p.uefi_table_incomplete + p.guid_discovery_incomplete > 0)
 }
 
+/// C output follows native link verification. An incomplete export can
+/// still carry an intact graph. Never promote the job or select from it.
+pub(super) fn incomplete_export(record: &Record) -> bool {
+    let (Some(spec), Some(p)) = (&record.project_spec, &record.project_progress) else {
+        return false;
+    };
+    record.state == State::Failed
+        && record.error.is_none()
+        && confirmed_export_state(record, &record.project_id, spec)
+        && spec.link_guid_candidates
+        && spec.export_c
+        && spec.refresh_link_paths.is_empty()
+        && finished_with_missing_functions(p)
+}
+
+fn finished_with_missing_functions(p: &Progress) -> bool {
+    p.stage == "finished"
+        && p.total > 0
+        && p.verified == p.total
+        && p.failed == 0
+        && p.skipped == 0
+        && p.firmware_failed == 0
+        && p.firmware_mapping_unavailable == 0
+        && !p.guid_candidate_incomplete
+        && !p.dispatch_incomplete
+        && p.export_incomplete > 0
+        && p.export_complete.checked_add(p.export_incomplete) == Some(p.total)
+        && p.functions_failed > 0
+        && p.functions_not_attempted == 0
+        && p.functions_unknown == 0
+}
+
 #[derive(Default)]
 struct Queue {
     items: Vec<Value>,
@@ -102,6 +134,8 @@ pub(super) fn attach(record: &Record, result: &mut Value) -> Result<(), EngineEr
     let warning = warning_only(record);
     let status = if warning {
         "completed_with_warnings"
+    } else if incomplete_export(record) {
+        "incomplete_c_export"
     } else if record.state == State::Succeeded {
         "completed"
     } else {

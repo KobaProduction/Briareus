@@ -312,6 +312,11 @@ when available and the count of omitted objects. Older jobs can have fewer
 examples. A retained, intact journal with complete relation receipts allows reading
 verified relationships with `read_only_partial_graph=true`. These results
 cannot select a new job or prove that missing dependencies are absent.
+A finished job with confirmed function failures in C export keeps its
+`failed` state. When all programs were verified and the graph is intact,
+`analysis_outcome=incomplete_c_export` exposes the recorded review queue.
+Read-only traversal still requires the retained digest, full-scope source
+proofs and matching counts. This graph cannot select another job.
 Incomplete GUID inventory still permits later
 independent scans, but never publishes a partial cross-program link plan.
 Failed writes, lost verification, cancellation and uncertain outcomes retain

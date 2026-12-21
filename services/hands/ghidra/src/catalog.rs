@@ -1327,7 +1327,7 @@ const PROJECT_ANALYSIS_DESCRIPTION: &str = "Submit a tracked native analysis swe
 const FIRMWARE_CLOSURE_SPEC: ToolSpec = (
     LocalTool::FirmwareDependencyClosure,
     "get_firmware_dependency_closure",
-    "Read a historical dependency graph from a confirmed relation job. Completed jobs with markup warnings allow a read-only partial view when all pair receipts verify. Traverse explicit native imports and conditional typed service dependencies. Excludes GUID-only and dispatch candidates. Partial results cannot select another job.",
+    "Read a historical dependency graph from a confirmed relation job. Completed link stages with markup warnings or incomplete C output allow a read-only partial view when all relation proofs verify. Traverse explicit native imports and conditional typed service dependencies. Excludes GUID-only and dispatch candidates. Partial results cannot select another job.",
     &[
         ("project_id", "string", true),
         ("job_id", "string", true),

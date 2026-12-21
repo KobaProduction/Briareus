@@ -1795,7 +1795,7 @@ fn confirmed_relation_job<'a>(
         ))?;
     if !spec.refresh_link_paths.is_empty() || !confirmed_relation_state(record, project, spec) {
         return Err(EngineError::Invalid(
-            "Confirmed successful retained relation job for selected project required",
+            "Confirmed retained relation evidence for selected project required",
         ));
     }
     confirmed_output_digest(record)?;
@@ -1840,8 +1840,8 @@ fn relation_result(
     result["project_id"] = json!(project);
     result["journal_sha256"] = json!(record.output_sha256);
     result["source_job_state"] = json!(record.state);
-    result["read_only_partial_graph"] = json!(record.state == State::Partial);
-    if record.state == State::Partial {
+    result["read_only_partial_graph"] = json!(record.state != State::Succeeded);
+    if record.state != State::Succeeded {
         result["complete_for_recorded_graph"] = json!(false);
         result["warning"] = json!(
             "Incomplete semantic evidence. Only retained verified edges are shown. Missing edges do not establish absence."
@@ -2263,7 +2263,9 @@ impl<'a> VerificationReport<'a> {
 fn confirmed_relation_state(record: &Record, project: &str, spec: &ProjectAnalysisJob) -> bool {
     record.project_id == project
         && spec.project_id == project
-        && (record.state == State::Succeeded || review::warning_only(record))
+        && (record.state == State::Succeeded
+            || review::warning_only(record)
+            || review::incomplete_export(record))
         && record.native_termination_confirmed
         && !record.output_discarded
         && !record.output_truncated
@@ -3183,6 +3185,63 @@ mod corpus_journal_tests {
         assert!(confirmed_closure_paths(&closure, r.project_spec.as_ref().unwrap()).is_err());
         r.project_progress.as_mut().unwrap().failed = 1;
         assert!(!review::warning_only(&r));
+    }
+
+    #[test]
+    fn incomplete_export_permits_only_a_verified_read_only_graph() {
+        let mut r = linked_record(Uuid::new_v4());
+        r.state = State::Failed;
+        r.project_progress = Some(Progress {
+            stage: "finished".into(),
+            total: 2,
+            verified: 2,
+            export_complete: 1,
+            export_incomplete: 1,
+            functions_failed: 1,
+            guid_candidate_pairs: 1,
+            native_import_bindings: 1,
+            ..Default::default()
+        });
+        let hash = "a".repeat(64);
+        for event in [
+            json!({"event":"inventory","scope_sha256":hash,"inventory_sha256":null,"programs":[{"path":"/a"},{"path":"/b"}]}),
+            json!({"event":"guid_candidate_plan","scope_sha256":hash,"receipts":"native_source_v1","pairs":1}),
+            json!({"event":"firmware_source_verified","scope_sha256":hash,"source":0,"edges":[[1,1,-1]],
+                "verified":true,"resolved_calls":0,"workers":1,"batches":1,"relation_sha256":hash,
+                "dispatch_relation_count":0,"relation_count":0,"interface_candidate_count":0}),
+            json!({"event":"guid_candidate_summary","complete":true,"pairs":1,"resolved_calls":0,
+                "dispatch_incomplete":false,"service_evidence_incomplete":false}),
+        ] {
+            r.append_project_event(&event).unwrap();
+        }
+        let spec = confirmed_relation_job(&r, "corpus-fixture").unwrap();
+        let closure = relation_result(&r, "corpus-fixture", "id", &["/a".into()], false).unwrap();
+        assert_eq!(closure["source_job_state"], "failed");
+        assert_eq!(closure["read_only_partial_graph"], true);
+        assert_eq!(closure["dependency_paths"], json!(["/a", "/b"]));
+        assert!(confirmed_closure_paths(&closure, spec).is_err());
+        assert!(confirmed_relation_job(&r, "other").is_err());
+        assert_incomplete_export_rejects_lost_proofs(r);
+    }
+
+    fn assert_incomplete_export_rejects_lost_proofs(mut r: Record) {
+        r.project_progress
+            .as_mut()
+            .unwrap()
+            .guid_candidate_incomplete = true;
+        assert!(confirmed_relation_job(&r, "corpus-fixture").is_err());
+        r.project_progress
+            .as_mut()
+            .unwrap()
+            .guid_candidate_incomplete = false;
+        r.error = Some("transport error".into());
+        assert!(confirmed_relation_job(&r, "corpus-fixture").is_err());
+        r.error = None;
+        r.native_termination_confirmed = false;
+        assert!(confirmed_relation_job(&r, "corpus-fixture").is_err());
+        r.native_termination_confirmed = true;
+        r.output.push(' ');
+        assert!(confirmed_relation_job(&r, "corpus-fixture").is_err());
     }
 
     #[test]
