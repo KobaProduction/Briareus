@@ -1149,12 +1149,13 @@ mod tests {
         let local = Local::open(root, Fake::default()).unwrap();
         let found = local.available().unwrap();
         let services = found.iter().filter(|x| !x.fixture).collect::<Vec<_>>();
-        assert_eq!(services.len(), 18);
+        assert_eq!(services.len(), 19);
+        assert!(services.iter().any(|s| s.name == "chromium-provider"));
         assert!(services.iter().any(|s| s.name == "server"));
         assert!(services.iter().any(|s| s.name == "gateway"));
         assert!(found.iter().any(|s| s.name == "identity-test" && s.fixture));
         assert!(local.selected(&["unknown-owner".into()]).is_err());
-        assert_eq!(local.selected(&[]).unwrap().len(), 18);
+        assert_eq!(local.selected(&[]).unwrap().len(), 19);
     }
 
     #[test]
