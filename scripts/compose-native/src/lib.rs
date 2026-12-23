@@ -425,9 +425,10 @@ pub fn coolify_model(mut model: Value) -> Result<Value> {
         service_destination(service)?;
         service_workspace(service)?;
     }
+    // The Chromium provider owns this host-local bridge; Hands join it.
     let networks = entry_object(m, "networks")?;
     networks.remove("briareus-private");
-    networks.insert("default".into(), json!({}));
+    networks.insert("default".into(), json!({"name": "briareus-v1-network", "external": true}));
     m.remove("secrets");
     volumes(m)?;
     Ok(model)

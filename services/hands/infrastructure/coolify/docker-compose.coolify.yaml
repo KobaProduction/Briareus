@@ -2,7 +2,9 @@
 # Verify the actual Coolify parser, Destination and public routes before rollout.
 ---
 networks:
-  default: {}
+  default:
+    external: true
+    name: briareus-v1-network
 services:
   coolify-mcp-hand:
     build:

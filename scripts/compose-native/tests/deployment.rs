@@ -111,7 +111,8 @@ fn assert_owner_volume(
     if let Some(provider_name) = provider_volume_name(path, name) {
         assert_eq!(volume["external"], true);
         assert_eq!(physical, provider_name);
-        assert_eq!(volume, original);
+        assert_eq!(volume["external"], original["external"]);
+        assert_eq!(physical, original["name"].as_str().unwrap().replace("${DEPLOYMENT_ENVIRONMENT:?}", "${DEPLOYMENT_ENVIRONMENT}"));
         return;
     }
     assert_canonical_volume_name(physical);
@@ -144,8 +145,8 @@ fn provider_volume_name(path: &Path, name: &str) -> Option<&'static str> {
         ("ghidra", "ghidra-projects") => Some("${GHIDRA_PROJECTS_VOLUME}"),
         ("ghidra", "ghidra-control") => Some("${GHIDRA_DATA_VOLUME}"),
         ("serena", "serena-state") => Some("${SERENA_STATE_VOLUME}"),
-        ("playwright", "browser-profile") => Some("briareus-tambov-chromium-provider-profile"),
-        ("playwright", "browser-transfers") => Some("briareus-tambov-chromium-provider-transfers"),
+        ("playwright", "browser-profile") => Some("briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-profile"),
+        ("playwright", "browser-transfers") => Some("briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-transfers"),
         _ => None,
     }
 }
