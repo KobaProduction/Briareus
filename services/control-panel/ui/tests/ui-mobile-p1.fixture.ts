@@ -1,13 +1,11 @@
 /** Synthetic, private-network-only visual regression fixture for #600. Never bundled in the production UI. */
 import { createApp, h, ref, reactive, nextTick, defineAsyncComponent } from "vue"
 import { TooltipProvider } from "reka-ui"
-import { ConfigProvider } from "ant-design-vue"
 import { panelPinia } from "@/shared/state/pinia"
 import { useServiceCatalog } from "@/shared/services/store"
 import { controlPanelApi, type FilesState, type FileEntry } from "@/shared/api/control-panel"
 import { uiPreferences } from "@/shared/lib/preferences"
 import { setLocale, i18n } from "@/shared/i18n"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
 const params = new URLSearchParams(location.search)

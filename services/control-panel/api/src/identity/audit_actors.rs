@@ -47,11 +47,15 @@ enum ActorKind {
 pub(super) struct CallActor {
     kind: ActorKind,
     label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
 }
 
 impl CallActor {
     pub(super) fn valid(&self) -> bool {
-        self.label.strip_prefix("account-").is_some_and(|alias| {
+        self.login.as_ref().is_none_or(|login| {
+            !login.is_empty() && login.len() <= 128 && !login.chars().any(char::is_control)
+        }) && self.label.strip_prefix("account-").is_some_and(|alias| {
             alias.len() == 32
                 && alias
                     .bytes()

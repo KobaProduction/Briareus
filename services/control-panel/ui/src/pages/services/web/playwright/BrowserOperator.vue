@@ -2,7 +2,7 @@
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import { createUuid } from "@/shared/lib/uuid"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { Select } from "ant-design-vue"
+import AppSelect from "@/shared/ui/AppSelect.vue"
 import {
   PopoverContent,
   PopoverPortal,
@@ -739,9 +739,6 @@ function openSpecialPage(
   if (existing) selectPage(existing.page_id)
   else send({ type: "new_page", url })
 }
-function selectPopupContainer(trigger: HTMLElement): HTMLElement {
-  return trigger.parentElement ?? document.body
-}
 function suspendBrowserConnection(): void {
   recoveringUntil = Date.now() + 20_000
   clearTimeout(reconnect)
@@ -1012,8 +1009,8 @@ onBeforeUnmount(() => {
       <div class="space-y-2 px-2 py-1 text-xs">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
-          <Select :value="viewportPreset" :options="viewportChoices" :aria-label="t('browser.viewport')" class="w-52 max-w-[55vw]" size="small"
-            :disabled="!viewportReady" :get-popup-container="selectPopupContainer" @change="setViewportPreset(String($event))" />
+          <div class="w-52 max-w-[55vw]"><AppSelect :model-value="viewportPreset" :options="viewportChoices" :ariaLabel="t('browser.viewport')"
+            :disabled="!viewportReady" @update:model-value="setViewportPreset" /></div>
         </div>
         <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
         <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
@@ -1037,21 +1034,18 @@ onBeforeUnmount(() => {
             <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
               <label for="browser-theme-select" class="inline-flex items-center gap-2"
                 ><Circle class="size-4" />{{ t("browser.browserTheme") }}</label
-              ><Select
+              ><div class="w-52 max-w-[55vw]"><AppSelect
                 id="browser-theme-select"
-                :value="themePreset"
-                :aria-label="t('browser.browserTheme')"
+                :model-value="themePreset"
+                :ariaLabel="t('browser.browserTheme')"
                 :options="[
                   { label: t('common.system'), value: 'system' },
                   { label: t('common.dark'), value: 'dark' },
                   { label: t('common.light'), value: 'light' },
                 ]"
-                class="w-52 max-w-[55vw]"
-                size="small"
                 :disabled="!live || !canSetTheme"
-                :get-popup-container="selectPopupContainer"
-                @change="setTheme(String($event))"
-              />
+                @update:model-value="setTheme"
+              /></div>
             </div>
 
       <InternalBrowserSettings :policy="state.tab_policy" :runtime-busy="Boolean(runtimeAction)" @runtime-action="runRuntimeAction" @policy-applied="acceptTabPolicy" />
@@ -1135,7 +1129,7 @@ onBeforeUnmount(() => {
             </p>
             <button
               type="button"
-              class="browser-menu-row mt-2 border-t border-border disabled:opacity-50"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent mt-2 border-t border-border disabled:opacity-50"
               :disabled="!live || !pages.length"
               @click="closeAllPages"
             >
@@ -1168,7 +1162,7 @@ onBeforeUnmount(() => {
       class="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 bg-card px-2 py-1 sm:min-h-11 sm:flex-nowrap"
     >
       <button
-        class="browser-tool"
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
         :title="String(t('browser.back'))"
         @click="send({ type: 'back' })"
@@ -1176,7 +1170,7 @@ onBeforeUnmount(() => {
         <ArrowLeft class="size-4" />
       </button>
       <button
-        class="browser-tool"
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
         :title="String(t('browser.reload'))"
         @click="send({ type: 'reload' })"
@@ -1218,7 +1212,7 @@ onBeforeUnmount(() => {
         </button>
       </form>
       <button
-        class="browser-tool"
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
         :title="String(t('browser.extensions'))"
         @click="openSpecialPage('chrome://extensions/')"
@@ -1242,7 +1236,7 @@ onBeforeUnmount(() => {
         <PopoverTrigger as-child>
           <button
             type="button"
-            class="browser-tool"
+            class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
             :title="t('browser.more')"
             :aria-label="t('browser.more')"
           >
@@ -1257,7 +1251,7 @@ onBeforeUnmount(() => {
             class="z-50 max-h-[80vh] w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-popover p-2 text-xs text-popover-foreground shadow-xl outline-none"
           >
             <button
-              class="browser-menu-row"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
               :disabled="!canReopen"
               :title="t('browser.reopenHint')"
               @click="reopenClosedPage"
@@ -1266,23 +1260,23 @@ onBeforeUnmount(() => {
               <span class="ml-auto text-[10px] text-muted-foreground">Ctrl+Shift+T</span>
             </button>
             <button
-              class="browser-menu-row"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
               @click="openSpecialPage('chrome://extensions/')"
             >
               <Puzzle class="size-4" />{{ t("browser.extensions") }}
             </button>
             <button
-              class="browser-menu-row"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
               @click="openSpecialPage('chrome://settings/')"
             >
               <Settings class="size-4" />{{ t("browser.browserSettings") }}
             </button>
             <div class="my-1 border-t border-border" />
-            <button class="browser-menu-row" @click="cleanApp">
+            <button class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent" @click="cleanApp">
               <Trash2 class="size-4" />{{ t("browser.cleanApp") }}
             </button>
             <button
-              class="browser-menu-row text-destructive"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent text-destructive"
               @click="cleanBrowser"
             >
               <Trash2 class="size-4" />{{ t("browser.cleanBrowser") }}
@@ -1302,7 +1296,7 @@ onBeforeUnmount(() => {
       {{ message }}
     </div>
     <div class="grid min-w-0 w-full">
-      <div class="browser-screen relative w-full min-w-0 border-0">
+      <div class="relative block h-[min(70dvh,780px)] min-h-60 w-full min-w-0 overflow-hidden border-0 bg-[#090909]">
         <textarea ref="keyboardTarget" class="sr-only" :aria-label="t('browser.keyboardInput')" autocomplete="off" autocapitalize="off" :spellcheck="false" @keydown="key(selectedId, $event)" @paste.prevent="paste" @copy.prevent="copySelection(false)" @cut.prevent="copySelection(true)" @input="inputText" />
         <div
           v-if="!selectedId || (framePageId !== selectedId && !previewFrame)"
@@ -1310,12 +1304,14 @@ onBeforeUnmount(() => {
         >
           {{ t(selectedId ? (streamRecovering ? "browser.streamRecovering" : "browser.loadingTab") : "browser.noTabs") }}
         </div>
-        <div class="browser-frame-scroll" :class="displayScale !== 'fit' && 'browser-frame-scroll-scaled'">
-          <div class="browser-frame-stage">
+        <div class="h-full w-full" :class="displayScale !== 'fit' ? 'overflow-auto' : 'overflow-hidden'">
+          <div class="flex items-center justify-center" :class="displayScale !== 'fit' ? 'h-max min-h-full w-max min-w-full' : 'h-full w-full'">
         <img
           ref="screen"
           :style="displayFrameStyle"
           data-browser-frame="live"
+          class="block h-auto w-auto min-w-0 select-none focus:outline-2 focus:-outline-offset-2 focus:outline-ring"
+          :class="displayScale !== 'fit' ? 'max-h-none max-w-none shrink-0' : 'max-h-full max-w-full shrink'"
           tabindex="0"
           v-show="selectedId && framePageId === selectedId"
           :alt="t('browser.liveBrowser')"
@@ -1367,7 +1363,8 @@ onBeforeUnmount(() => {
           :src="previewFrame.src"
           :alt="t('browser.loadingTab')"
           draggable="false"
-          class="pointer-events-none"
+          class="pointer-events-none block h-auto w-auto min-w-0 select-none"
+          :class="displayScale !== 'fit' ? 'max-h-none max-w-none shrink-0' : 'max-h-full max-w-full shrink'"
         />
           </div>
         </div>

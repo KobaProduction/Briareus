@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue"
-import { InputNumber } from "ant-design-vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
 import { useI18n } from "vue-i18n"
 import {
   controlPanelApi,
@@ -99,14 +99,14 @@ onMounted(() => {
     <h3 class="px-2 text-sm font-semibold">{{ t("browser.tabPolicy") }}</h3>
     <label class="flex items-center justify-between gap-3 px-2 text-xs">
       <span>{{ t("browser.maxTabs") }}</span>
-      <InputNumber
+      <NumberInput
         :value="form.max_tabs"
         :min="1"
         :max="100"
-        :precision="0"
+
         :disabled="saving"
         class="w-28"
-        size="small"
+
         @update:value="updateLimit"
       />
     </label>
@@ -119,14 +119,14 @@ onMounted(() => {
       class="flex items-center justify-between gap-3 px-2 text-xs"
     >
       <span>{{ t("browser.idleCloseTimeout") }}</span>
-      <InputNumber
+      <NumberInput
         :value="form.idle_timeout_seconds"
         :min="30"
         :max="86400"
-        :precision="0"
+
         :disabled="saving"
         class="w-28"
-        size="small"
+
         @update:value="updateIdleTimeout"
       />
     </label>

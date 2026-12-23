@@ -4,6 +4,8 @@ import { useI18n } from "vue-i18n"
 import { gatewayCallsApi, type GatewayCallDetail, type GatewayInvocation } from "@/shared/api/calls"
 import JsonView from "@/shared/ui/JsonView.vue"
 import AppDialog from "@/shared/ui/AppDialog.vue"
+import { formatDuration } from "@/shared/lib/format"
+import { uiPreferences } from "@/shared/lib/preferences"
 
 const props = defineProps<{ record: GatewayInvocation | null; status: string }>()
 defineEmits<{ close: [] }>()
@@ -30,43 +32,45 @@ watch(
 
 function timestamp(ms: number): string | null {
   const date = new Date(ms)
-  return ms > 0 && Number.isFinite(date.getTime()) ? date.toISOString() : null
+  return ms > 0 && Number.isFinite(date.getTime()) ? date.toLocaleString(uiPreferences.locale.value === "ru" ? "ru-RU" : "en-US", { dateStyle: "medium", timeStyle: "medium" }) : null
 }
 </script>
 
 <template>
   <AppDialog :open="record !== null" :title="t('calls.details')" :close-label="t('common.close')" @close="$emit('close')">
-    <article v-if="record" class="space-y-5 break-words text-sm" data-testid="mcp-call-details">
-      <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-        <template v-if="detail"><dt>{{ t("calls.node") }}</dt><dd class="font-mono">{{ detail.node }}</dd></template>
-        <template v-if="detail"><dt>{{ t("calls.accountLabel") }}</dt><dd class="break-all font-mono" data-testid="call-actor">{{ detail.actor?.label ?? t("calls.actorNotRecorded") }}</dd></template>
-        <dt>{{ t("calls.journalId") }}</dt><dd class="font-mono">{{ record.id }}</dd>
-        <dt>{{ t("calls.time") }}</dt><dd>{{ timestamp(record.occurred_at_ms) ?? t("calls.unavailableField") }}</dd>
-        <dt>{{ t("common.status") }}</dt><dd>{{ status }}</dd>
-        <dt>{{ t("calls.duration") }}</dt><dd class="tabular-nums">{{ record.duration_ms == null ? t("calls.unavailableField") : t("calls.exactMs", { value: String(record.duration_ms) }) }}</dd>
-      </dl>
-      <p v-if="failed" role="status" class="text-muted-foreground">{{ t("calls.detailUnavailable") }}</p>
-      <p v-else-if="!detail" role="status">{{ t("common.loading") }}</p>
-      <section>
-        <h3 class="mb-2 font-semibold">{{ t("calls.requestDetails") }}</h3>
-        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-          <dt>{{ t("calls.module") }}</dt><dd>{{ record.service || t("calls.unavailableField") }}</dd>
-          <dt>{{ t("calls.mcpMethod") }}</dt><dd>{{ record.tool ? "tools/call" : t("calls.unavailableField") }}</dd>
-          <dt>{{ t("calls.tool") }}</dt><dd class="font-mono">{{ record.tool ?? t("calls.unavailableField") }}</dd>
+    <article v-if="record" class="space-y-3 break-words text-sm" data-testid="mcp-call-details">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span class="font-medium text-foreground">{{ record.service }} / {{ record.tool ?? '—' }}</span>
+        <span>{{ status }}</span>
+        <span>{{ timestamp(record.occurred_at_ms) ?? t('calls.unavailableField') }}</span>
+        <span class="tabular-nums">{{ record.duration_ms == null ? '—' : formatDuration(record.duration_ms) }}</span>
+      </div>
+      <details class="rounded-md border border-border/60 px-3 py-2 text-xs text-muted-foreground">
+        <summary class="cursor-pointer font-medium">{{ t('calls.technicalMetadata') }}</summary>
+        <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+          <dt>{{ t('calls.journalId') }}</dt><dd class="font-mono">{{ record.id }}</dd>
+          <template v-if="detail"><dt>{{ t('calls.node') }}</dt><dd class="break-all font-mono">{{ detail.node }}</dd></template>
+          <template v-if="detail"><dt>{{ t('calls.accountLabel') }}</dt><dd class="break-all font-mono" data-testid="call-actor">{{ detail.actor?.login ?? detail.actor?.label ?? t('calls.actorNotRecorded') }}</dd></template>
+          <template v-if="detail?.signature"><dt>{{ t('calls.signature') }}</dt><dd class="break-all font-mono">{{ detail.signature }}</dd></template>
         </dl>
-        <p v-if="detail" class="my-2 text-muted-foreground">{{ t("calls.signature") }}: <code>{{ detail.signature ?? t("calls.unavailableField") }}</code></p>
+      </details>
+      <p v-if="failed" role="status" class="text-muted-foreground">{{ t('calls.detailUnavailable') }}</p>
+      <p v-else-if="!detail" role="status">{{ t('common.loading') }}</p>
+      <section>
+        <h3 class="mb-1.5 font-semibold">{{ t("calls.requestDetails") }}</h3>
+        <p class="text-xs text-muted-foreground">{{ record.tool ? 'tools/call' : t('calls.unavailableField') }} · {{ record.service || t('calls.unavailableField') }}</p>
         <div v-if="detail?.request.state === 'recorded'">
           <p class="mb-1 text-muted-foreground">{{ t("calls.safeProjection") }}</p>
           <JsonView :value="detail.request.value" exact-json />
         </div>
-        <p v-else-if="detail" class="mt-2 text-muted-foreground">{{ t(detail.request.state === 'omitted' ? "calls.bodyOmitted" : "calls.requestNotRecorded") }}</p>
+        <div v-else-if="detail" class="mt-1.5 space-y-1 text-xs text-muted-foreground">
+          <p>{{ t(detail.request.state === 'omitted' ? "calls.bodyOmitted" : "calls.requestNotRecorded") }}</p>
+          <p v-if="detail.summary" class="font-mono text-foreground">{{ t('calls.durableMetadata') }}: tools/call · {{ detail.summary.service }} / {{ detail.summary.tool }}</p>
+        </div>
       </section>
       <section>
-        <h3 class="mb-2 font-semibold">{{ t("calls.responseDetails") }}</h3>
-        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-          <dt>HTTP</dt><dd>{{ record.http_status ?? t("calls.unavailableField") }}</dd>
-          <dt>{{ t("calls.mcpOutcome") }}</dt><dd>{{ record.mcp_outcome ?? t("calls.unavailableField") }}</dd>
-        </dl>
+        <h3 class="mb-1.5 font-semibold">{{ t("calls.responseDetails") }}</h3>
+        <p class="mb-2 text-xs text-muted-foreground">HTTP {{ record.http_status ?? '—' }} · {{ record.mcp_outcome ?? t('calls.unavailableField') }}</p>
         <div v-if="detail?.response.state === 'recorded'">
           <p class="mb-1 text-muted-foreground">{{ t("calls.safeProjection") }}</p>
           <JsonView :value="detail.response.value" exact-json />

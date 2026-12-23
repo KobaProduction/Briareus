@@ -22,6 +22,13 @@ No backend container is required to build or start the frontend.
 
 For UI edits, agents must first run the [native loopback API + Vite/HMR workflow](../../../docs/operations/local-ui-development.md) and validate the actual browser route and mobile/desktop states. Never repeatedly deploy CI/Coolify solely to inspect small UI changes. The test-only Rust API fixture runs real admin handlers and SQLite with synthetic browser identity, without OAuth or production dependencies. Full native release validation remains mandatory before publication.
 
+For interactive diagnostics, open the **complete local application** at
+`http://server-mcp-hand:5189/admin/#calls` (see the local UI workflow).
+The loopback Rust fixture supplies synthetic Gateway audit through the real
+API and WebSocket while `App.vue`, navigation, sidebar, theme and dialogs stay
+mounted. Standalone `tests/*.fixture.html` files remain automated regression
+fixtures only; they are not a substitute for inspecting the application shell.
+
 ## Runtime modes
 
 ### Preview

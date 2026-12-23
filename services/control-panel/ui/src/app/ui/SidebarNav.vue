@@ -10,6 +10,10 @@ import { navigation } from "@/shared/navigation/router"
 import ServiceLogo from "@/shared/ui/ServiceLogo.vue"
 import Tooltip from "@/shared/ui/Tooltip.vue"
 
+const navRow = "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-start text-[13px] leading-[18px] text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-accent data-[active=true]:font-medium data-[active=true]:text-foreground motion-reduce:transition-none"
+const groupRow = "h-7 text-xs font-medium"
+const collapsedRow = "justify-center px-0"
+
 const props = defineProps<{ collapsed: boolean; activePath: string }>()
 const emit = defineEmits<{ navigate: []; "expand-group": [id: string] }>()
 const { t, te } = useI18n()
@@ -45,7 +49,7 @@ function expandGroup(id: string): void {
   <nav class="sidebar-nav space-y-1.5" :data-collapsed="collapsed" :aria-label="t('services.navigation')">
     <div class="space-y-0.5">
       <Tooltip v-for="item in core" :key="item.path" :label="item.label" side="right" :disabled="!collapsed">
-        <button type="button" class="nav-row" :data-active="coreActive(item.id)"
+        <button type="button" :class="[navRow, collapsed && collapsedRow]" :data-active="coreActive(item.id)"
           :aria-current="coreActive(item.id) ? 'page' : undefined"
           :aria-label="item.label" @click="navigate(item.path)">
           <component :is="item.icon" class="size-4 shrink-0" />
@@ -54,7 +58,7 @@ function expandGroup(id: string): void {
       </Tooltip>
     </div>
     <div v-if="!collapsed" class="border-t border-border pt-1">
-      <button type="button" class="nav-row nav-reveal" :data-active="catalog.showUnavailable"
+      <button type="button" :class="[navRow, groupRow]" :data-active="catalog.showUnavailable"
         :aria-pressed="catalog.showUnavailable" :aria-label="t('services.showUnavailable')"
         @click="catalog.showUnavailable = !catalog.showUnavailable">
         <component :is="catalog.showUnavailable ? EyeOff : Eye" class="size-4 shrink-0" />
@@ -64,7 +68,7 @@ function expandGroup(id: string): void {
     <div class="space-y-1 border-t border-border pt-1">
       <template v-for="group in groups" :key="group.id">
         <Tooltip v-if="collapsed" :label="groupLabel(group.id)" side="right">
-          <button type="button" class="nav-row nav-group" :data-nav-group="group.id"
+          <button type="button" :class="[navRow, groupRow, collapsedRow]" :data-nav-group="group.id"
             :data-active="activeGroup === group.id" :aria-label="groupLabel(group.id)"
             aria-expanded="false" aria-controls="app-navigation" @click="expandGroup(group.id)">
             <component :is="groupIcons[group.id] ?? Cable" class="size-4 shrink-0" />
@@ -72,17 +76,17 @@ function expandGroup(id: string): void {
         </Tooltip>
         <CollapsibleRoot v-else :open="!catalog.collapsedGroups.includes(group.id)"
           @update:open="catalog.setGroupOpen(group.id, $event)">
-          <CollapsibleTrigger class="nav-row nav-group" :data-nav-group="group.id"
+          <CollapsibleTrigger class="group" :class="[navRow, groupRow]" :data-nav-group="group.id"
             :data-active="activeGroup === group.id && catalog.collapsedGroups.includes(group.id)"
             :aria-label="groupLabel(group.id)">
             <component :is="groupIcons[group.id] ?? Cable" class="size-4 shrink-0" />
             <span class="min-w-0 flex-1 truncate">{{ groupLabel(group.id) }}</span>
-            <ChevronRight class="group-chevron size-3.5 shrink-0" />
+            <ChevronRight class="size-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
           </CollapsibleTrigger>
-          <CollapsibleContent class="nav-group-items space-y-0.5">
+          <CollapsibleContent class="nav-group-items ms-3.5 space-y-0.5 border-s border-border ps-1.5">
             <button v-for="service in group.services" :key="service.id" type="button"
-              class="nav-row" :data-nav-service="service.id"
-              :data-active="currentService === service.id" :class="!service.connected && 'opacity-50'"
+              :class="[navRow, !service.connected && 'opacity-50']" :data-nav-service="service.id"
+              :data-active="currentService === service.id"
               :aria-current="currentService === service.id ? 'page' : undefined"
               :aria-label="service.name" @click="navigate(servicePath(service.id))">
               <ServiceLogo :service-id="service.id" />
@@ -94,34 +98,3 @@ function expandGroup(id: string): void {
     </div>
   </nav>
 </template>
-
-<style scoped>
-.nav-row {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  height: 2rem;
-  align-items: center;
-  gap: .5rem;
-  border-radius: .375rem;
-  padding-inline: .5rem;
-  color: var(--muted-foreground);
-  font-size: .8125rem;
-  line-height: 1.125rem;
-  text-align: start;
-  transition: background-color .12s, color .12s;
-}
-.nav-row:hover, .nav-row[data-active="true"] { background: var(--accent); color: var(--foreground); }
-.nav-row[data-active="true"] { font-weight: 500; }
-.nav-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.nav-reveal, .nav-group { height: 1.75rem; font-size: .75rem; }
-.nav-group { font-weight: 500; }
-.group-chevron { transition: transform .12s; }
-.nav-group[data-state="open"] .group-chevron { transform: rotate(90deg); }
-.nav-group-items { margin-inline-start: .875rem; padding-inline-start: .375rem; border-inline-start: 1px solid var(--border); }
-.nav-group-items .nav-row { height: 2rem; font-size: .8125rem; }
-.sidebar-nav[data-collapsed="true"] .nav-row { justify-content: center; padding-inline: 0; height: 2rem; }
-@media (prefers-reduced-motion: reduce) {
-  .nav-row, .group-chevron { transition: none; }
-}
-</style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import { Select } from "ant-design-vue"
+import AppSelect from "@/shared/ui/AppSelect.vue"
 import { useI18n } from "vue-i18n"
 import { setLocale } from "@/shared/i18n"
 import { uiPreferences } from "@/shared/lib/preferences"
@@ -24,34 +24,33 @@ function locale(value: unknown): void {
 </script>
 <template>
   <div class="space-y-6">
-    <section class="settings-card max-w-3xl">
+    <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold max-w-3xl">
       <h2>{{ t("settings.interface") }}</h2>
-      <label class="setting-row"
+      <label class="flex min-h-13 flex-wrap items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("settings.language") }}</b
-          ><small>{{ t("settings.languageHint") }}</small></span
-        ><Select
-          :value="uiPreferences.locale.value"
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.languageHint") }}</small></span
+        ><AppSelect
+          :model-value="uiPreferences.locale.value"
+          :ariaLabel="t('settings.language')"
           :options="languages"
-          class="w-44"
-          @change="locale" /></label
-      ><label class="setting-row"
+          @update:model-value="locale" /></label
+      ><label class="flex min-h-13 flex-wrap items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("settings.theme") }}</b
-          ><small>{{ t("settings.themeHint") }}</small></span
-        ><Select
-          v-model:value="uiPreferences.theme.value"
-          :options="themes"
-          class="w-44" /></label
-      ><label class="setting-row"
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.themeHint") }}</small></span
+        ><AppSelect
+          v-model="uiPreferences.theme.value"
+          :ariaLabel="t('settings.theme')"
+          :options="themes" /></label
+      ><label class="flex min-h-13 flex-wrap items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("settings.density") }}</b
-          ><small>{{ t("settings.densityHint") }}</small></span
-        ><Select
-          v-model:value="uiPreferences.density.value"
-          :options="densities"
-          class="w-44"
-      /></label>
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.densityHint") }}</small></span
+        ><AppSelect
+          v-model="uiPreferences.density.value"
+          :ariaLabel="t('settings.density')"
+          :options="densities" /></label>
     </section>
   </div>
 </template>

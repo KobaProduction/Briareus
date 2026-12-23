@@ -33,6 +33,7 @@ const props = withDefaults(defineProps<{
   framed?: boolean
   fillHeight?: boolean
   dense?: boolean
+  externalSort?: { column: string; direction: "asc" | "desc" } | null
 }>(), {
   loading: false,
   virtual: false,
@@ -42,7 +43,7 @@ const props = withDefaults(defineProps<{
   fillHeight: false,
 })
 
-const emit = defineEmits<{ endReached: []; rowClick: [record: any]; scrollPosition: [atTop: boolean] }>()
+const emit = defineEmits<{ endReached: []; rowClick: [record: any]; scrollPosition: [atTop: boolean]; sortHeader: [column: string] }>()
 const { t } = useI18n()
 const scrollElement = ref<HTMLElement | null>(null)
 
@@ -108,6 +109,7 @@ function rowRecord(index: number): any {
 }
 
 function sortDirection(columnId: string): false | "asc" | "desc" {
+  if (props.externalSort !== undefined) return props.externalSort?.column === columnId ? props.externalSort.direction : false
   return table.getColumn(columnId)?.getIsSorted() ?? false
 }
 
@@ -118,6 +120,7 @@ function columnSortAria(columnId: string, sortable: boolean): "ascending" | "des
 }
 
 function toggleSort(columnId: string): void {
+  if (props.externalSort !== undefined) { emit("sortHeader", columnId); return }
   const column = table.getColumn(columnId)
   if (column?.getCanSort()) column.toggleSorting()
 }
@@ -148,7 +151,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
 
 <template>
   <div
-    class="ts-table overflow-hidden bg-card"
+    class="overflow-hidden bg-card"
     :class="[framed && 'rounded-xl border border-border/70 shadow-[0_1px_2px_rgb(0_0_0_/_0.03)]', fillHeight && 'flex min-h-0 flex-col']"
   >
     <div
@@ -217,7 +220,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
             :key="String(virtualRow.key)"
             role="row"
             :aria-rowindex="(rowIndexOffset ?? 0) + virtualRow.index + 2"
-            class="ts-table-row absolute left-0 grid w-full border-b border-border/40 text-[12px] hover:bg-accent/45"
+            class="transition-colors [&>div]:overflow-hidden absolute left-0 grid w-full border-b border-border/40 text-[12px] hover:bg-accent/45"
             :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
             :tabindex="clickable ? 0 : undefined"
             @keydown="onRowKey($event, rowRecord(virtualRow.index))"
@@ -256,7 +259,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
           :key="originalKey(row.original, rowIndex)"
           role="row"
           :aria-rowindex="(rowIndexOffset ?? 0) + rowIndex + 2"
-          class="ts-table-row grid border-b border-border/40 text-[12px] last:border-b-0 hover:bg-accent/45"
+          class="transition-colors [&>div]:overflow-hidden grid border-b border-border/40 text-[12px] last:border-b-0 hover:bg-accent/45"
           :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
           :tabindex="clickable ? 0 : undefined"
           @keydown="onRowKey($event, row.original)"

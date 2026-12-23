@@ -1,10 +1,8 @@
 /** Isolated browser-only account editor fixture; never part of production UI. */
 import { createApp, h, defineAsyncComponent } from "vue"
 import { TooltipProvider } from "reka-ui"
-import { ConfigProvider } from "ant-design-vue"
 import { panelPinia } from "@/shared/state/pinia"
 import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
 if (location.hostname !== "127.0.0.1" && location.hostname !== "server-mcp-hand") throw new Error("Isolated test host only")
@@ -75,5 +73,5 @@ accountsApi.updateAccount = async (current, payload) => {
 accountsApi.deleteAccount = async () => { throw new Error("No fixture deletion") }
 const panel = defineAsyncComponent(() => import("@/features/accounts/AccountsPanel.vue"))
 i18n.global.locale.value = "en"
-const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-4" }, [h(panel, { title: "Account fixture", description: "Synthetic only", providers: ["github", "gitlab"] })]) }) }) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-4" }, [h(panel, { title: "Account fixture", description: "Synthetic only", providers: ["github", "gitlab"] })]) }) })
 app.use(panelPinia); app.use(i18n); app.mount("#app")

@@ -109,7 +109,21 @@ async fn read_gateway_calls(state: &AdminState, feed: &mut GatewayCallFeed) {
     };
     if let Some(event) = event {
         publish_gateway_call(state, event).await;
+    } else if !feed.unavailable {
+        // Keep a verified unchanged snapshot available to late subscribers.
+        state.core.events.refresh_gateway_snapshot().await;
     }
+}
+
+#[cfg(feature = "local-ui-dev")]
+pub(crate) fn spawn_local_ui_diagnostics(state: AdminState) {
+    tokio::spawn(reconcile_gateway_tool_calls(state.clone()));
+    tokio::spawn(async move {
+        loop {
+            publish_workspace_snapshot(&state).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
 }
 
 async fn reconcile_gateway_tool_calls(state: AdminState) {

@@ -701,9 +701,12 @@ impl McpGateway {
 
     pub(crate) async fn audit_detail(&self, id: u64) -> Result<Option<serde_json::Value>, ()> {
         let actor = self.audit_journal.tool_actor(id).await.map_err(|_| ())?;
-        Ok(actor.map(|actor| {
+        let summary = self.audit_journal.tool_summary(id).await.map_err(|_| ())?;
+        Ok(summary.map(|summary| {
             let mut view = self.details.lookup(id);
-            view["actor"] = actor;
+            // Durable, payload-free metadata; not a captured request body.
+            view["summary"] = summary;
+            view["actor"] = actor.unwrap_or(serde_json::Value::Null);
             view
         }))
     }

@@ -77,7 +77,7 @@ onMounted(() => { void load() })
   <div class="space-y-5">
     <PageHeader :title="t('analyzerG.title')" :description="t('analyzerG.description')" />
     <GuidancePanel :vocabulary="owner?.vocabulary" />
-    <section class="settings-card max-w-3xl" aria-labelledby="analyzer-vocabulary-heading">
+    <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold max-w-3xl" aria-labelledby="analyzer-vocabulary-heading">
       <h2 id="analyzer-vocabulary-heading">{{ t("analyzerG.vocabulary") }}</h2>
       <p class="mt-1 text-sm text-muted-foreground">{{ t("analyzerG.vocabularyHint") }}</p>
       <p v-if="loading" role="status" class="mt-4 text-sm">{{ t("analyzerG.loading") }}</p>

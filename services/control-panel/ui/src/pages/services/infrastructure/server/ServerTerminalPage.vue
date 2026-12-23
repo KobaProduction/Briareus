@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, onBeforeUnmount, ref } from "vue"
-import { InputNumber, Modal, Select, Tag } from "ant-design-vue"
+import AppDialog from "@/shared/ui/AppDialog.vue"
+import AppSelect from "@/shared/ui/AppSelect.vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
 import { RefreshCw, Save, Trash2 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import {
@@ -249,7 +251,7 @@ onBeforeUnmount(() => clearInterval(poll))
       <p class="mt-3 text-xs text-muted-foreground">{{ t("terminal.containerLimitsHint") }}</p>
     </section>
     <LoadingSkeleton v-if="!settings" :rows="4" :columns="2" />
-    <section v-else class="settings-card">
+    <section v-else class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold">
       <div class="flex items-center justify-between">
         <div>
           <h2>{{ t("settings.terminal") }}</h2>
@@ -263,17 +265,17 @@ onBeforeUnmount(() => clearInterval(poll))
       </div>
       <p v-if="policyError" role="alert" class="text-sm text-destructive">{{ policyError }}</p>
       <fieldset :disabled="savingPolicy" :aria-busy="savingPolicy" class="min-w-0">
-      <label class="setting-row"><span><b>{{ t("terminal.maxProcesses") }}</b><small>{{ t("terminal.maxProcessesHint") }}</small></span><InputNumber v-model:value="maxProcesses" :min="1" :max="256" :disabled="savingPolicy" /></label>
-      <label class="setting-row"
+      <label class="flex min-h-13 items-center justify-between gap-4 border-t border-border py-3 text-sm"><span><b>{{ t("terminal.maxProcesses") }}</b><small class="mt-1 block font-normal text-muted-foreground">{{ t("terminal.maxProcessesHint") }}</small></span><NumberInput v-model:value="maxProcesses" :min="1" :max="256" :disabled="savingPolicy" /></label>
+      <label class="flex min-h-13 items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("terminal.maxExec") }}</b
-          ><small>{{ t("common.seconds") }}</small></span
-        ><InputNumber v-model:value="maxExec" :min="1" :max="86400" :disabled="savingPolicy" /></label
-      ><label class="setting-row"
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("common.seconds") }}</small></span
+        ><NumberInput v-model:value="maxExec" :min="1" :max="86400" :disabled="savingPolicy" /></label
+      ><label class="flex min-h-13 items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("terminal.maxRuntime") }}</b
-          ><small>{{ t("common.seconds") }}</small></span
-        ><InputNumber v-model:value="maxJob" :min="1" :max="604800" :disabled="savingPolicy"
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("common.seconds") }}</small></span
+        ><NumberInput v-model:value="maxJob" :min="1" :max="604800" :disabled="savingPolicy"
       /></label></fieldset>
     </section>
     <div class="space-y-3">
@@ -302,7 +304,7 @@ onBeforeUnmount(() => clearInterval(poll))
       >
     </div>
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t("terminal.jobs") }}</h2><Select v-model:value="jobFilter" :aria-label="t('terminal.jobFilter')" class="w-48" :options="[{value:'all',label:t('terminal.allJobs')},{value:'active',label:t('terminal.activeJobs')},{value:'finished',label:t('terminal.finishedJobs')}]" /></div>
+      <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t("terminal.jobs") }}</h2><div class="w-48"><AppSelect v-model="jobFilter" :ariaLabel="t('terminal.jobFilter')" :options="[{value:'all',label:t('terminal.allJobs')},{value:'active',label:t('terminal.activeJobs')},{value:'finished',label:t('terminal.finishedJobs')}]" /></div></div>
       <DataTable
         :columns="jobColumns"
         :table-label="t('terminal.jobs')"
@@ -314,15 +316,10 @@ onBeforeUnmount(() => clearInterval(poll))
         :scroll-y="520"
         ><template #bodyCell="{ column, record, value }"
           ><template v-if="column.key === 'state'"
-            ><Tag
-              :color="
-                record.state === 'running'
-                  ? 'green'
-                  : record.state === 'failed'
-                    ? 'red'
-                    : 'default'
-              "
-              >{{ t(statusLabelKey("job", record.state)) }}</Tag
+            ><span
+              class="inline-flex rounded-md border border-border px-2 py-0.5 text-xs"
+              :class="record.state === 'running' ? 'text-emerald-600 dark:text-emerald-400' : record.state === 'failed' ? 'text-destructive' : 'text-muted-foreground'"
+              >{{ t(statusLabelKey("job", record.state)) }}</span
             ></template
           ><template v-else-if="column.key === 'duration_seconds'">{{ formatDuration(record.duration_seconds, "second") }}</template
           ><template v-else-if="column.key === 'job_id'"
@@ -359,12 +356,11 @@ onBeforeUnmount(() => clearInterval(poll))
         ></DataTable
       >
     </div>
-    <Modal
+    <AppDialog
       :open="Boolean(selected)"
       :title="t('terminal.jobTitle')"
-      :footer="null"
       width="900px"
-      @cancel="closeJob"
+      @close="closeJob"
       ><div v-if="selected" class="space-y-4 text-sm">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
@@ -388,7 +384,7 @@ onBeforeUnmount(() => clearInterval(poll))
           class="max-h-[55vh] overflow-auto rounded-lg bg-black p-4 text-xs text-zinc-200 whitespace-pre-wrap"
           >{{ textValue(selected.tail.output) }}</pre
         >
-      </div></Modal
+      </div></AppDialog
     >
   </div>
 </template>

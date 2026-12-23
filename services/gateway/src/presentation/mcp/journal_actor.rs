@@ -66,5 +66,14 @@ pub(super) fn actor(record: &Value) -> Value {
     else {
         return Value::Null;
     };
-    json!({"kind":"oidc_account","label":label})
+    let login = record
+        .get("oidc_login")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value.chars().all(|c| !c.is_control())
+                && subject(record) != Some(*value)
+        });
+    json!({"kind":"oidc_account","label":label,"login":login})
 }

@@ -302,6 +302,37 @@ async fn detail_actor_alias_is_stable_across_restart_and_client_rotation() {
     assert_safe_actor(&initial);
 }
 
+#[tokio::test]
+async fn oidc_login_is_visible_only_from_private_actor_detail() {
+    let dir = Temp::new();
+    let journal = AuditJournal::open(&dir.0, 65536).unwrap();
+    let mut principal = owner("private-subject");
+    principal.username = "operator-login".into();
+    let id = call_for(&journal, principal, "test-client").await;
+    let actor = journal.tool_actor(id).await.unwrap().unwrap();
+    assert_eq!(actor["login"], "operator-login");
+    assert!(!actor.to_string().contains("private-subject"));
+    let summary = journal.tool_summary(id).await.unwrap().unwrap();
+    assert_eq!(summary["tool"], "list_fixture");
+    drop(journal);
+    let reopened = AuditJournal::open(&dir.0, 65536).unwrap();
+    assert_eq!(reopened.tool_summary(id).await.unwrap().unwrap(), summary);
+    assert!(summary.get("params").is_none());
+    let public = reopened.recent(None, 10).await.unwrap();
+    assert!(!public.to_string().contains("operator-login"));
+    assert!(!public.to_string().contains("private-subject"));
+}
+
+#[tokio::test]
+async fn oidc_actor_does_not_invent_login_from_subject() {
+    let dir = Temp::new();
+    let journal = AuditJournal::open(&dir.0, 65536).unwrap();
+    let mut fallback = owner("subject-only");
+    fallback.username = "subject-only".into();
+    let id = call_for(&journal, fallback, "test-client").await;
+    assert!(journal.tool_actor(id).await.unwrap().unwrap()["login"].is_null());
+}
+
 async fn first_record(path: &std::path::Path) -> u64 {
     let journal = AuditJournal::open(path, 65536).unwrap();
     call_for(&journal, owner("actor-a"), "first").await
@@ -309,6 +340,7 @@ async fn first_record(path: &std::path::Path) -> u64 {
 
 fn assert_safe_actor(initial: &Value) {
     assert_eq!(initial["kind"], "oidc_account");
+    assert_eq!(initial["login"], "fixture");
     assert!(!initial.to_string().contains("actor-a"));
     assert_eq!(
         super::journal_actor::actor(&json!({"subject":"historical-subject"})),

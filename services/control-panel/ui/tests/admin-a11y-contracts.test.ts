@@ -58,9 +58,9 @@ describe("shared admin accessibility contract (#598)", () => {
 
   test("browser address and browser-theme selector have accessible labels", () => {
     const source = template("pages/services/web/playwright/BrowserOperator.vue")
-    const theme = elements(source, "Select").find(node => boundValue(node, "value") === "themePreset")
+    const theme = elements(source, "AppSelect").find(node => boundValue(node, "model-value") === "themePreset")
     expect(theme).toBeTruthy()
-    expect(boundValue(theme!, "aria-label")).toBe("t('browser.browserTheme')")
+    expect(boundValue(theme!, "ariaLabel")).toBe("t('browser.browserTheme')")
     expect((theme!.props ?? []).find(p => p.name === "id")?.value?.content).toBe("browser-theme-select")
     expect(elements(source, "label").some(label => (label.props ?? []).some(p => p.name === "for" && p.value?.content === "browser-theme-select"))).toBe(true)
     const input = elements(source, "input").find(node =>
@@ -71,14 +71,14 @@ describe("shared admin accessibility contract (#598)", () => {
     expect(en.browser.addressBar).toBeTruthy()
   })
 
-  test("worker toggle stays an Ant Design Switch and identifies its worker", () => {
+  test("worker toggle uses the shared Reka Switch and identifies its worker", () => {
     const source = template("pages/services/analysis/ghidra/GhidraProjects.vue")
-    const checkedSwitch = elements(source, "Switch").find(node => boundValue(node, "checked") === "record.enabled !== false")
+    const checkedSwitch = elements(source, "Switch").find(node => boundValue(node, "model-value") === "record.enabled !== false")
     expect(checkedSwitch).toBeTruthy()
     expect(attribute(checkedSwitch!, "aria-label")).toBe(true)
-    expect(source).toContain("@change=")
+    expect(source).toContain("@update:model-value=")
     const file = readFileSync(fileURLToPath(new URL("../src/pages/services/analysis/ghidra/GhidraProjects.vue", import.meta.url)), "utf8")
-    expect(file).toContain('from "ant-design-vue"')
+    expect(file).toContain('import Switch from "@/shared/ui/Switch.vue"')
   })
 
   test("native file picker announces the action, without changing upload API", () => {

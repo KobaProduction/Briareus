@@ -64,7 +64,7 @@ describe("agent-created Playwright sessions are live-managed, not user-created",
   })
 
   test("operator-configured external retention follows Internal tab settings and exposes pending group release", () => {
-    expect(editor).toContain('InputNumber')
+    expect(editor).toContain('NumberInput')
     expect(editor).toContain('Switch')
     expect(editor).toContain('leaseDraft.idle_timeout_seconds')
     expect(editor).toContain(':min="30"')

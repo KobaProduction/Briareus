@@ -13,7 +13,6 @@
   "dependencies": {
     "@tanstack/vue-table": "9.2.4",
     "@tanstack/vue-virtual": "3.13.39",
-    "ant-design-vue": "4.2.6",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "dayjs": "1.11.23",

@@ -22,6 +22,22 @@ fn actor_fixture() -> Value {
 }
 
 #[test]
+fn verified_oidc_login_is_preserved_in_private_actor_projection() {
+    let mut value = actor_fixture();
+    value["records"][0]["actor"]["login"] = json!("local-admin");
+    let ids = ActorIds::parse("0,3").unwrap();
+    let decoded: GatewayCallActors = serde_json::from_value(value.clone()).unwrap();
+    assert!(decoded.valid(&ids, NODE));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+    value["records"][0]["actor"]["login"] = json!("bad\nlogin");
+    assert!(
+        !serde_json::from_value::<GatewayCallActors>(value)
+            .unwrap()
+            .valid(&ids, NODE)
+    );
+}
+
+#[test]
 fn rejects_empty_duplicate_and_noncanonical_ids() {
     const BAD: &[&str] = &[
         "",

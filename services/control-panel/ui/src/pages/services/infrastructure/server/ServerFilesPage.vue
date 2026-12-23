@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, ref } from "vue"
-import { Modal } from "ant-design-vue"
+import AppDialog from "@/shared/ui/AppDialog.vue"
 import { ArrowUp, FolderPlus, RefreshCw, Upload } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { controlPanelApi, type FileEntry, type FilesState } from "@/shared/api/control-panel"
@@ -158,13 +158,13 @@ onMounted(() => { void load("") })
     <DataTable :columns="columns" :table-label="t('nav.files')" :data-source="rows" :loading="loading" row-key="path" :pagination="false" virtual :scroll-y="600" @end-reached="loadMore">
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'name'">
-          <button v-if="record.type === 'directory'" class="block min-w-0 max-w-full truncate whitespace-nowrap text-left font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :title="record.name + '/'" style="overflow: hidden" :disabled="mutationBusy" @click="load(record.path)">{{ record.name }}/</button>
-          <span v-else class="block min-w-0 max-w-full truncate whitespace-nowrap" :title="record.name" style="overflow: hidden">{{ record.name }}</span>
+          <button v-if="record.type === 'directory'" class="block min-w-0 max-w-full truncate whitespace-nowrap text-left font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :title="record.name + '/'" :disabled="mutationBusy" @click="load(record.path)">{{ record.name }}/</button>
+          <span v-else class="block min-w-0 max-w-full truncate whitespace-nowrap" :title="record.name">{{ record.name }}</span>
         </template>
         <template v-else-if="column.key === 'size_bytes'">{{ record.type === "file" ? formatBytes(record.size_bytes) : "—" }}</template>
         <template v-else-if="column.key === 'actions'">
           <div class="flex gap-1">
-            <button v-if="record.type === 'file'" class="btn-link" :disabled="mutationBusy" @click="download(String(record.path))">{{ t("files.download") }}</button>
+            <button v-if="record.type === 'file'" class="inline-flex min-h-8 items-center px-2 text-xs font-medium underline underline-offset-3" :disabled="mutationBusy" @click="download(String(record.path))">{{ t("files.download") }}</button>
             <Button variant="ghost" size="sm" :disabled="mutationBusy" @click="remove(record)">{{ t("common.delete") }}</Button>
           </div>
         </template>
@@ -172,20 +172,22 @@ onMounted(() => { void load("") })
       </template>
     </DataTable>
 
-    <Modal :open="uploadOpen" :title="t('files.uploadTitle')" :confirm-loading="uploadBusy" :closable="!uploadBusy" :keyboard="!uploadBusy" :mask-closable="!uploadBusy" :ok-button-props="{ disabled: !uploadFile || mutationBusy }" :cancel-button-props="{ disabled: uploadBusy }" @ok="upload" @cancel="closeUpload">
+    <AppDialog :open="uploadOpen" :title="t('files.uploadTitle')" :busy="uploadBusy" :close-label="t('common.close')" @close="closeUpload">
       <div class="space-y-3 py-3">
         <input type="file" :aria-label="t('files.uploadTitle')" :disabled="uploadBusy" @change="selectUpload" />
         <label class="flex items-center gap-2 text-sm"><input v-model="overwrite" type="checkbox" :disabled="uploadBusy" />{{ t("files.overwrite") }}</label>
         <p v-if="uploadError" role="alert" class="break-words text-sm text-destructive">{{ uploadError }}</p>
         <p v-if="uploadBusy" role="status" class="sr-only">{{ t("files.saving") }}</p>
       </div>
-    </Modal>
-    <Modal :open="mkdirOpen" :title="t('files.createFolder')" :confirm-loading="mkdirBusy" :closable="!mkdirBusy" :keyboard="!mkdirBusy" :mask-closable="!mkdirBusy" :ok-button-props="{ disabled: !mkdirName.trim() || mutationBusy }" :cancel-button-props="{ disabled: mkdirBusy }" @ok="mkdir" @cancel="closeMkdir">
+      <template #footer><Button variant="outline" :disabled="uploadBusy" @click="closeUpload">{{ t("common.cancel") }}</Button><Button :disabled="!uploadFile || mutationBusy || uploadBusy" @click="upload">{{ t("common.confirm") }}</Button></template>
+    </AppDialog>
+    <AppDialog :open="mkdirOpen" :title="t('files.createFolder')" :busy="mkdirBusy" :close-label="t('common.close')" @close="closeMkdir">
       <div class="space-y-3 py-3">
-        <label class="block space-y-2 text-sm"><span>{{ t("files.name") }}</span><input v-model="mkdirName" class="field" :disabled="mkdirBusy" @keyup.enter="mkdir" /></label>
+        <label class="block space-y-2 text-sm"><span>{{ t("files.name") }}</span><input v-model="mkdirName" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" :disabled="mkdirBusy" @keyup.enter="mkdir" /></label>
         <p v-if="mkdirError" role="alert" class="break-words text-sm text-destructive">{{ mkdirError }}</p>
         <p v-if="mkdirBusy" role="status" class="sr-only">{{ t("files.saving") }}</p>
       </div>
-    </Modal>
+      <template #footer><Button variant="outline" :disabled="mkdirBusy" @click="closeMkdir">{{ t("common.cancel") }}</Button><Button :disabled="!mkdirName.trim() || mutationBusy || mkdirBusy" @click="mkdir">{{ t("common.confirm") }}</Button></template>
+    </AppDialog>
   </div>
 </template>

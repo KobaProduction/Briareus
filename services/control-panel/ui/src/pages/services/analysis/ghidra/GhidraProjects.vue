@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, reactive, ref } from "vue"
-import { InputNumber, Modal, Switch, Tag } from "ant-design-vue"
+import AppDialog from "@/shared/ui/AppDialog.vue"
+import Switch from "@/shared/ui/Switch.vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
 import { Plus, RefreshCw, Save, LoaderCircle } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import {
@@ -240,7 +242,7 @@ onMounted(load)
     >
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
     <p v-if="detailError" role="alert" class="text-sm text-destructive">{{ detailError }}</p>
-    <section class="settings-card">
+    <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold">
       <div class="flex items-center justify-between">
         <div>
           <h2>{{ t("settings.analysis") }}</h2>
@@ -253,11 +255,11 @@ onMounted(load)
         >
       </div>
       <p v-if="policyError" role="alert" class="text-sm text-destructive">{{ policyError }}</p>
-      <label class="setting-row"
+      <label class="flex min-h-13 items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("analysis.idleTimeout") }}</b
-          ><small>{{ t("analysis.idleTimeoutHint") }}</small></span
-        ><InputNumber v-model:value="idleTimeout" :min="0" :max="86400" :disabled="savingPolicy"
+          ><small class="mt-1 block font-normal text-muted-foreground">{{ t("analysis.idleTimeoutHint") }}</small></span
+        ><NumberInput v-model:value="idleTimeout" :min="0" :max="86400" :disabled="savingPolicy"
       /></label>
     </section>
     <div class="space-y-3">
@@ -273,9 +275,9 @@ onMounted(load)
         :scroll-y="520"
         ><template #bodyCell="{ column, record, value }"
           ><template v-if="column.key === 'session'"
-            ><Tag :color="record.session === 'active' ? 'blue' : 'default'">{{
+            ><span :class="record.session === 'active' ? 'text-primary' : 'text-muted-foreground'" class="inline-flex rounded-md border border-border px-2 py-0.5 text-xs">{{
               record.session
-            }}</Tag></template
+            }}</span></template
           ><template v-else-if="column.key === 'actions'"
             ><div class="flex gap-1">
               <Button
@@ -326,15 +328,15 @@ onMounted(load)
         ><template #bodyCell="{ column, record, value }"
           ><template v-if="column.key === 'enabled'"
             ><Switch
-              :checked="record.enabled !== false"
+              :model-value="record.enabled !== false"
               :aria-label="t('analysis.worker') + ' ' + record.worker_index + ': ' + t('common.enabled')"
-              @change="
+              @update:model-value="
                 setWorker(Number(record.worker_index), $event as boolean)
               " /></template
           ><template v-else-if="column.key === 'running'"
-            ><Tag :color="record.running ? 'green' : 'default'">{{
+            ><span :class="record.running ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'" class="inline-flex rounded-md border border-border px-2 py-0.5 text-xs">{{
               record.running ? t("analysis.running") : t("analysis.idle")
-            }}</Tag></template
+            }}</span></template
           ><template v-else-if="column.key === 'actions'"
             ><div class="flex gap-1">
               <Button
@@ -367,36 +369,30 @@ onMounted(load)
         ></DataTable
       >
     </div>
-    <Modal
+    <AppDialog
       :open="createOpen"
       :title="t('analysis.createTitle')"
-      :confirm-loading="creating"
-      :closable="!creating"
-      :keyboard="!creating"
-      :mask-closable="!creating"
-      :ok-button-props="{ disabled: creating || !projectName.trim() }"
-      :cancel-button-props="{ disabled: creating }"
-      @ok="createProject"
-      @cancel="closeCreate"
+       :busy="creating"
+      @close="closeCreate"
       ><div class="space-y-3 py-3">
         <label class="block space-y-1 text-sm"
           ><span>{{ t("analysis.name") }}</span
-          ><input v-model="projectName" class="field" :disabled="creating" /></label
+          ><input v-model="projectName" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" :disabled="creating" /></label
         ><label class="block space-y-1 text-sm"
           ><span>{{ t("analysis.parentDir") }}</span
           ><input
             v-model="parentDir"
-            class="field"
+            class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="creating"
             :placeholder="t('analysis.optional')"
-        /></label><p v-if="createError" role="alert" class="break-words text-sm text-destructive">{{ createError }}</p></div
-    ></Modal>
-    <Modal
+        /></label><p v-if="createError" role="alert" class="break-words text-sm text-destructive">{{ createError }}</p></div>
+      <template #footer><Button variant="outline" :disabled="creating" @click="closeCreate">{{ t("common.cancel") }}</Button><Button :disabled="creating || !projectName.trim()" @click="createProject">{{ t("common.confirm") }}</Button></template>
+    </AppDialog>
+    <AppDialog
       :open="Boolean(detail)"
       :title="t('analysis.projectTitle')"
-      :footer="null"
       width="940px"
-      @cancel="closeProject"
+      @close="closeProject"
       ><div v-if="detail" class="space-y-5 text-sm">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
@@ -471,7 +467,7 @@ onMounted(load)
             >{{ JSON.stringify(detail.files, null, 2) }}</pre
           >
         </div>
-      </div></Modal
+      </div></AppDialog
     >
   </div>
 </template>

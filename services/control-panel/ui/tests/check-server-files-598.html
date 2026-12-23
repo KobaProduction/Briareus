@@ -10,7 +10,7 @@ async function until(fn,message){for(let i=0;i<150;i++){if(fn())return;await sle
 function visible(e){return !!e&&e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility!=='hidden'}
 function button(name){const b=[...doc().querySelectorAll('button')].find(x=>visible(x)&&x.textContent.trim()===name);assert(b,'Missing visible button '+name);return b}
 function change(input,value){assert(input,'Missing editable field');input.value=value;input.dispatchEvent(new(win().Event)('input',{bubbles:true}))}
-function modal(){return [...doc().querySelectorAll('.ant-modal')].find(visible)}
+function modal(){return [...doc().querySelectorAll('[role=dialog]')].find(visible)}
 try{
  frame.src='/tests/server-files-598.fixture.html';
  await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
@@ -27,16 +27,16 @@ try{
  f.failMkdir=true;
  button('New folder').click();
  await until(()=>!!modal(),'New folder modal not opened');
- const name=modal().querySelector('input.field');change(name,'retained-name');
- await until(()=>!button('OK').disabled,'Folder name did not enable submit');
- button('OK').click();
+ const name=modal().querySelector('input:not([type=file]):not([type=checkbox])');change(name,'retained-name');
+ await until(()=>!button('Confirm').disabled,'Folder name did not enable submit');
+ button('Confirm').click();
  await until(()=>modal()?.querySelector('[role="alert"]')?.textContent.includes('Synthetic folder refusal'),'Folder error was not announced inside modal');
  assert(name.value==='retained-name'&&f.folders===1,'Failed folder write lost draft or retried');
  report('PASS rejected folder create stays in dialog with draft');
  f.failMkdir=false;f.deferMkdir=true;
- button('OK').click();
+ button('Confirm').click();
  await until(()=>f.folders===2&&!!modal()?.querySelector('input:disabled'),'Pending folder mutation did not disable inputs');
- button('OK').click();await sleep(90);assert(f.folders===2,'Pending folder was submitted twice');
+ button('Confirm').click();await sleep(90);assert(f.folders===2,'Pending folder was submitted twice');
  f.deferMkdir=false;f.releaseMkdir();
  await until(()=>!modal()&&doc().body.textContent.includes('retained-name'),'Successful folder retry did not close and refresh');
  report('PASS pending folder write blocks duplicate and succeeds on retry');
@@ -45,12 +45,12 @@ try{
  const picker=modal().querySelector('input[type="file"]');
  Object.defineProperty(picker,'files',{configurable:true,value:[new(win().File)(['test'],'fixture.txt',{type:'text/plain'})]});
  picker.dispatchEvent(new(win().Event)('change',{bubbles:true}));
- await until(()=>!button('OK').disabled,'Upload file selection was ignored');
- button('OK').click();
+ await until(()=>!button('Confirm').disabled,'Upload file selection was ignored');
+ button('Confirm').click();
  await until(()=>modal()?.querySelector('[role="alert"]')?.textContent.includes('Synthetic upload refusal'),'Upload failure not displayed');
  assert(f.uploads===1&&f.lastUpload==='fixture.txt','Rejected upload lost selected file');
  f.failUpload=false;
- button('OK').click();
+ button('Confirm').click();
  await until(()=>!modal()&&doc().body.textContent.includes('fixture.txt'),'Upload retry did not finish');
  report('PASS upload errors preserve selection and successful retry refreshes listing');
  f.setLocale('ru');

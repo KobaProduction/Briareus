@@ -1,11 +1,9 @@
 /** Isolated no-credentials, no-provider-requests fixture for provider Connections. */
 import { createApp, h, defineAsyncComponent, ref, reactive } from "vue"
 import { TooltipProvider } from "reka-ui"
-import { ConfigProvider } from "ant-design-vue"
 import { panelPinia } from "@/shared/state/pinia"
 import type { AccountPayload, AccountRecord } from "@/shared/api/accounts"
 import type { GrafanaPolicySnapshot, SignozPolicy } from "@/shared/api/settings"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
 if (!["127.0.0.1", "localhost", "server-mcp-hand"].includes(location.hostname)) {

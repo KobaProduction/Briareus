@@ -285,6 +285,12 @@ fn started_record(service: &str, principal: &VerifiedPrincipal, method: &Method)
     json!({
         "event":"started", "at_ms":now_ms(), "service":service,
         "subject":principal.subject, "client_id":principal.client_id,
+        // Private journal only; never put the login in public recent snapshots.
+        "oidc_login": (principal.username != principal.subject
+            && !principal.username.is_empty()
+            && principal.username.len() <= 128
+            && principal.username.chars().all(|c| !c.is_control()))
+            .then_some(principal.username.as_str()),
         "http_method":method.as_str(),
     })
 }
@@ -455,6 +461,21 @@ fn contains_tool(inner: &JournalFile, id: u64) -> Result<bool, JournalError> {
     Ok(inner.calls[index].tool.is_some())
 }
 
+fn tool_summary(inner: &JournalFile, id: u64) -> Result<Option<Value>, JournalError> {
+    if inner.poisoned {
+        return Err(JournalError);
+    }
+    let Ok(index) = inner.calls.binary_search_by_key(&id, |c| c.started_at) else {
+        return Ok(None);
+    };
+    let call = &inner.calls[index];
+    if call.tool.is_none() {
+        return Ok(None);
+    }
+    let mut file = inner.file.try_clone().map_err(|_| JournalError)?;
+    recent_call(&mut file, call).map(Some)
+}
+
 fn tool_actor(inner: &JournalFile, id: u64) -> Result<Option<Value>, JournalError> {
     if !contains_tool(inner, id)? {
         return Ok(None);
@@ -562,6 +583,16 @@ impl AuditJournal {
         tokio::task::spawn_blocking(move || {
             let inner = journal.0.lock().map_err(|_| JournalError)?;
             contains_tool(&inner, id)
+        })
+        .await
+        .map_err(|_| JournalError)?
+    }
+
+    pub(super) async fn tool_summary(&self, id: u64) -> Result<Option<Value>, JournalError> {
+        let journal = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let inner = journal.0.lock().map_err(|_| JournalError)?;
+            tool_summary(&inner, id)
         })
         .await
         .map_err(|_| JournalError)?

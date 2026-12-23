@@ -1,8 +1,6 @@
 /** Isolated browser fixture: no production file writes or account access. */
 import { createApp, h } from "vue"
-import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 import type { FilesState, FileEntry } from "@/shared/api/control-panel"
 
@@ -57,5 +55,5 @@ controlPanelApi.uploadFile = async (path, file) => {
 controlPanelApi.deleteFile = async () => { throw new Error("Synthetic deletion refused") }
 controlPanelApi.downloadFile = async () => { throw new Error("Synthetic download refused") }
 i18n.global.locale.value = "en"
-const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(ServerFilesPage)) }) }) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(ServerFilesPage)) }) })
 app.use(i18n); app.mount("#app")

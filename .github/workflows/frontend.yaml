@@ -5,10 +5,14 @@ on:
     branches: [v1]
     paths:
       - 'services/control-panel/ui/**'
+      - 'services/control-panel/api/src/local_ui_dev.rs'
+      - 'services/control-panel/api/src/runtime_reconciliation.rs'
       - '.github/workflows/frontend.yaml'
   pull_request:
     paths:
       - 'services/control-panel/ui/**'
+      - 'services/control-panel/api/src/local_ui_dev.rs'
+      - 'services/control-panel/api/src/runtime_reconciliation.rs'
       - '.github/workflows/frontend.yaml'
   workflow_dispatch:
 
@@ -41,9 +45,14 @@ jobs:
           ./node_modules/.bin/tsc --noEmit --strict --target ES2022
           --module ESNext --moduleResolution bundler --lib ES2022,DOM
           --skipLibCheck tests/cdp-driver.ts tests/browser-connection-cdp.ts
-          tests/account-editor-cdp.ts
+          tests/account-editor-cdp.ts tests/full-app-diagnostics-cdp.ts
       - run: bun run --bun build
-      - name: Check synthetic MCP call details in a disposable Chromium
+      - name: Install Rust for full-shell local API diagnostics
         if: github.event_name == 'workflow_dispatch'
-        timeout-minutes: 3
-        run: bash tests/run-call-details-browser.sh
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.95.0'
+      - name: Check complete Briareus shell in disposable Chromium
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 12
+        run: bash tests/run-full-app-diagnostics.sh

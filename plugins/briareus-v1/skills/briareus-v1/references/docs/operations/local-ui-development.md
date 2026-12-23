@@ -73,6 +73,30 @@ principal, CSRF context, revision checks and the real Rust administrative
 handlers. The local identity fixture is **not** a replacement for Gateway
 authorization acceptance.
 
+The local API's loopback Gateway fixture also provides 132 clearly
+synthetic MCP calls (including cursor pagination, safe request/response projections and
+private OIDC actor labels). It is consumed through the **real** Control Panel
+API routes and shared `gateway.calls` WebSocket, not by mounting an isolated
+Calls component. Use `/admin/#calls` in the complete `App.vue` shell for
+visual diagnosis, with the real top bar, sidebar, routing and theme. Existing
+`tests/*.fixture.html` files are automated component regression inputs,
+**not** the operator-facing diagnostic interface. Do not open those as the
+main UI or interpret their missing navigation as an application defect.
+
+For deterministic local scenarios, the feature-gated rig accepts
+`POST /api/local-ui/diagnostics` with the current local session's
+`X-Briareus-CSRF` header and a JSON string action:
+`"complete_latest"`, `"gateway_unavailable"`, `"gateway_available"`, or
+`"reset"`. Changes appear via the normal five-second node-wide Gateway
+reconciliation, not a browser-side event injection. This endpoint exists only
+in the loopback `local-ui-dev` binary; it is absent from production routes.
+The disposable full-shell Chromium regression is
+`bash tests/run-full-app-diagnostics.sh` from the UI directory; it runs a
+separate loopback API (18081), Vite (5191), and disposable Chrome (CDP 9327)
+process set, not the operator's open tab. The browser test requires a locally
+installed Chromium/Chrome binary; Rust/Bun tests alone do not validate pixels
+or pointer interactions.
+
 The rig stores a private demo encryption key and Grafana policy under
 `<worktree>/.local/ui-dev/` with restrictive permissions. It seeds a
 **synthetic** `demo-grafana` account on each startup. Account edits use the

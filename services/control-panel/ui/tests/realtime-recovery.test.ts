@@ -94,6 +94,10 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     expect(eventBus.topicReady("gateway.calls")).toBe(true)
     sockets[0].message({ topic: "gateway.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
     expect(received).toEqual(["snapshot"])
+    const late: string[] = []
+    const stopLate = eventBus.subscribe("gateway.calls", event => late.push(event.type))
+    expect(late).toEqual(["snapshot"])
+    stopLate()
     expect(eventBus.state.status).toBe("connected")
     fixtureDocument.visibilityState = "hidden"
     fixtureDocument.dispatchEvent(new Event("visibilitychange"))
@@ -109,6 +113,10 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     await advance(10000)
     expect(sockets[0].readyState).toBe(3)
     expect(eventBus.state.status).not.toBe("connected")
+    const stale: string[] = []
+    const stopStale = eventBus.subscribe("gateway.calls", event => stale.push(event.type))
+    expect(stale).toEqual([])
+    stopStale()
     await advance(2000)
     expect(sockets).toHaveLength(2)
     sockets[1].open()
@@ -116,6 +124,11 @@ test("unfocused open tab receives realtime and recovers silent socket failure", 
     sockets[1].message({ type: "subscribed", topics: ["gateway.calls"] })
     sockets[1].message({ topic: "gateway.calls", type: "snapshot", occurred_at: "2026-01-01T00:00:00Z", data: { events: [] } })
     expect(received).toEqual(["snapshot", "batch", "snapshot"])
+    sockets[1].message({ topic: "gateway.calls", type: "unavailable", occurred_at: "2026-01-01T00:00:01Z", data: { code: "gateway_audit_unavailable" } })
+    const lateUnavailable: string[] = []
+    const stopUnavailable = eventBus.subscribe("gateway.calls", event => lateUnavailable.push(event.type))
+    expect(lateUnavailable).toEqual(["unavailable"])
+    stopUnavailable()
     expect(eventBus.state.status).toBe("connected")
     fixtureDocument.dispatchEvent(new Event("freeze"))
     await flush()

@@ -1,6 +1,5 @@
 /** #598 isolated browser fixture. Synthetic data only, no production requests. */
 import { createApp, h, nextTick, ref } from "vue"
-import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
 import { panelPinia } from "@/shared/state/pinia"
 import { setLocale, i18n } from "@/shared/i18n"
@@ -8,7 +7,6 @@ import CallsPage from "@/pages/calls/CallsPage.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { notifications } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
 const validHosts = new Set(["127.0.0.1", "localhost", "server-mcp-hand"])
@@ -38,7 +36,7 @@ function measure() {
     name: e.getAttribute("aria-label") ?? e.getAttribute("aria-labelledby") ?? "",
     id: e.id,
     labels: [...((e as HTMLInputElement).labels ?? [])].map(label => label.textContent?.trim().slice(0, 60)),
-    parentAria: e.closest(".ant-select")?.getAttribute("aria-label"),
+    parentAria: e.getAttribute("aria-label"),
     role: e.getAttribute("role"),
   }))
   const alerts = [...document.querySelectorAll<HTMLElement>('[role="status"],[role="alert"]')].map(e => ({
@@ -47,7 +45,7 @@ function measure() {
   const dismiss = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label*="Synthetic"]')].map(e => e.getAttribute("aria-label"))
   measurement.value = JSON.stringify({ comboboxes, alerts, dismiss })
 }
-const app = createApp({render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, null, {
+const app = createApp({render: () => h(TooltipProvider, null, {
   default: () => h("main", { class: "min-h-screen bg-background p-4 text-foreground" }, [
     h("h1", {class: "text-base font-semibold mb-3"}, "Control Panel a11y — synthetic"),
     h("nav", {class:"my-2 flex gap-2 flex-wrap"}, [
@@ -59,7 +57,7 @@ const app = createApp({render: () => h(ConfigProvider, null, { default: () => h(
     h(CallsPage),
     h(ToastHost),
   ])
-}) })})
+})})
 app.use(panelPinia)
 app.use(i18n)
 app.mount("#app")

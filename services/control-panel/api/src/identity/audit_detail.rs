@@ -25,6 +25,21 @@ pub struct GatewayCallDetail {
     response: CallPart,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<CallSummary>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CallSummary {
+    id: u64,
+    service: String,
+    tool: Option<String>,
+    occurred_at_ms: u64,
+    phase: String,
+    http_status: Option<u16>,
+    mcp_outcome: Option<String>,
+    duration_ms: Option<f64>,
 }
 
 impl CallPart {
@@ -39,6 +54,27 @@ impl CallPart {
     }
 }
 
+impl CallSummary {
+    fn valid(&self, id: u64) -> bool {
+        self.id == id
+            && self.service.len() <= 96
+            && self.tool.as_ref().is_none_or(|tool| tool.len() <= 128)
+            && matches!(
+                self.phase.as_str(),
+                "processing" | "finished" | "interrupted"
+            )
+            && self.mcp_outcome.as_ref().is_none_or(|outcome| {
+                matches!(
+                    outcome.as_str(),
+                    "succeeded" | "tool_error" | "rpc_error" | "unknown" | "interrupted"
+                )
+            })
+            && self
+                .duration_ms
+                .is_none_or(|duration| duration.is_finite() && duration >= 0.0)
+    }
+}
+
 impl GatewayCallDetail {
     fn valid(&self, id: u64, node: &str) -> bool {
         self.version == 1
@@ -49,6 +85,10 @@ impl GatewayCallDetail {
             && self.request.safe()
             && self.response.safe()
             && self.signature.as_ref().is_none_or(|s| s.len() <= 2048)
+            && self
+                .summary
+                .as_ref()
+                .is_none_or(|summary| summary.valid(id))
     }
 }
 
@@ -101,6 +141,24 @@ mod tests {
     fn fixture() -> Value {
         json!({"version":1,"node":"node","id":0,"actor":null,"request":{"state":"recorded","filtered":true,"value":null},
               "response":{"state":"not_recorded"}})
+    }
+
+    #[test]
+    fn private_detail_accepts_durable_summary_without_exposing_unclassified_fields() {
+        let mut detail = fixture();
+        detail["summary"] = json!({
+            "id":0,"service":"server","tool":"terminal_exec","occurred_at_ms":123,
+            "phase":"finished","http_status":200,"mcp_outcome":"succeeded","duration_ms":12.0
+        });
+        let parsed: GatewayCallDetail = serde_json::from_value(detail.clone()).unwrap();
+        assert!(parsed.valid(0, "node"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), detail);
+        detail["summary"]["id"] = json!(1);
+        assert!(
+            !serde_json::from_value::<GatewayCallDetail>(detail)
+                .unwrap()
+                .valid(0, "node")
+        );
     }
 
     #[test]

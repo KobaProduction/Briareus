@@ -240,7 +240,7 @@ onMounted(() => { void reload() })
           <label for="grafana-write-mode" class="block text-sm font-medium">{{ t("grafanaPolicy.writes") }}</label>
           <p class="mt-0.5 text-xs text-muted-foreground">{{ t("grafanaPolicy.writesHint") }}</p>
         </div>
-        <select id="grafana-write-mode" class="field w-full max-w-full sm:w-56" :value="writeMode"
+        <select id="grafana-write-mode" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 w-full max-w-full sm:w-56" :value="writeMode"
           :disabled="locked" @change="setWriteMode">
           <option value="deny">{{ t("grafanaPolicy.writeDeny") }}</option>
           <option value="ask">{{ t("grafanaPolicy.writeAsk") }}</option>
@@ -261,7 +261,7 @@ onMounted(() => { void reload() })
           <label for="grafana-inline-duration" class="min-w-0 flex-1 text-xs text-muted-foreground">
             {{ t("grafanaPolicy.inlineDuration") }}
           </label>
-          <select id="grafana-inline-duration" class="field w-32 text-xs" :value="inlineMinutes"
+          <select id="grafana-inline-duration" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 w-32 text-xs" :value="inlineMinutes"
             :disabled="locked" @change="setInlineDuration">
             <option :value="15">{{ t("grafanaPolicy.inline15") }}</option>
             <option :value="30">{{ t("grafanaPolicy.inline30") }}</option>
@@ -308,7 +308,7 @@ onMounted(() => { void reload() })
                     {{ tool.name.replace(/^grafana_/, "").replaceAll("_", " ") }}
                     <span class="block text-[11px] text-muted-foreground">{{ t(tool.read_only ? "grafanaPolicy.readOperation" : "grafanaPolicy.writeOperation") }}</span>
                   </span>
-                  <select v-if="!tool.read_only" class="field max-w-full text-xs sm:w-40"
+                  <select v-if="!tool.read_only" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 max-w-full text-xs sm:w-40"
                     :value="writePermissions[tool.name] ?? 'inherit'" :disabled="locked || disabledTools.includes(tool.name)"
                     :aria-label="t('grafanaPolicy.toolWriteMode') + ': ' + tool.name"
                     @change="setToolWriteMode(tool.name, $event)">
@@ -334,7 +334,7 @@ onMounted(() => { void reload() })
           <span aria-hidden="true">{{ showAvailable ? "−" : "+" }}</span>
         </button>
         <div v-if="showAvailable" class="space-y-3 pb-2">
-          <input v-model="search" type="search" :placeholder="t('grafanaPolicy.search')" :aria-label="t('grafanaPolicy.search')" class="field w-full" />
+          <input v-model="search" type="search" :placeholder="t('grafanaPolicy.search')" :aria-label="t('grafanaPolicy.search')" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 w-full" />
           <section v-for="group in availableGroups" :key="group.id" :aria-label="t('grafanaPolicy.groupTitles.' + group.id)">
             <h5 class="px-1 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t("grafanaPolicy.groupTitles." + group.id) }}</h5>
             <div class="divide-y divide-border/60 rounded-md border border-border/70">

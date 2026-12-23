@@ -157,32 +157,32 @@ watch(() => props.provider, () => {
 
     <LoadingSkeleton v-if="!settingsStore.state.value" :rows="6" :columns="2" />
     <div v-else :aria-busy="saving || loading" class="overflow-hidden rounded-xl border border-border/70 bg-card">
-      <label class="setting-row border-b border-border/60 px-4 py-4">
+      <label class="flex min-h-13 items-center justify-between gap-4 border-b border-border/60 p-4 text-sm">
         <span class="flex min-w-0 gap-3">
           <ShieldCheck class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <span class="min-w-0 break-words">
             <b>{{ t("git.localFirstGuidance") }}</b>
-            <small>{{ t("git.localFirstGuidanceHint") }}</small>
+            <small class="mt-1 block font-normal text-muted-foreground">{{ t("git.localFirstGuidanceHint") }}</small>
           </span>
         </span>
         <Switch v-model="draft.local_first_guidance" :disabled="saving || loading" />
       </label>
-      <label class="setting-row border-b border-border/60 px-4 py-4">
+      <label class="flex min-h-13 items-center justify-between gap-4 border-b border-border/60 p-4 text-sm">
         <span class="flex min-w-0 gap-3">
           <GitCommitHorizontal class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <span class="min-w-0 break-words">
             <b>{{ t("git.localGitTransport") }}</b>
-            <small>{{ t("git.localGitTransportHint") }}</small>
+            <small class="mt-1 block font-normal text-muted-foreground">{{ t("git.localGitTransportHint") }}</small>
           </span>
         </span>
         <Switch v-model="draft.local_git_transport_enabled" :disabled="saving || loading" />
       </label>
-      <label class="setting-row px-4 py-4">
+      <label class="flex min-h-13 items-center justify-between gap-4 p-4 text-sm">
         <span class="flex min-w-0 gap-3">
           <AlertTriangle class="mt-0.5 size-4 shrink-0" :class="draft.remote_source_mutations_enabled ? 'text-amber-500' : 'text-muted-foreground'" />
           <span class="min-w-0 break-words">
             <b>{{ t("git.remoteSourceMutations") }}</b>
-            <small>{{ t("git.remoteSourceMutationsHint") }}</small>
+            <small class="mt-1 block font-normal text-muted-foreground">{{ t("git.remoteSourceMutationsHint") }}</small>
           </span>
         </span>
         <Switch v-model="draft.remote_source_mutations_enabled" :disabled="saving || loading" />
@@ -199,9 +199,3 @@ watch(() => props.provider, () => {
     </div>
   </section>
 </template>
-
-<style scoped>
-.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1.5rem; padding: 1rem; }
-.setting-row:first-child { border-top: 0; }
-.setting-row > :last-child { flex-shrink: 0; }
-</style>

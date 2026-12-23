@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
-import { InputNumber } from "ant-design-vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
 import { useI18n } from "vue-i18n"
 import { controlPanelApi, type BrowserManagedConfiguration, type BrowserManagedSession, type BrowserManagedPages, type BrowserSessionRights, type BrowserLeasePolicy, type BrowserManagedRuntime } from "@/shared/api/control-panel"
 import Button from "@/shared/ui/Button.vue"
@@ -280,8 +280,8 @@ onBeforeUnmount(() => { disposed = true; stopEvents?.(); clearTimeout(expiryTime
         </label>
         <label v-if="leaseDraft.idle_close_enabled" class="flex items-center justify-between gap-3 text-sm">
           <span>{{ t("managedSessions.leaseTimeout") }}</span>
-          <InputNumber :value="leaseDraft.idle_timeout_seconds" :min="30" :max="86400" :precision="0" :disabled="working"
-            class="w-28" size="small" @update:value="updateLeaseTimeout" />
+          <NumberInput :value="leaseDraft.idle_timeout_seconds" :min="30" :max="86400" :disabled="working"
+            class="w-28" @update:value="updateLeaseTimeout" />
         </label>
         <p class="text-xs text-muted-foreground">{{ t("managedSessions.leaseHint") }}</p>
         <div class="flex justify-end"><Button size="sm" variant="outline" :disabled="!leaseDirty || working || dirty" @click="saveLeasePolicy">{{ t(leaseSaving ? "managedSessions.saving" : "managedSessions.save") }}</Button></div>

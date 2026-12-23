@@ -13,6 +13,10 @@ type Handler = (event: BusEvent) => void
 type ConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "mock" | "disabled" | "error"
 
 const handlers = new Map<EventTopic, Set<Handler>>()
+// Session-local latest authoritative snapshots for route transitions.
+// Never replay notifications, mutations or provider deltas.
+const lastTopicStates = new Map<EventTopic, BusEvent>()
+const replayableTopics = new Set<EventTopic>(["gateway.calls", "system.metrics"])
 const useState = defineStore("realtime", { state: () => ({ data: {
   status: "idle" as ConnectionStatus,
   transport: "none" as "none" | "websocket" | "mock",
@@ -41,6 +45,11 @@ const CONNECT_TIMEOUT_MS = 10000
 function dispatch(event: BusEvent, remote = false): void {
   state.lastEventAt = event.occurredAt
   if (remote) state.lastRemoteEventAt = event.occurredAt
+  if (state.sessionActive && replayableTopics.has(event.topic)) {
+    if (event.type === "snapshot" || (event.topic === "gateway.calls" && event.type === "unavailable")) {
+      lastTopicStates.set(event.topic, event)
+    }
+  }
   for (const handler of [...(handlers.get(event.topic) ?? [])]) {
     try { handler(event) }
     catch (caught) { frontendTelemetry.error("realtime.handler", caught, { topic: event.topic }) }
@@ -89,6 +98,7 @@ function closeTransports(resetAttempt = true): void {
   state.retryAttempt = reconnectAttempt
   state.transport = "none"
   state.readyTopics = []
+  lastTopicStates.clear()
 }
 
 function clearLiveness(): void {
@@ -108,6 +118,7 @@ function failSocket(current: WebSocket, generation: number, code = 1006): void {
   if (state.transport === "websocket") {
     state.transport = "none"
     state.readyTopics = []
+    lastTopicStates.clear()
   }
   current.close()
   if (!canConnect()) {
@@ -280,6 +291,12 @@ function subscribe(topic: EventTopic, handler: Handler): () => void {
 
   if (firstForTopic && canConnect() && socket?.readyState === WebSocket.OPEN) sendSubscription("subscribe", topic)
   connectTopics()
+  // A new route can mount while the socket already has this topic subscribed.
+  // Reuse only a snapshot received under the current live session.
+  if (state.sessionActive && (state.status === "connected" || state.transport === "mock")) {
+    const latest = lastTopicStates.get(topic)
+    if (latest) handler(latest)
+  }
 
   return () => {
     const current = handlers.get(topic)

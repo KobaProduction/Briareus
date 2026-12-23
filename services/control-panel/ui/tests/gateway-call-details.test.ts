@@ -1,12 +1,24 @@
 import { describe, expect, test } from "bun:test"
 import { validActors } from "../src/shared/api/gateway-actors"
 import { validDetail } from "../src/shared/api/gateway-detail"
+import { validActor } from "../src/shared/api/gateway-actors"
 
 const part = { state: "recorded", filtered: true, value: null }
 const none = { state: "not_recorded" }
 const entry = { version: 1, node: "fixture-node", id: 0, request: part, response: none }
 
 describe("node-authorized call details", () => {
+  test("accepts durable payload-free summary and rejects mismatched call id", () => {
+    const detail = { version: 1, node: "fixture-node", id: 5, request: { state: "not_recorded" }, response: { state: "not_recorded" },
+      summary: { id: 5, service: "server", tool: "terminal_exec", occurred_at_ms: 123, phase: "finished", http_status: 200, mcp_outcome: "succeeded", duration_ms: 4 } }
+    expect(validDetail(detail, 5)).toBe(true)
+    expect(validDetail({ ...detail, summary: { ...detail.summary, id: 6 } }, 5)).toBe(false)
+  })
+  test("accepts a verified OIDC login but rejects control characters", () => {
+    const actor = { kind: "oidc_account", label: "account-" + "a".repeat(32), login: "operator" }
+    expect(validActor(actor)).toBe(true)
+    expect(validActor({ ...actor, login: "bad\\nlogin" })).toBe(false)
+  })
   test("preserves historical absence, omitted details and JSON null as separate states", () => {
     expect(validDetail(entry, 0)).toBe(true)
     expect(validDetail({ ...entry, response: { state: "omitted" } }, 0)).toBe(true)

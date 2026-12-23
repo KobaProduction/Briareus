@@ -103,7 +103,7 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
     <AppDialog :open="!!selected" :title="t('services.connectService', {name:selected?.name ?? ''})" @close="selectedId = null" :close-label="t('common.close')">
       <div v-if="selected" class="space-y-4">
         <p class="text-sm text-muted-foreground">{{ t("services.connectHint") }}</p>
-        <label class="block space-y-2 text-sm"><span>{{ t("services.address") }}</span><input readonly :value="url(selected) ?? ''" class="field font-mono text-xs" @focus="($event.target as HTMLInputElement).select()" /></label>
+        <label class="block space-y-2 text-sm"><span>{{ t("services.address") }}</span><input readonly :value="url(selected) ?? ''" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 font-mono text-xs" @focus="($event.target as HTMLInputElement).select()" /></label>
         <Button :disabled="!selected.connected" @click="copy(selected)"><Copy class="mr-2 size-4" />{{ t("jsonView.copy") }}</Button>
       </div>
     </AppDialog>

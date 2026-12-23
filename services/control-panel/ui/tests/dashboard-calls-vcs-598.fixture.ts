@@ -1,10 +1,8 @@
 /** Isolated real-Vue acceptance with synthetic API. No real account, audit or VCS writes. */
 import { createApp, h, ref } from "vue"
-import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
 import type { SettingsState } from "@/shared/api/settings"
 import type { GatewayInvocation } from "@/shared/api/calls"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 
 if (location.hostname !== "127.0.0.1" && location.hostname !== "server-mcp-hand") throw new Error("Isolated browser fixture only")
@@ -43,6 +41,7 @@ const fixture = {
   saves: 0, settingsLoads: 0, lastSaved: {} as Record<string, unknown>,
   failSave: false, deferSave: false, releaseSave: () => undefined,
   failSettings: false, deferSettings: false, releaseSettings: () => undefined,
+  newestCall: null as GatewayInvocation | null,
   failGateway: false, actorBatchReads: 0, detailReads: 0, cacheClears: 0, gatewayReads: 0, finishFirstCall: false,
   broadcastGateway: () => undefined as void,
   broadcastMetrics: () => undefined as void,
@@ -92,6 +91,7 @@ const gatewayPage = (limit: number, before?: number) => {
       duration_ms: ongoing || interrupted ? null : index + 10,
     }
   })
+  if (fixture.newestCall) all.unshift(fixture.newestCall)
   const allPage = before === undefined ? all : all.filter(item => item.id < before)
   const records = allPage.slice(0, limit)
   return { version: 1, limit, scan_limited: false, total_calls: 147325, records,
@@ -114,7 +114,8 @@ gatewayCallsApi.detail = async id => {
   fixture.detailReads++
   const absent = { state: "not_recorded" } as const
   if (id === 994) throw new Error("Synthetic caller restriction")
-  if (id === 998) return { version: 1, node: "fixture-node", id, actor: actor(id), request: absent, response: absent }
+  if (id === 998) return { version: 1, node: "fixture-node", id, actor: actor(id), request: absent, response: absent,
+    summary: { id, service: "playwright", tool: "browser_open", occurred_at_ms: Date.now() - 30000, phase: "finished", http_status: 200, mcp_outcome: "succeeded", duration_ms: 11 } }
   if (id === 992) return { version: 1, node: "fixture-node", id, actor: actor(id), request: { state: "omitted" }, response: absent }
   return {
     version: 1, node: "fixture-node", id, actor: actor(id),
@@ -123,8 +124,11 @@ gatewayCallsApi.detail = async id => {
       { state: "recorded", filtered: true, value: id === 996 ? null : { ok: true, example: "<b>literal</b>", nested: '{"raw":true}' } },
   }
 }
-fixture.broadcastGateway = () => eventBus.publishMock("gateway.calls", fixture.failGateway ? "unavailable" : "snapshot",
-  fixture.failGateway ? { code: "gateway_audit_unavailable" } : gatewayPage(100))
+fixture.broadcastGateway = () => {
+  const page = gatewayPage(100)
+  eventBus.publishMock("gateway.calls", fixture.failGateway ? "unavailable" : "snapshot",
+    fixture.failGateway ? { code: "gateway_audit_unavailable" } : page)
+}
 fixture.broadcastMetrics = () => eventBus.publishMock("system.metrics", "snapshot",
   { workspace: { size_bytes: 4096, free_bytes: 2048, files: 1 }, workspace_meta: { status: "fresh", updated_at: "2026-01-01T00:00:00Z" } })
 serverApi.buildCache = async () => ({ entries: [
@@ -151,7 +155,7 @@ if (view === "dashboard") {
 }
 if (view === "dashboard" || view === "calls") { eventBus.setSessionActive(true) }
 const child = view === "vcs" ? () => h(VcsPolicyPanel, { provider: provider.value }) : view === "dashboard" ? () => h(DashboardPage) : view === "server-cache" ? () => h(ServerPage, { section: "cache" }) : () => h(CallsPage)
-const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) }) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => [h("main", { class: "p-3" }, child()), h(ConfirmationHost)] }) })
 app.use(i18n)
 app.use(panelPinia)
 app.mount("#app")

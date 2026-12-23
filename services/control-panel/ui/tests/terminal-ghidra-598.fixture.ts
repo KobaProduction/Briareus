@@ -1,8 +1,6 @@
 /** Isolated real-Vue acceptance fixture. No connected API, account or provider mutation. */
 import { createApp, h } from "vue"
-import { ConfigProvider } from "ant-design-vue"
 import { TooltipProvider } from "reka-ui"
-import "ant-design-vue/dist/reset.css"
 import "@/app/styles.css"
 import type { SettingsState, TerminalState, AnalysisState, TerminalJobState } from "@/shared/api/control-panel"
 
@@ -71,6 +69,6 @@ i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
 if (view !== "terminal" && view !== "ghidra") throw new Error("Explicit view required")
 const component = view === "terminal" ? ServerTerminalPage : GhidraProjects
-const app = createApp({ render: () => h(ConfigProvider, null, { default: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(component)) }) }) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(component)) }) })
 app.use(i18n)
 app.mount("#app")

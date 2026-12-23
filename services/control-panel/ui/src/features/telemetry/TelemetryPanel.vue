@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { Switch } from "ant-design-vue"
+import Switch from "@/shared/ui/Switch.vue"
 import { Activity, CheckCircle2, Info, TriangleAlert, XCircle } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 
@@ -37,7 +37,7 @@ function inspect(record: unknown): void {
 <template>
   <div class="space-y-5">
     <PageHeader :title="t('telemetry.title')" :description="frontendTelemetry.deliveryConfigured ? runtimeConfig.telemetry.endpoint : t('telemetry.pending')">
-      <label class="inline-flex items-center gap-2 text-xs text-muted-foreground"><span>{{ t("telemetry.collection") }}</span><Switch v-model:checked="uiPreferences.telemetryEnabled.value" size="small" /></label>
+      <label class="inline-flex items-center gap-2 text-xs text-muted-foreground"><span>{{ t("telemetry.collection") }}</span><Switch v-model="uiPreferences.telemetryEnabled.value" :aria-label="t('telemetry.collection')" /></label>
     </PageHeader>
 
     <div v-if="!frontendTelemetry.deliveryConfigured" class="rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">{{ t("telemetry.deliveryDisabledReason") }}</div>

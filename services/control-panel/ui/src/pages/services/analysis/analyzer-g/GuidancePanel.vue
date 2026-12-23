@@ -104,7 +104,7 @@ onMounted(() => { void load() })
 </script>
 
 <template>
-  <section class="settings-card min-w-0 max-w-3xl" aria-labelledby="guidance-heading">
+  <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold min-w-0 max-w-3xl" aria-labelledby="guidance-heading">
     <h2 id="guidance-heading">{{ label("heading") }}</h2>
     <div v-if="profile" class="mb-4 grid min-w-0 gap-3 sm:grid-cols-2">
       <div class="min-w-0 space-y-1">

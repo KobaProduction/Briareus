@@ -20,14 +20,14 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
     routing::{any, get, post},
 };
 use briareus_grafana_policy::{Policy, PolicyUpdate, Snapshot, UpdateError};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::{self, OpenOptions},
@@ -35,7 +35,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -80,6 +80,13 @@ impl Credentials {
 struct PrivateState {
     credentials: Arc<Credentials>,
     public_origin: String,
+    audit: Arc<DemoAudit>,
+}
+
+#[derive(Default)]
+struct DemoAudit {
+    complete_latest: AtomicBool,
+    unavailable: AtomicBool,
 }
 async fn private_metadata(State(s): State<PrivateState>, headers: HeaderMap) -> Response {
     if !s.credentials.service_authorized(&headers) {
@@ -107,15 +114,279 @@ async fn private_verify(
     }))
     .into_response()
 }
-async fn private_audit(State(s): State<PrivateState>, headers: HeaderMap) -> Response {
+// Synthetic Gateway audit is provided only by the loopback local-ui-dev binary.
+// The full App.vue consumes it through the real Panel API and realtime bridge.
+static DEMO_AUDIT_EPOCH: OnceLock<i64> = OnceLock::new();
+fn demo_outcome(index: u64, processing: bool) -> Value {
+    if processing {
+        Value::Null
+    } else if index == 125 {
+        json!("interrupted")
+    } else if index % 7 == 0 {
+        json!("tool_error")
+    } else {
+        json!("succeeded")
+    }
+}
+fn demo_call(audit: &DemoAudit, index: u64, epoch: i64) -> Value {
+    let failed = index % 7 == 0;
+    let processing = index == 131 && !audit.complete_latest.load(Ordering::Acquire);
+    let interrupted = index == 125;
+    let outcome = demo_outcome(index, processing);
+    json!({
+        "id": 1000 + index * 10,
+        "service": if index % 3 == 0 { "playwright" } else { "server" },
+        "tool": if index % 3 == 0 { "browser_open" } else { "terminal_exec" },
+        "occurred_at_ms": epoch - ((131-index) as i64 * 24_000),
+        "phase": if processing { "processing" } else if interrupted { "interrupted" } else { "finished" },
+        "http_status": if processing || interrupted { Value::Null } else if failed { json!(500) } else { json!(200) },
+        "mcp_outcome": outcome,
+        "duration_ms": if processing || interrupted { Value::Null } else { json!(10 + index) },
+    })
+}
+fn demo_calls(audit: &DemoAudit) -> Vec<Value> {
+    let epoch = *DEMO_AUDIT_EPOCH.get_or_init(|| chrono::Utc::now().timestamp_millis());
+    (0..132_u64)
+        .rev()
+        .map(|index| demo_call(audit, index, epoch))
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct DemoRecentQuery {
+    before: Option<u64>,
+    limit: Option<usize>,
+}
+async fn private_audit(
+    State(s): State<PrivateState>,
+    headers: HeaderMap,
+    Query(query): Query<DemoRecentQuery>,
+) -> Response {
     if !s.credentials.service_authorized(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(json!({
-        "version":1,"records":[],"total_calls":0,"limit":100,
-        "scan_limited":false,"has_more":false,"next_before":null
-    }))
-    .into_response()
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=100).contains(&limit) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if s.audit.unavailable.load(Ordering::Acquire) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(demo_recent(&s.audit, query, limit)).into_response()
+}
+fn demo_matching(audit: &DemoAudit, before: Option<u64>) -> Vec<Value> {
+    demo_calls(audit)
+        .into_iter()
+        .filter(|row| before.is_none_or(|cursor| row["id"].as_u64().is_some_and(|id| id < cursor)))
+        .collect()
+}
+fn demo_recent(audit: &DemoAudit, query: DemoRecentQuery, limit: usize) -> Value {
+    let matching = demo_matching(audit, query.before);
+    let has_more = matching.len() > limit;
+    let records: Vec<_> = matching.into_iter().take(limit).collect();
+    let next_before = if has_more {
+        records.last().and_then(|row| row["id"].as_u64())
+    } else {
+        None
+    };
+    json!({
+        "version":1,"records":records,"total_calls":132,"limit":limit,
+        "scan_limited":false,"has_more":has_more,"next_before":next_before,
+        "journal_bytes":4096,"journal_limit_bytes":268435456
+    })
+}
+#[cfg(test)]
+mod audit_fixture_tests {
+    use super::*;
+
+    fn private_test_app() -> (Router, Arc<Credentials>) {
+        let credentials = Arc::new(Credentials::new());
+        let state = PrivateState {
+            credentials: credentials.clone(),
+            public_origin: "http://127.0.0.1:18080".into(),
+            audit: Arc::new(DemoAudit::default()),
+        };
+        let app = Router::new()
+            .route("/internal/audit/v1/recent", get(private_audit))
+            .route("/internal/audit/v1/detail", post(private_audit_detail))
+            .route("/internal/audit/v1/actors", post(private_audit_actors))
+            .with_state(state);
+        (app, credentials)
+    }
+
+    fn audit_request(
+        credentials: &Credentials,
+        node: &str,
+    ) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/internal/audit/v1/detail?id=2310&node={node}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", credentials.service),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(
+                json!({"token":credentials.caller}).to_string(),
+            ))
+            .unwrap()
+    }
+
+    fn recent_request(credentials: Option<&Credentials>) -> axum::http::Request<axum::body::Body> {
+        let mut builder = axum::http::Request::builder().uri("/internal/audit/v1/recent?limit=100");
+        if let Some(credentials) = credentials {
+            builder = builder.header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", credentials.service),
+            );
+        }
+        builder.body(axum::body::Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn private_audit_recent_requires_service_auth() {
+        let (app, credentials) = private_test_app();
+        let unauthorized = app.clone().oneshot(recent_request(None)).await.unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let authorized = app
+            .oneshot(recent_request(Some(&credentials)))
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn private_audit_recent_paginates_without_actor_data() {
+        let (app, credentials) = private_test_app();
+        let page = app
+            .oneshot(recent_request(Some(&credentials)))
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(page.into_body(), 65536).await.unwrap();
+        let recent: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(recent["records"].as_array().unwrap().len(), 100);
+        assert_eq!(recent["total_calls"], 132);
+        assert!(recent["records"][0].get("actor").is_none());
+    }
+
+    async fn response_json(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn private_audit_detail_enforces_node_and_filters_request() {
+        let (app, credentials) = private_test_app();
+        let wrong = app
+            .clone()
+            .oneshot(audit_request(&credentials, "wrong-node"))
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+        let detail = app
+            .oneshot(audit_request(&credentials, DEMO_NODE))
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        let value = response_json(detail).await;
+        assert_eq!(value["actor"]["login"], "local-operator");
+        assert_eq!(value["request"]["filtered"], true);
+        assert_eq!(value["summary"]["id"], 2310);
+    }
+
+    #[test]
+    fn synthetic_history_is_bounded_sorted_and_contains_only_diagnostic_fields() {
+        let audit = DemoAudit::default();
+        let calls = demo_calls(&audit);
+        assert_eq!(calls.len(), 132);
+        assert!(
+            calls
+                .windows(2)
+                .all(|pair| pair[0]["id"].as_u64() > pair[1]["id"].as_u64())
+        );
+        assert_eq!(calls[0]["phase"], "processing");
+        assert!(calls.iter().all(|call| call.get("arguments").is_none()
+            && call.get("subject").is_none()
+            && call.get("actor").is_none()));
+    }
+}
+
+fn demo_actor(id: u64) -> Value {
+    json!({"kind":"oidc_account","label":if id % 20 == 0 {
+        "account-0123456789abcdef0123456789abcdef"
+    } else {
+        "account-fedcba9876543210fedcba9876543210"
+    },"login":if id % 20 == 0 {"local-admin"} else {"local-operator"}})
+}
+#[derive(Deserialize)]
+struct DemoDetailQuery {
+    id: u64,
+    node: String,
+}
+async fn private_audit_detail(
+    State(s): State<PrivateState>,
+    headers: HeaderMap,
+    Query(query): Query<DemoDetailQuery>,
+    Json(body): Json<VerifyBody>,
+) -> Response {
+    if !s.credentials.service_authorized(&headers) || body.token != s.credentials.caller {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if query.node != DEMO_NODE {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(summary) = demo_calls(&s.audit)
+        .into_iter()
+        .find(|row| row["id"] == query.id)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(demo_detail(query.id, summary)).into_response()
+}
+fn demo_detail(id: u64, summary: Value) -> Value {
+    let completed = summary["phase"] != "processing";
+    json!({
+        "version":1,"node":DEMO_NODE,"id":id,
+        "actor":demo_actor(id),"summary":summary,"signature":null,
+        "request":{"state":"recorded","filtered":true,"value":{
+            "jsonrpc":"2.0","method":"tools/call",
+            "params":{"name":summary["tool"],"arguments":{"limit":5}}
+        }},
+        "response":if completed { json!({"state":"recorded","filtered":true,"value":{"isError":summary["mcp_outcome"]=="tool_error"}}) }
+            else { json!({"state":"not_recorded"}) }
+    })
+}
+#[derive(Deserialize)]
+struct DemoActorsBody {
+    token: String,
+    ids: Vec<u64>,
+}
+#[derive(Deserialize)]
+struct DemoNodeQuery {
+    node: String,
+}
+async fn private_audit_actors(
+    State(s): State<PrivateState>,
+    headers: HeaderMap,
+    Query(query): Query<DemoNodeQuery>,
+    Json(body): Json<DemoActorsBody>,
+) -> Response {
+    if !s.credentials.service_authorized(&headers) || body.token != s.credentials.caller {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if query.node != DEMO_NODE || body.ids.is_empty() || body.ids.len() > 100 {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let known: BTreeSet<_> = demo_calls(&s.audit)
+        .into_iter()
+        .filter_map(|row| row["id"].as_u64())
+        .collect();
+    if body.ids.iter().any(|id| !known.contains(id)) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!({"version":1,"node":DEMO_NODE,"records":body.ids.into_iter().map(|id| json!({"id":id,"actor":demo_actor(id)})).collect::<Vec<_>>()})).into_response()
 }
 
 #[derive(Clone)]
@@ -196,10 +467,40 @@ fn load_policy(path: &Path) -> Result<Policy> {
 #[derive(Clone)]
 struct LocalState {
     api: Router,
+    audit: Arc<DemoAudit>,
     credentials: Arc<Credentials>,
     public_origin: String,
     signed_in: Arc<AtomicBool>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DiagnosticAction {
+    CompleteLatest,
+    Reset,
+    GatewayUnavailable,
+    GatewayAvailable,
+}
+
+async fn diagnostic_action(
+    State(s): State<LocalState>,
+    headers: HeaderMap,
+    Json(action): Json<DiagnosticAction>,
+) -> Response {
+    if !s.signed_in.load(Ordering::Acquire) || !s.credentials.csrf_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match action {
+        DiagnosticAction::CompleteLatest => s.audit.complete_latest.store(true, Ordering::Release),
+        DiagnosticAction::Reset => {
+            s.audit.complete_latest.store(false, Ordering::Release);
+            s.audit.unavailable.store(false, Ordering::Release);
+        }
+        DiagnosticAction::GatewayUnavailable => s.audit.unavailable.store(true, Ordering::Release),
+        DiagnosticAction::GatewayAvailable => s.audit.unavailable.store(false, Ordering::Release),
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn local_session(State(s): State<LocalState>) -> Response {
     if !s.signed_in.load(Ordering::Acquire) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -361,6 +662,14 @@ fn local_cipher(state: &Path) -> Result<CredentialCipher> {
     );
     CredentialCipher::new(&fs::read_to_string(path)?).context("Invalid local encryption key")
 }
+fn demo_workspace_stats() -> Value {
+    json!({
+        "root":"/workspace/demo","free_bytes":8_589_934_592_u64,
+        "used_bytes":1_073_741_824_u64,"total_bytes":9_663_676_416_u64,
+        "free_display":"8 GiB","used_display":"1 GiB","total_display":"9 GiB",
+        "files":128,"size_bytes":1_073_741_824_u64,"size_display":"1 GiB"
+    })
+}
 async fn fixture_snapshots(db: &Database) -> Result<Snapshots> {
     let snapshots = Snapshots::new(db.clone());
     snapshots
@@ -369,6 +678,7 @@ async fn fixture_snapshots(db: &Database) -> Result<Snapshots> {
     snapshots
         .ensure(OVERVIEW, "reverse_overview", json!({}), 30)
         .await?;
+    snapshots.success(WORKSPACE, demo_workspace_stats()).await?;
     Ok(snapshots)
 }
 
@@ -464,6 +774,8 @@ async fn start_identity_fixture(state: PrivateState) -> Result<String> {
         .route("/internal/identity/v1/metadata", get(private_metadata))
         .route("/internal/identity/v1/verify", post(private_verify))
         .route("/internal/audit/v1/recent", get(private_audit))
+        .route("/internal/audit/v1/detail", post(private_audit_detail))
+        .route("/internal/audit/v1/actors", post(private_audit_actors))
         .with_state(state);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -495,10 +807,12 @@ fn local_port() -> Result<u16> {
 async fn local_admin(
     state: &Path,
     credentials: &Arc<Credentials>,
+    audit: Arc<DemoAudit>,
     public_origin: &str,
 ) -> Result<AdminState> {
     let identity_origin = start_identity_fixture(PrivateState {
         credentials: credentials.clone(),
+        audit,
         public_origin: public_origin.to_owned(),
     })
     .await?;
@@ -514,11 +828,17 @@ async fn local_admin(
     make_admin(state, gateway, &token, &policy_origin).await
 }
 
-fn local_api_routes(admin: AdminState, credentials: Arc<Credentials>, origin: String) -> Router {
+fn local_api_routes(
+    admin: AdminState,
+    credentials: Arc<Credentials>,
+    audit: Arc<DemoAudit>,
+    origin: String,
+) -> Router {
     Router::new()
         .route("/api/identity/session", get(local_session))
         .route("/api/identity/login", get(local_login))
         .route("/api/identity/logout", post(local_logout))
+        .route("/api/local-ui/diagnostics", post(diagnostic_action))
         .route(
             "/health",
             get(|| async { Json(json!({"status":"ok","mode":"local-ui-dev"})) }),
@@ -526,6 +846,7 @@ fn local_api_routes(admin: AdminState, credentials: Arc<Credentials>, origin: St
         .route("/api/{*path}", any(api_proxy))
         .with_state(LocalState {
             api: runtime::app(admin),
+            audit,
             credentials,
             public_origin: origin,
             signed_in: Arc::new(AtomicBool::new(true)),
@@ -546,8 +867,10 @@ pub async fn run() -> Result<()> {
     let origin = format!("http://{}", listener.local_addr()?);
     let state = private_directory()?;
     let credentials = Arc::new(Credentials::new());
-    let admin = local_admin(&state, &credentials, &origin).await?;
-    let routes = local_api_routes(admin, credentials, origin.clone());
+    let audit = Arc::new(DemoAudit::default());
+    let admin = local_admin(&state, &credentials, audit.clone(), &origin).await?;
+    crate::runtime_reconciliation::spawn_local_ui_diagnostics(admin.clone());
+    let routes = local_api_routes(admin, credentials, audit, origin.clone());
     report_local_api(&origin, &state);
     axum::serve(listener, routes)
         .await
@@ -663,13 +986,91 @@ mod tests {
         assert_eq!(load_policy(disk).unwrap().revision, 2);
     }
 
+    async fn diagnostics_test_app() -> (tempfile::TempDir, Router, Arc<Credentials>, Arc<DemoAudit>)
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(Credentials::new());
+        let audit = Arc::new(DemoAudit::default());
+        let origin = "http://127.0.0.1:18080";
+        let admin = local_admin(dir.path(), &credentials, audit.clone(), origin)
+            .await
+            .unwrap();
+        let app = local_api_routes(admin, credentials.clone(), audit.clone(), origin.into());
+        (dir, app, credentials, audit)
+    }
+
+    async fn diagnostic_status(app: &Router, csrf: Option<&str>, action: &str) -> StatusCode {
+        request(
+            app,
+            csrf,
+            axum::http::Method::POST,
+            "/api/local-ui/diagnostics",
+            Some(json!(action)),
+        )
+        .await
+        .status()
+    }
+
+    #[tokio::test]
+    async fn full_app_diagnostics_control_requires_csrf() {
+        let (_dir, app, credentials, _audit) = diagnostics_test_app().await;
+        assert_eq!(
+            diagnostic_status(&app, None, "complete_latest").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            diagnostic_status(&app, Some("wrong"), "complete_latest").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            diagnostic_status(&app, Some(&credentials.csrf), "complete_latest").await,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn full_app_diagnostics_reconcile_gateway_state() {
+        let (_dir, app, credentials, audit) = diagnostics_test_app().await;
+        let csrf = Some(credentials.csrf.as_str());
+        assert_eq!(demo_calls(&audit)[0]["phase"], "processing");
+        assert_eq!(
+            diagnostic_status(&app, csrf, "complete_latest").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(demo_calls(&audit)[0]["phase"], "finished");
+        assert_eq!(
+            diagnostic_status(&app, csrf, "reset").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(demo_calls(&audit)[0]["phase"], "processing");
+    }
+
+    #[tokio::test]
+    async fn full_app_diagnostics_gateway_unavailable_and_reset() {
+        let (_dir, app, credentials, audit) = diagnostics_test_app().await;
+        let csrf = Some(credentials.csrf.as_str());
+        assert_eq!(
+            diagnostic_status(&app, csrf, "gateway_unavailable").await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(audit.unavailable.load(Ordering::Acquire));
+        assert_eq!(
+            diagnostic_status(&app, csrf, "reset").await,
+            StatusCode::NO_CONTENT
+        );
+        assert!(!audit.unavailable.load(Ordering::Acquire));
+    }
+
     #[tokio::test]
     async fn real_local_api_requires_session_and_revisions() {
         let dir = tempfile::tempdir().unwrap();
         let credentials = Arc::new(Credentials::new());
         let origin = "http://127.0.0.1:18080";
-        let admin = local_admin(dir.path(), &credentials, origin).await.unwrap();
-        let app = local_api_routes(admin, credentials.clone(), origin.into());
+        let audit = Arc::new(DemoAudit::default());
+        let admin = local_admin(dir.path(), &credentials, audit.clone(), origin)
+            .await
+            .unwrap();
+        let app = local_api_routes(admin, credentials.clone(), audit, origin.into());
         let path = "/api/settings/grafana";
         assert_session_guard(&app, path).await;
         let csrf = credentials.csrf.as_str();

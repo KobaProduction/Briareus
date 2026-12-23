@@ -351,6 +351,17 @@ impl Events {
             .await
     }
 
+    /// An unchanged authoritative Gateway read refreshes the node-wide cache
+    /// without broadcasting a duplicate snapshot to every browser.
+    pub(crate) async fn refresh_gateway_snapshot(&self) {
+        let mut snapshots = self.snapshots.lock().await;
+        if let Some((at, event)) = snapshots.get_mut("gateway.calls")
+            && event.kind == "snapshot"
+        {
+            *at = Instant::now();
+        }
+    }
+
     pub async fn snapshot(&self, topic: &str) -> Option<Envelope> {
         if let Some((at, e)) = self.snapshots.lock().await.get(topic)
             && at.elapsed() < Duration::from_secs(60)
@@ -493,6 +504,52 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn expire_gateway_snapshot(bus: &Events) {
+        bus.snapshots
+            .lock()
+            .await
+            .get_mut("gateway.calls")
+            .unwrap()
+            .0 = Instant::now() - Duration::from_secs(61);
+    }
+
+    #[tokio::test]
+    async fn unchanged_gateway_read_renews_cached_snapshot_without_broadcast() {
+        let bus = Events::local();
+        bus.publish(
+            "gateway.calls",
+            "snapshot",
+            serde_json::json!({"version":1}),
+        )
+        .await;
+        let mut subscriber = bus.subscribe();
+        expire_gateway_snapshot(&bus).await;
+        assert!(bus.snapshot("gateway.calls").await.is_none());
+        bus.refresh_gateway_snapshot().await;
+        assert_eq!(
+            bus.snapshot("gateway.calls").await.unwrap().data["version"],
+            1
+        );
+        assert!(subscriber.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unavailable_gateway_snapshot_is_not_renewed() {
+        let bus = Events::local();
+        bus.publish(
+            "gateway.calls",
+            "unavailable",
+            serde_json::json!({"code":"gateway_audit_unavailable"}),
+        )
+        .await;
+        let mut subscriber = bus.subscribe();
+        let _ = subscriber.try_recv();
+        expire_gateway_snapshot(&bus).await;
+        bus.refresh_gateway_snapshot().await;
+        assert!(bus.snapshot("gateway.calls").await.is_none());
+        assert!(subscriber.try_recv().is_err());
+    }
     #[test]
     fn hand_change_contract_rejects_untrusted_messages() {
         let good =

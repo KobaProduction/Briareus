@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { onMounted, reactive, ref } from "vue"
-import { InputNumber } from "ant-design-vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
 import { useI18n } from "vue-i18n"
 import { controlPanelApi } from "@/shared/api/control-panel"
 import { notifications } from "@/shared/notifications/bus"
@@ -81,7 +81,7 @@ onMounted(() => {
 })
 </script>
 <template>
-  <section class="settings-card max-w-3xl">
+  <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold max-w-3xl">
     <h2>{{ t("services.ghidraWorkers") }}</h2>
     <p class="text-xs text-muted-foreground">
       {{ t("services.ghidraHeapHint") }}
@@ -97,11 +97,11 @@ onMounted(() => {
     <div
       v-for="worker in ghidraWorkers"
       :key="Number(worker.worker_index)"
-      class="setting-row flex-wrap gap-3"
+      class="flex min-h-13 items-center justify-between gap-4 border-t border-border py-3 text-sm flex-wrap gap-3"
     >
       <span
         ><b>{{ t("analysis.worker") }} {{ worker.worker_index }}</b
-        ><small
+        ><small class="mt-1 block font-normal text-muted-foreground"
           >{{
             worker.error ||
             (worker.enabled === false
@@ -112,7 +112,7 @@ onMounted(() => {
         ></span
       >
       <div class="flex flex-wrap items-center gap-2">
-        <InputNumber
+        <NumberInput
           :value="ghidraHeaps[Number(worker.worker_index)] ?? undefined"
           :min="128"
           :max="32768"

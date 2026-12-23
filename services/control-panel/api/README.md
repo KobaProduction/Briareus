@@ -1,6 +1,12 @@
 # Briareus V1 Control Panel API
 
-**Local interface development:** the optional `local-ui-dev` feature builds a separate loopback-only Rust executable with the real administrative router, isolated SQLite and synthetic identity/Grafana policy. It is never included in normal production builds. See [local UI workflow](../../../docs/operations/local-ui-development.md); never use the fixture with production credentials or interpret it as OIDC acceptance.
+**Local interface development:** the optional `local-ui-dev` feature builds a separate loopback-only Rust executable with the real administrative router, isolated SQLite and synthetic identity/Grafana policy. It is never included in normal production builds. The rig now supplies bounded
+synthetic Gateway call history, private actor attribution and filtered details
+through loopback-only Gateway endpoints. The normal API reader and WebSocket
+reconciliation publish them to the complete local `App.vue` shell; the
+fixture never alters a production Gateway journal. It provides 132 paginated
+synthetic calls and authenticated local-only actions for completion/outage
+reconciliation. See [local UI workflow](../../../docs/operations/local-ui-development.md); never use the fixture with production credentials or interpret it as OIDC acceptance.
 
 Native Rust API for account administration, owner policy management,
 cached snapshots and authenticated HTTP/realtime contracts. Gateway owns

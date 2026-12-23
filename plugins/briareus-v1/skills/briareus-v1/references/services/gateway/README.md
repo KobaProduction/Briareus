@@ -336,12 +336,15 @@ nodes return not found. Results are not cached by HTTP clients. The
 recent-list still carries no account information. New identified calls can
 report a stable node-local technical account alias generated from an
 authenticated identity mapping kept in the existing protected journal. It
-does not reveal a username, raw subject, client ID or distinguish a user
-from a service without verified metadata. No label is inferred for historical
+does not reveal a raw subject or client ID. For new calls, the private detail
+and actor lookup may also return the verified OIDC `username` as `login` when
+it differs from the subject. That login is never present in public recent
+lists or realtime snapshots. The stable technical alias remains available. No label is inferred for historical
 records or when a bounded 4,096-account mapping is exhausted. An explicitly
 requested private `POST /internal/audit/v1/actors?node=<canonical-node>`
 accepts `{token, ids}` (1–100 unique offsets) under the same authorization;
-it returns only per-ID actor aliases or null without loading any call body.
+it returns per-ID technical actor aliases, optional verified OIDC logins, or
+null without loading any call body.
 No actor labels are added to the realtime snapshot.
 
 A deployment may deliberately configure `GATEWAY_MCP_DETAIL_CAPTURE` with
@@ -351,7 +354,11 @@ Its node must exactly match `BRIAREUS_NODE_ID`. Alternatively,
 `{"node":"example-node","scope":"node"}` explicitly captures the same safe
 projection for all tools on that node, without filtering by actor or service.
 Without a selection, no detail bodies are kept; node-wide details remain
-openable for each recorded call. For capture matches only, the Gateway
+openable for each recorded call. Every private call detail also includes a
+`summary` reconstructed from the durable, append-only audit journal: service,
+tool, timestamp, phase, HTTP status, MCP outcome and duration. This is
+payload-free diagnostic metadata, survives Gateway restart and is never
+misrepresented as a recorded request or response body. For capture matches only, the Gateway
 temporarily keeps a **filtered JSON projection**, not the verbatim payload:
 bounded counters/pagination and specific booleans/enums, tool name, content
 types and safe result fields. Free text, command output, images, arbitrary

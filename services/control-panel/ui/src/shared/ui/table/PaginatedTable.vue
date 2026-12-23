@@ -2,7 +2,7 @@
 import { computed } from "vue"
 import { ChevronLeft, ChevronRight } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
-import { Select } from "ant-design-vue"
+import AppSelect from "@/shared/ui/AppSelect.vue"
 
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
@@ -65,7 +65,7 @@ function setPageSize(value: string): void {
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
       <div class="flex items-center gap-2">
         <span>{{ totalRows }}</span>
-        <Select :aria-label="t('panelMessages.pageSize')" :value="pageSizeSelect" class="w-20" size="small" :options="pageSizeOptions.map(value => ({ label: String(value), value: String(value) }))" @change="setPageSize(String($event))" />
+        <div class="w-20"><AppSelect :ariaLabel="t('panelMessages.pageSize')" :model-value="pageSizeSelect" :options="pageSizeOptions.map(value => ({ label: String(value), value: String(value) }))" @update:model-value="setPageSize" /></div>
       </div>
       <div class="flex items-center gap-2">
         <span>{{ page }} / {{ pageCount }}</span>

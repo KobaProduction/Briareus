@@ -424,12 +424,12 @@ onBeforeUnmount(() => {
   </div>
   <div
     v-else-if="bootstrap"
-    class="app-shell bg-background text-foreground"
+    class="app-shell relative isolate grid h-dvh min-h-0 overflow-hidden bg-background text-foreground [--app-rail-width:3rem] [--app-header-height:3rem] [--app-sidebar-width:14rem] [grid-template-columns:minmax(0,1fr)] [grid-template-rows:var(--app-header-height)_minmax(0,1fr)] sm:[--app-rail-width:3.5rem] sm:[grid-template-columns:var(--app-rail-width)_minmax(0,1fr)]"
     :data-sidebar-open="sidebarOpen"
     @keydown.esc="handleSidebarEscape"
   >
-    <header class="app-header flex min-w-0 items-center gap-2 border-b border-border bg-background px-2 sm:gap-3 sm:pr-4">
-      <div class="app-nav-trigger">
+    <header class="app-header relative z-20 col-[1/-1] row-start-1 flex min-w-0 items-center gap-2 border-b border-border bg-background px-2 sm:gap-3 sm:pr-4">
+      <div class="app-nav-trigger -me-1.5 grid w-[var(--app-rail-width)] shrink-0 place-items-center">
         <Tooltip :label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')" side="bottom">
           <Button
             ref="sidebarToggle"
@@ -447,7 +447,7 @@ onBeforeUnmount(() => {
         </Tooltip>
       </div>
       <a href="#dashboard" :aria-label="t('app.title')" class="app-brand flex shrink-0 items-center gap-1.5 rounded-md text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="closeSidebar()">
-        <span class="app-brand-mark"><img :src="brandLogoUrl" alt="" width="26" height="26" class="size-[26px] shrink-0" /></span>
+        <span class="app-brand-mark grid w-[1.625rem] shrink-0 place-items-center"><img :src="brandLogoUrl" alt="" width="26" height="26" class="size-[26px] shrink-0" /></span>
         <span class="hidden sm:inline">{{ t("app.title") }}</span>
       </a>
       <span class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
@@ -475,18 +475,18 @@ onBeforeUnmount(() => {
         </Tooltip>
       </div>
     </header>
-    <div v-if="sidebarPinned" class="app-sidebar-backdrop" aria-hidden="true" @click="closeSidebar(true)" />
-    <aside id="app-navigation" class="app-sidebar flex min-h-0 flex-col border-r border-border bg-sidebar" :data-expanded="sidebarOpen" @pointerenter="enterSidebar" @pointerleave="leaveSidebar">
-      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar(true)" @expand-group="openSidebar" />
+    <div v-if="sidebarPinned" class="app-sidebar-backdrop absolute inset-x-0 bottom-0 top-[var(--app-header-height)] z-25 bg-black/30 sm:bg-black/10" aria-hidden="true" @click="closeSidebar(true)" />
+    <aside id="app-navigation" class="app-sidebar invisible pointer-events-none absolute inset-x-auto bottom-0 start-0 top-[var(--app-header-height)] z-30 flex min-h-0 w-[min(var(--app-sidebar-width),calc(100vw-1rem))] -translate-x-full flex-col overflow-hidden border-r border-border bg-sidebar transition-transform duration-200 motion-reduce:transition-none data-[expanded=true]:visible data-[expanded=true]:pointer-events-auto data-[expanded=true]:translate-x-0 data-[expanded=true]:shadow-[6px_0_24px_rgb(0_0_0/0.14)] sm:visible sm:pointer-events-auto sm:w-[var(--app-rail-width)] sm:translate-x-0 sm:transition-none sm:data-[expanded=true]:w-[min(var(--app-sidebar-width),calc(100vw-1rem))]" :data-expanded="sidebarOpen" @pointerenter="enterSidebar" @pointerleave="leaveSidebar">
+      <SidebarNav class="app-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1.5 [scrollbar-gutter:stable_both-edges]" :collapsed="!sidebarOpen" :active-path="activePath" @navigate="closeSidebar(true)" @expand-group="openSidebar" />
     </aside>
-    <main class="app-main min-w-0" :inert="sidebarPinned">
+    <main class="app-main col-start-1 row-start-2 min-h-0 min-w-0 overflow-auto overscroll-contain [scrollbar-gutter:stable] sm:col-start-2" :inert="sidebarPinned">
       <div
         v-if="gatewayUnavailable"
         class="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300"
       >
         {{ t("app.gatewayUnavailable") }} · {{ error }}
       </div>
-      <div class="mx-auto max-w-[1600px] p-3 sm:p-4 lg:p-5">
+      <div class="app-content mx-auto max-w-[1600px] p-2.5 sm:p-3 lg:p-4">
         <component
           v-if="serviceAvailable"
           :is="current.component"

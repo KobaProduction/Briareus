@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   clickable?: boolean
   framed?: boolean
   dense?: boolean
+  externalSort?: { column: string; direction: "asc" | "desc" } | null
 }>(), {
   loading: false,
   loadingMore: false,
@@ -30,6 +31,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   endReached: []
   rowClick: [record: any]
+  sortHeader: [column: string]
   scrollPosition: [atTop: boolean]
 }>()
 
@@ -52,9 +54,11 @@ function endReached(): void {
     :dense="dense"
     :scroll-y="scrollY"
     :clickable="clickable"
+    :external-sort="externalSort"
       :framed="false"
     @end-reached="endReached"
     @row-click="emit('rowClick', $event)"
+    @sort-header="emit('sortHeader', $event)"
     @scroll-position="emit('scrollPosition', $event)"
   >
     <template #bodyCell="slotProps"><slot name="bodyCell" v-bind="slotProps" /></template>
