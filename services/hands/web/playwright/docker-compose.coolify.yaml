@@ -15,9 +15,9 @@ services:
     environment:
       BIND_HOST: 0.0.0.0
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
-      BROWSER_CDP_URL: "http://provider-chromium-${DEPLOYMENT_ENVIRONMENT:?}:9222"
+      BROWSER_CDP_URL: "http://provider-chromium:9222"
       BROWSER_CONTROL_TOKEN: "${BROWSER_CONTROL_TOKEN:?}"
-      BROWSER_CONTROL_URL: "http://provider-chromium-${DEPLOYMENT_ENVIRONMENT:?}:9001/RPC2"
+      BROWSER_CONTROL_URL: "http://provider-chromium:9001/RPC2"
       BROWSER_PROFILE_PATH: /browser/profile
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
       OTEL_BEARER_TOKEN: "${OTEL_BEARER_TOKEN:-}"

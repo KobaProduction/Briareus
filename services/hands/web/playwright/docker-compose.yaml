@@ -41,8 +41,8 @@ services:
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://playwright-mcp-hand:*,http://localhost:*"
       TZ: "${TZ:-Europe/Moscow}"
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
-      BROWSER_CDP_URL: http://provider-chromium-${DEPLOYMENT_ENVIRONMENT:?}:9222
-      BROWSER_CONTROL_URL: http://provider-chromium-${DEPLOYMENT_ENVIRONMENT:?}:9001/RPC2
+      BROWSER_CDP_URL: http://provider-chromium:9222
+      BROWSER_CONTROL_URL: http://provider-chromium:9001/RPC2
       BROWSER_CONTROL_TOKEN: ${BROWSER_CONTROL_TOKEN:?}
       BROWSER_PROFILE_PATH: /browser/profile
       TMPDIR: /tmp/briareus-browser-transfers
