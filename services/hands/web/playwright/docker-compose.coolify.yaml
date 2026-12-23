@@ -72,10 +72,10 @@ services:
 volumes:
   browser-profile:
     external: true
-    name: "briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-profile"
+    name: briareus-v1-chromium-profile
   browser-transfers:
     external: true
-    name: "briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-transfers"
+    name: briareus-v1-chromium-files
   workspace:
     external: true
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"

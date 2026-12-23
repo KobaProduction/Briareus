@@ -145,8 +145,8 @@ fn provider_volume_name(path: &Path, name: &str) -> Option<&'static str> {
         ("ghidra", "ghidra-projects") => Some("${GHIDRA_PROJECTS_VOLUME}"),
         ("ghidra", "ghidra-control") => Some("${GHIDRA_DATA_VOLUME}"),
         ("serena", "serena-state") => Some("${SERENA_STATE_VOLUME}"),
-        ("playwright", "browser-profile") => Some("briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-profile"),
-        ("playwright", "browser-transfers") => Some("briareus-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-transfers"),
+        ("playwright", "browser-profile") => Some("briareus-v1-chromium-profile"),
+        ("playwright", "browser-transfers") => Some("briareus-v1-chromium-files"),
         _ => None,
     }
 }
