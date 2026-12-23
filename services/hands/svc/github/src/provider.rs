@@ -814,9 +814,9 @@ fn github_fork_acceptance(
     url: Option<String>,
 ) -> briareus_git::domain::ForkAcceptance {
     briareus_git::domain::ForkAcceptance {
-        repository: repository,
-        id: id,
-        url: url,
+        repository,
+        id,
+        url,
         ready: false,
         message: "Fork accepted; verify destination and Git object readiness before checkout.",
     }

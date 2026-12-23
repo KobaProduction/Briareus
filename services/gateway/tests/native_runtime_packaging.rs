@@ -169,7 +169,10 @@ fn assert_gateway_ingress(local: &Value, service: &Value) {
 
 fn assert_gateway_hardening(public: &Value, service: &Value) {
     assert_eq!(service["networks"], json!(["default"]));
-    assert_eq!(public["networks"], json!({"default": {}}));
+    assert_eq!(
+        public["networks"],
+        json!({"default": {"external": true, "name": "briareus-v1-network"}})
+    );
     assert_eq!(service["read_only"], true);
     assert_eq!(service["cap_drop"], json!(["ALL"]));
     assert!(!service["user"].as_str().unwrap().contains("root"));
