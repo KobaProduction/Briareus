@@ -205,14 +205,15 @@ mod tests {
     #[test]
     fn actual_services_are_native_and_watches_do_not_include_shared() {
         let owners = services(&root()).unwrap();
-        assert_eq!(owners.len(), 18);
+        assert_eq!(owners.len(), 19);
         let names: BTreeSet<_> = owners.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains("gateway"));
         assert!(names.contains("server"));
         assert!(names.contains("skills-manager"));
         assert!(names.contains("analysis-g"));
         assert!(names.contains("analysis-r"));
-        assert_eq!(names.len(), 18);
+        assert!(names.contains("chromium-provider"));
+        assert_eq!(names.len(), 19);
         for owner in &owners {
             assert_eq!(owner.watch_paths, vec![format!("{}/**", owner.directory)]);
             assert!(!owner.watch_paths[0].starts_with("shared/"));
@@ -225,7 +226,7 @@ mod tests {
         let by_name = |name| owners.iter().find(|o| o.name == name).unwrap();
         let git = by_name("gitlab");
         assert!(git.dependencies.contains("shared/git"));
-        assert!(git.dependencies.contains("shared/hand-core"));
+        assert!(git.dependencies.contains("shared/hand-required/hand-core"));
         let github = by_name("github");
         assert!(github.dependencies.contains("shared/git"));
         assert!(!git.dependencies.contains("services/hands/svc/github"));
@@ -243,9 +244,9 @@ mod tests {
         assert_eq!(
             text.matches("Compose Location: /docker-compose.coolify.yaml")
                 .count(),
-            18
+            19
         );
-        assert_eq!(text.matches("Watch Paths:\n").count(), 18);
+        assert_eq!(text.matches("Watch Paths:\n").count(), 19);
         assert!(text.contains("[gateway]\nBase Directory: /services/gateway\n"));
         assert!(text.contains("services/gateway/**\n"));
         assert!(!text.contains("PASSWORD=") && !text.contains("TOKEN="));

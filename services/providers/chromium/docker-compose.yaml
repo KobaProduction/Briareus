@@ -1,0 +1,46 @@
+services:
+  chromium-provider:
+    build:
+      context: ../../dependencies/chromium
+      dockerfile: Dockerfile
+    image: briareus-v1-chromium-provider:local
+    restart: unless-stopped
+    cpus: ${CHROMIUM_CPU_LIMIT:?}
+    mem_limit: ${CHROMIUM_MEMORY_LIMIT:?}
+    pids_limit: ${CHROMIUM_PIDS_LIMIT:?}
+    shm_size: ${CHROMIUM_SHM_SIZE:?}
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+      BROWSER_CONTROL_TOKEN: ${BROWSER_CONTROL_TOKEN:?}
+      BROWSER_PROFILE_PATH: /browser/profile
+      TMPDIR: /tmp/briareus-browser-transfers
+      DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:?}
+      BROWSER_DOWNLOADS_PATH: ${SERVER_MOUNT_PATH:-/workspace}/browser/downloads
+    networks:
+      chromium-provider-private:
+        aliases:
+          - chromium-provider-${DEPLOYMENT_ENVIRONMENT:?}
+    healthcheck:
+      test: [CMD, curl, -fsS, 'http://127.0.0.1:9222/health']
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 20
+    volumes:
+      - browser-profile:/browser
+      - browser-transfers:/tmp/briareus-browser-transfers
+      - workspace:${SERVER_MOUNT_PATH:-/workspace}
+networks:
+  chromium-provider-private:
+    external: true
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-chromium-provider-private
+volumes:
+  browser-profile:
+    external: true
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-chromium-provider-browser
+  browser-transfers:
+    external: true
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-chromium-provider-transfers
+  workspace:
+    external: true
+    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-chromium-provider-workspace

@@ -6,6 +6,6 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
-briareus-tool-permissions = { path = "../../tool-permissions" }
+briareus-tool-permissions = { path = "../../shared/tool-permissions" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

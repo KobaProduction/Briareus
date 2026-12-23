@@ -4,20 +4,20 @@ on:
   pull_request:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/infrastructure/coolify/**'
       - '.github/workflows/coolify.yaml'
   push:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'services/hands/infrastructure/coolify/**'
       - '.github/workflows/coolify.yaml'

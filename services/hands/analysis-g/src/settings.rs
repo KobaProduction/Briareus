@@ -263,20 +263,20 @@ struct Management {
     update_guard: Arc<Mutex<()>>,
 }
 
+fn allows_bearer(headers: &axum::http::HeaderMap, expected: &str) -> bool {
+    let mut received = headers.get_all(axum::http::header::AUTHORIZATION).iter();
+    received
+        .next()
+        .is_some_and(|header| header.as_bytes().ct_eq(expected.as_bytes()).into())
+        && received.next().is_none()
+}
+
 pub(crate) async fn authorize(
     State(expected): State<Zeroizing<String>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let mut received = request
-        .headers()
-        .get_all(axum::http::header::AUTHORIZATION)
-        .iter();
-    let allowed = received
-        .next()
-        .is_some_and(|header| header.as_bytes().ct_eq(expected.as_bytes()).into())
-        && received.next().is_none();
-    if allowed {
+    if allows_bearer(request.headers(), expected.as_str()) {
         next.run(request).await
     } else {
         StatusCode::UNAUTHORIZED.into_response()
@@ -309,6 +309,22 @@ mod disposable_postgres;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bearer_admission_rejects_duplicate_values() {
+        use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+        let expected = "Bearer fixture";
+        let mut headers = HeaderMap::new();
+        assert!(!allows_bearer(&headers, expected));
+        headers.append(AUTHORIZATION, HeaderValue::from_static(expected));
+        assert!(allows_bearer(&headers, expected));
+        headers.append(AUTHORIZATION, HeaderValue::from_static(expected));
+        assert!(!allows_bearer(&headers, expected));
+        headers.remove(AUTHORIZATION);
+        headers.append(AUTHORIZATION, HeaderValue::from_static(expected));
+        headers.append(AUTHORIZATION, HeaderValue::from_static("Bearer other"));
+        assert!(!allows_bearer(&headers, expected));
+    }
 
     fn fixture() -> Store {
         Store::Fixture(Arc::new(Mutex::new(Snapshot {
@@ -347,6 +363,9 @@ mod tests {
             fixture_update(&store, current.revision, VocabularyMode::Command).await,
             Err(Failure::Conflict)
         ));
+        let after = store.read().await.unwrap();
+        assert_eq!(after.revision, next.revision);
+        assert_eq!(after.vocabulary, next.vocabulary);
     }
 
     #[tokio::test]

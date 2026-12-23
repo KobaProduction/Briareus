@@ -35,9 +35,9 @@ parent context, authenticated OIDC/Gateway admission, discovery/leases,
 and Control Panel account/Valkey behavior require owner-specific evidence.
 The provider HTTP pool reacts to account revisions, but is not a shared
 account-authority cache. Do not infer current live acceptance from library
-tests; follow [validation levels](../../docs/operations/testing.md).
+tests; follow [validation levels](../../../docs/operations/testing.md).
 
-See the [SigNoz Hand](../../services/hands/observability/signoz/README.md) and source-control Hands for consumers. The reusable crate has no independently deployed container.
+See the [SigNoz Hand](../../../services/hands/observability/signoz/README.md) and source-control Hands for consumers. The reusable crate has no independently deployed container.
 
 ## Source-control consumers
 

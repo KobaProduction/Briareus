@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 briareus-guidance = { path = "../../shared/contracts/guidance" }
 rand = "=0.8.8"
-briareus-skills-contracts = { path = "../../shared/contracts/skills" }
+briareus-skills-contracts = { path = "../../contracts/skills" }
 briareus-telemetry = { path = "../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
@@ -17,7 +17,7 @@ subtle = "2.6"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3"
 axum = { version = "0.8", features = ["ws"] }
-briareus-service-discovery-rs = { path = "../../shared/service-discovery" }
+briareus-service-discovery-rs = { path = "../../shared/hand-required/service-discovery" }
 briareus-service-catalog = { path = "../../shared/services/catalog" }
 briareus-oidc-verifier-rs = { path = "../../shared/oidc-verifier" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
@@ -37,6 +37,7 @@ regex = "1"
 aws-lc-rs = "=1.19.0"
 base64 = "=0.22.1"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
+rand = "=0.8.8"
 rsa = "=0.9.10"
 sha2 = "=0.10.9"
 tower = { version = "0.5", features = ["util"] }

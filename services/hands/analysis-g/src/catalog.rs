@@ -602,6 +602,14 @@ impl Catalog {
             return Err(invalid());
         }
         Self::insert_diagnostics(&mut entries, mode)?;
+        Self::insert_help(&mut entries, mode)?;
+        Ok(Self(Arc::new(entries), mode))
+    }
+
+    fn insert_help(
+        entries: &mut BTreeMap<String, CatalogEntry>,
+        mode: VocabularyMode,
+    ) -> Result<(), ErrorData> {
         for tool in [help::tool(), help::first_tool()] {
             let name = tool.name.to_string();
             let entry = CatalogEntry {
@@ -616,7 +624,7 @@ impl Catalog {
                 return Err(invalid());
             }
         }
-        Ok(Self(Arc::new(entries), mode))
+        Ok(())
     }
 
     fn validate_inventory(names: &[String]) -> Result<(), ErrorData> {
@@ -1125,17 +1133,26 @@ impl Catalog {
             };
             keys.push(format!("tool:{id}"));
             if let Some(op) = operation {
-                let variant = entry
-                    .variants
-                    .as_ref()
-                    .and_then(|v| v.get(op))
-                    .ok_or_else(Self::catalog_query_error)?;
-                keys.push(format!("operation:{}", variant.native_name));
+                Self::append_guidance_operation(&mut keys, entry, op)?;
             }
         } else if operation.is_some() {
             return Err(Self::catalog_query_error());
         }
         Ok(keys)
+    }
+
+    fn append_guidance_operation(
+        keys: &mut Vec<String>,
+        entry: &CatalogEntry,
+        operation: &str,
+    ) -> Result<(), ErrorData> {
+        let variant = entry
+            .variants
+            .as_ref()
+            .and_then(|v| v.get(operation))
+            .ok_or_else(Self::catalog_query_error)?;
+        keys.push(format!("operation:{}", variant.native_name));
+        Ok(())
     }
 
     fn tool_metadata_help(&self, entry: &CatalogEntry) -> Value {
@@ -1434,6 +1451,36 @@ pub(crate) mod tests {
         assert!(entry.route(json!({}).as_object().unwrap().clone()).is_err());
     }
 
+    const LINK_SELECTOR_CASES: [(VocabularyMode, &str, &str, &str); 2] = [
+        (
+            VocabularyMode::Command,
+            "query_action_links",
+            "action",
+            "function",
+        ),
+        (
+            VocabularyMode::Standard,
+            "query_function_calls",
+            "function",
+            "action",
+        ),
+    ];
+
+    #[test]
+    fn current_link_route_rejects_the_other_modes_selector() {
+        for (mode, name, accepted, retired) in LINK_SELECTOR_CASES {
+            let catalog = Catalog::with_mode(call_link_tools(), mode).unwrap();
+            let entry = catalog.get(name).unwrap();
+            let scope = json!({"project_id":"alpha","program":"a.elf","direction":"inbound"});
+            let mut args = scope.as_object().unwrap().clone();
+            args.insert(retired.into(), json!("main"));
+            assert!(entry.route(args.clone()).is_err());
+            args.remove(retired);
+            args.insert(accepted.into(), json!("main"));
+            assert!(entry.route(args).is_ok());
+        }
+    }
+
     fn assert_legacy_selector_rejected(entry: &CatalogEntry) {
         assert!(
             entry
@@ -1486,9 +1533,8 @@ pub(crate) mod tests {
         assert!(Catalog::new(vec![tool]).is_err());
     }
 
-    #[test]
-    fn targeted_recovery_routes_only_the_selected_call_site() {
-        let catalog = Catalog::new(vec![native_tool(
+    fn recovery_catalog() -> Catalog {
+        Catalog::new(vec![native_tool(
             "recover_call_site",
             "analysis",
             json!({
@@ -1498,7 +1544,12 @@ pub(crate) mod tests {
             }),
             json!(["project_id", "program", "call_site", "caller_entry"]),
         )])
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn targeted_recovery_routes_only_the_selected_call_site() {
+        let catalog = recovery_catalog();
         let entry = catalog.get("action_quality_write").unwrap();
         let mut args = json!({"operation":"recover_call_site", "project_id":"ghp_example",
             "program":"sample", "call_site":"1012", "caller_entry":"1000",
@@ -1507,6 +1558,15 @@ pub(crate) mod tests {
         assert_eq!(name, "recover_call_site");
         args.as_object_mut().unwrap().remove("operation");
         assert_eq!(Value::Object(routed), args);
+    }
+
+    #[test]
+    fn targeted_recovery_requires_caller_entry() {
+        let catalog = recovery_catalog();
+        let entry = catalog.get("action_quality_write").unwrap();
+        let mut args = json!({"operation":"recover_call_site", "project_id":"ghp_example",
+            "program":"sample", "call_site":"1012", "caller_entry":"1000",
+            "repair_start":"1008", "dry_run":true});
         args["operation"] = json!("recover_call_site");
         args.as_object_mut().unwrap().remove("caller_entry");
         assert!(entry.route(args.as_object().unwrap().clone()).is_err());

@@ -5,16 +5,16 @@ on:
     branches: [v1]
     paths:
       - 'shared/provider-accounts/**'
-      - 'shared/hand-core/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - '.github/workflows/owner-accounts.yaml'
   push:
     branches: [v1]
     paths:
       - 'shared/provider-accounts/**'
-      - 'shared/hand-core/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - '.github/workflows/owner-accounts.yaml'
   workflow_dispatch:

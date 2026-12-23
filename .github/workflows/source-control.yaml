@@ -7,10 +7,10 @@ on:
       - 'services/hands/svc/github/**'
       - 'services/hands/svc/gitlab/**'
       - 'shared/git/**'
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
@@ -21,10 +21,10 @@ on:
       - 'services/hands/svc/github/**'
       - 'services/hands/svc/gitlab/**'
       - 'shared/git/**'
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
@@ -59,7 +59,7 @@ jobs:
           rustup default 1.95.0
       - name: Format, test and lint shared Git and Hand libraries
         run: |
-          for owner in shared/git shared/hand-core; do
+          for owner in shared/git shared/hand-required/hand-core; do
             cargo fmt --check --manifest-path "$owner/Cargo.toml"
             cargo test --manifest-path "$owner/Cargo.toml"
             cargo clippy --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings

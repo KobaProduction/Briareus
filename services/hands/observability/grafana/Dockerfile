@@ -3,20 +3,20 @@
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config && rm -rf /var/lib/apt/lists/*
-COPY shared/contracts/grafana/Cargo.toml shared/contracts/grafana/Cargo.toml
-COPY shared/contracts/grafana/src/ shared/contracts/grafana/src/
+COPY contracts/grafana/Cargo.toml contracts/grafana/Cargo.toml
+COPY contracts/grafana/src/ contracts/grafana/src/
 COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml
 COPY shared/tool-permissions/src/ shared/tool-permissions/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
-COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml
-COPY shared/hand-core/src/ shared/hand-core/src/
+COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml
+COPY shared/hand-required/hand-core/src/ shared/hand-required/hand-core/src/
 COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml
 COPY shared/provider-accounts/src/ shared/provider-accounts/src/
-COPY shared/service-discovery/Cargo.toml shared/service-discovery/Cargo.toml
-COPY shared/service-discovery/src/ shared/service-discovery/src/
-COPY shared/mcp-runtime/Cargo.toml shared/mcp-runtime/Cargo.toml
-COPY shared/mcp-runtime/src/ shared/mcp-runtime/src/
+COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/service-discovery/Cargo.toml
+COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
+COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml
+COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
 COPY services/hands/observability/grafana/Cargo.toml services/hands/observability/grafana/Cargo.toml
 COPY services/hands/observability/grafana/Cargo.lock services/hands/observability/grafana/Cargo.lock
 COPY services/hands/observability/grafana/upstream-tools.json services/hands/observability/grafana/upstream-tools.json

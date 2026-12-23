@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-briareus-hand-core = { path = "../hand-core" }
+briareus-hand-core = { path = "../hand-required/hand-core" }
 anyhow = "1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }

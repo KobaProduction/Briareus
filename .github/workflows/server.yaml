@@ -4,9 +4,9 @@ on:
   pull_request:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'services/hands/server/**'
@@ -14,9 +14,9 @@ on:
   push:
     branches: [v1]
     paths:
-      - 'shared/hand-core/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'services/hands/server/**'

@@ -5,18 +5,18 @@ on:
     branches: [v1]
     paths:
       - 'services/gateway/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
       - 'shared/git/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
-      - 'shared/contracts/grafana/**'
+      - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
-      - 'shared/contracts/skills/**'
+      - 'contracts/skills/**'
       - 'shared/skills-registry/**'
       - 'services/control-panel/api/**'
       - 'shared/services/catalog/**'
@@ -25,18 +25,18 @@ on:
     branches: [v1]
     paths:
       - 'services/gateway/**'
-      - 'shared/service-discovery/**'
+      - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
       - 'shared/oidc-verifier/**'
       - 'shared/git/**'
-      - 'shared/mcp-runtime/**'
-      - 'shared/hand-core/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
-      - 'shared/contracts/grafana/**'
+      - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
-      - 'shared/contracts/skills/**'
+      - 'contracts/skills/**'
       - 'shared/skills-registry/**'
       - 'services/control-panel/api/**'
       - 'shared/services/catalog/**'
@@ -72,12 +72,12 @@ jobs:
       - name: Check Rust formatting
         run: |
           cargo fmt --check --manifest-path services/gateway/Cargo.toml
-          cargo fmt --check --manifest-path shared/service-discovery/Cargo.toml
+          cargo fmt --check --manifest-path shared/hand-required/service-discovery/Cargo.toml
           cargo fmt --check --manifest-path shared/oidc-verifier/Cargo.toml
           cargo fmt --check --manifest-path shared/services/catalog/Cargo.toml
       - name: Verify shared Rust crates
         run: |
-          cargo test --manifest-path shared/service-discovery/Cargo.toml
+          cargo test --manifest-path shared/hand-required/service-discovery/Cargo.toml
           cargo test --manifest-path shared/oidc-verifier/Cargo.toml
           cargo test --manifest-path shared/services/catalog/Cargo.toml
           cargo test --locked --manifest-path services/gateway/Cargo.toml -p briareus-telemetry

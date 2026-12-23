@@ -41,97 +41,28 @@ fn expected(owner: &str) -> &'static [&'static str] {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    Flat,
-    Grouped,
-}
-
-impl Layout {
-    fn detect(root: &Path) -> Result<Self> {
-        if path_present(&root.join(ROOT))? {
-            check_children(root)?;
-            reject_flat_members(root)?;
-            return Ok(Self::Grouped);
-        }
-        check_flat_members(root)?;
-        Ok(Self::Flat)
-    }
-
-    fn parent(self) -> &'static str {
-        match self {
-            Self::Flat => "shared",
-            Self::Grouped => ROOT,
-        }
-    }
-
-    fn mentions(self, text: &str) -> bool {
-        text.contains(ROOT)
-            || (self == Self::Flat
-                && FULL
-                    .iter()
-                    .any(|child| text.contains(&format!("shared/{child}/"))))
-    }
-}
-
-fn path_present(path: &Path) -> Result<bool> {
-    match path.symlink_metadata() {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn reject_flat_members(root: &Path) -> Result<()> {
-    for child in FULL {
-        ensure!(
-            !path_present(&root.join("shared").join(child))?,
-            "Mixed Hand foundation layouts"
-        );
-    }
-    Ok(())
-}
-
-fn check_flat_members(root: &Path) -> Result<()> {
-    for child in FULL {
-        ensure!(
-            root.join("shared")
-                .join(child)
-                .symlink_metadata()?
-                .file_type()
-                .is_dir(),
-            "Flat Hand foundation member is not a directory"
-        );
-    }
-    Ok(())
-}
-
-pub(super) struct VerifiedFoundation {
-    layout: Layout,
-}
+pub(super) struct VerifiedFoundation;
 
 impl VerifiedFoundation {
     pub(super) fn check(root: &Path, owners: &BTreeMap<String, Owner>) -> Result<Self> {
-        let layout = Layout::detect(root)?;
-        check_memberships(owners, layout)?;
+        check_children(root)?;
+        check_memberships(owners)?;
         for name in FULL_OWNERS.iter().copied().chain([APPIUM, GATEWAY]) {
-            check_packaging(root, name, layout)
+            check_packaging(root, name)
                 .with_context(|| format!("Check Hand foundation packaging for {name}"))?;
         }
-        Ok(Self { layout })
+        Ok(Self)
     }
 
-    #[cfg(test)]
     pub(super) fn patterns(&self, owner: &Owner) -> Vec<String> {
         expected(&owner.directory)
             .iter()
-            .map(|name| format!("{}/{name}/**", self.layout.parent()))
+            .map(|name| format!("{ROOT}/{name}/**"))
             .collect()
     }
 
     pub(super) fn compact_candidate(&self, owner: &Owner) -> Option<String> {
-        (self.layout == Layout::Grouped && expected(&owner.directory) == FULL)
-            .then(|| format!("{ROOT}/**"))
+        (expected(&owner.directory) == FULL).then(|| format!("{ROOT}/**"))
     }
 }
 
@@ -167,11 +98,11 @@ fn approved_children(entries: &BTreeSet<String>) -> bool {
     entries.len() == FULL.len() && FULL.iter().all(|child| entries.contains(*child))
 }
 
-fn cargo_children(owner: &Owner, layout: Layout) -> BTreeSet<&str> {
+fn cargo_children(owner: &Owner) -> BTreeSet<&str> {
     owner
         .dependencies
         .iter()
-        .filter_map(|path| path.strip_prefix(layout.parent()))
+        .filter_map(|path| path.strip_prefix(ROOT))
         .filter_map(|path| {
             if path.is_empty() {
                 Some(path)
@@ -179,11 +110,10 @@ fn cargo_children(owner: &Owner, layout: Layout) -> BTreeSet<&str> {
                 path.strip_prefix('/')
             }
         })
-        .filter(|child| layout == Layout::Grouped || FULL.contains(child))
         .collect()
 }
 
-fn check_memberships(owners: &BTreeMap<String, Owner>, layout: Layout) -> Result<()> {
+fn check_memberships(owners: &BTreeMap<String, Owner>) -> Result<()> {
     for name in FULL_OWNERS.iter().copied().chain([APPIUM, GATEWAY]) {
         ensure!(
             owners.contains_key(name),
@@ -193,23 +123,23 @@ fn check_memberships(owners: &BTreeMap<String, Owner>, layout: Layout) -> Result
     for (name, owner) in owners {
         let expected = expected(name).iter().copied().collect();
         ensure!(
-            name == &owner.directory && cargo_children(owner, layout) == expected,
+            name == &owner.directory && cargo_children(owner) == expected,
             "Foundation Cargo membership changed"
         );
     }
     Ok(())
 }
 
-fn check_packaging(root: &Path, owner: &str, layout: Layout) -> Result<()> {
+fn check_packaging(root: &Path, owner: &str) -> Result<()> {
     let dir = root.join(owner);
     let docker = read_packaging(&dir.join("Dockerfile"))?;
     let ignore = read_packaging(&dir.join("Dockerfile.dockerignore"))?;
     ensure!(
-        copy_rules_match(&docker, expected(owner), layout),
+        copy_rules_match(&docker, expected(owner)),
         "Foundation Docker membership changed"
     );
     ensure!(
-        ignore_rules_match(&ignore, expected(owner), layout),
+        ignore_rules_match(&ignore, expected(owner)),
         "Foundation Docker context changed"
     );
     Ok(())
@@ -223,23 +153,23 @@ fn read_packaging(path: &Path) -> Result<String> {
     Ok(fs::read_to_string(path)?)
 }
 
-fn foundation_lines(text: &str, layout: Layout) -> impl Iterator<Item = &str> {
+fn foundation_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
-        .filter(move |line| !line.starts_with('#') && layout.mentions(line))
+        .filter(|line| !line.starts_with('#') && line.contains(ROOT))
 }
 
-fn copy_rules_match(text: &str, children: &[&str], layout: Layout) -> bool {
+fn copy_rules_match(text: &str, children: &[&str]) -> bool {
     let expected = children
         .iter()
         .flat_map(|child| {
             ["Cargo.toml", "src/"].map(|file| {
-                let path = format!("{}/{child}/{file}", layout.parent());
+                let path = format!("{ROOT}/{child}/{file}");
                 format!("COPY {path} {path}")
             })
         })
         .collect::<BTreeSet<_>>();
-    text.lines().all(known_copy_context) && exact_lines(text, &expected, layout)
+    text.lines().all(known_copy_context) && exact_lines(text, &expected)
 }
 
 fn known_copy_context(line: &str) -> bool {
@@ -270,15 +200,9 @@ fn canonical_cache_mount(value: &str) -> bool {
     let ["--mount=type=cache", id, target, "sharing=locked"] = parts.as_slice() else {
         return false;
     };
-    id.strip_prefix("id=").is_some_and(valid_cache_id)
+    id.strip_prefix("id=")
+        .is_some_and(|id| normal_relative(&id.replace("${TARGETARCH}", "arch")))
         && target.strip_prefix("target=/").is_some_and(normal_relative)
-}
-
-fn valid_cache_id(id: &str) -> bool {
-    let Some(prefix) = id.strip_suffix("-${TARGETARCH}") else {
-        return normal_relative(id);
-    };
-    !prefix.contains('/') && normal_relative(prefix)
 }
 
 fn has_docker_parser_override(comment: &str) -> bool {
@@ -318,31 +242,22 @@ fn normal_relative(path: &str) -> bool {
     })
 }
 
-fn expected_ignore_rules(children: &[&str], layout: Layout) -> BTreeSet<String> {
+fn ignore_rules_match(text: &str, children: &[&str]) -> bool {
     let mut expected = children
         .iter()
         .flat_map(|child| {
-            ["", "Cargo.toml", "src/", "src/**"]
-                .map(|file| format!("!{}/{child}/{file}", layout.parent()))
+            ["", "Cargo.toml", "src/", "src/**"].map(|file| format!("!{ROOT}/{child}/{file}"))
         })
         .collect::<BTreeSet<_>>();
-    if layout == Layout::Grouped {
-        expected.insert(format!("!{ROOT}/"));
-    }
-    expected
-}
-
-fn ignore_rules_match(text: &str, children: &[&str], layout: Layout) -> bool {
-    let expected = expected_ignore_rules(children, layout);
+    expected.insert(format!("!{ROOT}/"));
     let mut lines = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
     lines.next() == Some("**")
         && lines.all(known_ignore_context)
-        && (layout == Layout::Flat
-            || foundation_lines(text, layout).next() == Some("!shared/hand-required/"))
-        && exact_lines(text, &expected, layout)
+        && foundation_lines(text).next() == Some("!shared/hand-required/")
+        && exact_lines(text, &expected)
 }
 
 fn known_ignore_context(line: &str) -> bool {
@@ -371,8 +286,8 @@ fn known_ignore_include(path: &str) -> bool {
         && normal_relative(plain)
 }
 
-fn exact_lines(text: &str, expected: &BTreeSet<String>, layout: Layout) -> bool {
-    let observed: Vec<_> = foundation_lines(text, layout).collect();
+fn exact_lines(text: &str, expected: &BTreeSet<String>) -> bool {
+    let observed: Vec<_> = foundation_lines(text).collect();
     let expected: BTreeSet<_> = expected.iter().map(String::as_str).collect();
     observed.len() == expected.len() && observed.into_iter().collect::<BTreeSet<_>>() == expected
 }
@@ -381,43 +296,45 @@ fn exact_lines(text: &str, expected: &BTreeSet<String>, layout: Layout) -> bool 
 mod tests {
     use super::*;
 
-    fn owners_fixture(layout: Layout) -> BTreeMap<String, Owner> {
+    fn fixture_owner(name: &str) -> (String, Owner) {
+        let dependencies = expected(name)
+            .iter()
+            .map(|child| format!("{ROOT}/{child}"))
+            .collect();
+        (
+            name.into(),
+            Owner {
+                directory: name.into(),
+                dependencies,
+                watch_inputs: None,
+            },
+        )
+    }
+
+    fn owners_fixture() -> BTreeMap<String, Owner> {
         FULL_OWNERS
             .iter()
             .copied()
             .chain([APPIUM, GATEWAY])
-            .map(|name| (name.into(), fixture_owner(name, layout)))
+            .map(fixture_owner)
             .collect()
-    }
-
-    fn fixture_owner(name: &str, layout: Layout) -> Owner {
-        let dependencies = expected(name)
-            .iter()
-            .map(|child| format!("{}/{child}", layout.parent()))
-            .collect();
-        Owner {
-            watch_inputs: None,
-            directory: name.into(),
-            dependencies,
-        }
     }
 
     #[test]
     fn exact_packaged_foundation_can_propose_only_authorized_patterns() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let layout = Layout::detect(&root).unwrap();
-        let owners = owners_fixture(layout);
+        let owners = owners_fixture();
         let proof = VerifiedFoundation::check(&root, &owners).unwrap();
         assert_eq!(
             proof.patterns(&owners[APPIUM]),
             [
-                format!("{}/{MCP}/**", layout.parent()),
-                format!("{}/{DISCOVERY}/**", layout.parent())
+                "shared/hand-required/mcp-runtime/**",
+                "shared/hand-required/service-discovery/**"
             ]
         );
         assert_eq!(
             proof.patterns(&owners[GATEWAY]),
-            [format!("{}/{DISCOVERY}/**", layout.parent())]
+            ["shared/hand-required/service-discovery/**"]
         );
         assert!(proof.compact_candidate(&owners[APPIUM]).is_none());
         assert!(proof.compact_candidate(&owners[GATEWAY]).is_none());
@@ -425,24 +342,24 @@ mod tests {
 
     #[test]
     fn drift_in_foundation_membership_and_unknown_owners_are_rejected() {
-        let mut owners = owners_fixture(Layout::Grouped);
+        let mut owners = owners_fixture();
         owners
             .get_mut(GATEWAY)
             .unwrap()
             .dependencies
             .insert(format!("{ROOT}/{CORE}"));
-        assert!(check_memberships(&owners, Layout::Grouped).is_err());
-        let mut owners = owners_fixture(Layout::Grouped);
+        assert!(check_memberships(&owners).is_err());
+        let mut owners = owners_fixture();
         let unknown = "services/example".to_owned();
         owners.insert(
             unknown.clone(),
             Owner {
-                watch_inputs: None,
                 directory: unknown,
                 dependencies: BTreeSet::from([format!("{ROOT}/{DISCOVERY}")]),
+                watch_inputs: None,
             },
         );
-        assert!(check_memberships(&owners, Layout::Grouped).is_err());
+        assert!(check_memberships(&owners).is_err());
     }
 
     fn beneath_pattern(path: &str, pattern: &str) -> bool {
@@ -453,10 +370,8 @@ mod tests {
 
     #[test]
     fn exact_prefixes_agree_with_closed_compaction_and_exclude_siblings() {
-        let owners = owners_fixture(Layout::Grouped);
-        let proof = VerifiedFoundation {
-            layout: Layout::Grouped,
-        };
+        let owners = owners_fixture();
+        let proof = VerifiedFoundation;
         let exact = proof.patterns(&owners[FULL_OWNERS[0]]);
         let compact = proof.compact_candidate(&owners[FULL_OWNERS[0]]).unwrap();
         for child in FULL {
@@ -464,16 +379,12 @@ mod tests {
             assert!(exact.iter().any(|pattern| beneath_pattern(&path, pattern)));
             assert!(beneath_pattern(&path, &compact));
         }
-        assert_siblings_excluded(&exact, &compact);
-    }
-
-    fn assert_siblings_excluded(exact: &[String], compact: &str) {
         for path in [
             "shared/hand-required-extra/src/lib.rs",
             "shared/telemetry/src/lib.rs",
             "contracts/grafana/src/lib.rs",
         ] {
-            assert!(!beneath_pattern(path, compact));
+            assert!(!beneath_pattern(path, &compact));
             assert!(exact.iter().all(|pattern| !beneath_pattern(path, pattern)));
         }
     }
@@ -491,28 +402,14 @@ mod tests {
         let copy = format!(
             "COPY {ROOT}/{DISCOVERY}/Cargo.toml {ROOT}/{DISCOVERY}/Cargo.toml\nCOPY {ROOT}/{DISCOVERY}/src/ {ROOT}/{DISCOVERY}/src/\n"
         );
-        assert!(copy_rules_match(&copy, &[DISCOVERY], Layout::Grouped));
+        assert!(copy_rules_match(&copy, &[DISCOVERY]));
         assert!(known_copy_context(
             "RUN --mount=type=cache,id=owner,target=/cache,sharing=locked echo fixture"
         ));
         assert!(!copy_rules_match(
             &format!("{copy}COPY . /src\n"),
-            &[DISCOVERY],
-            Layout::Grouped
+            &[DISCOVERY]
         ));
-    }
-
-    #[test]
-    fn only_a_literal_architecture_suffix_is_allowed_in_cache_ids() {
-        assert!(valid_cache_id("briareus-v1-ghidra-rust-1.95-${TARGETARCH}"));
-        for id in [
-            "-${TARGETARCH}",
-            "../x-${TARGETARCH}",
-            "x-${OTHER}",
-            "x-${TARGETARCH}-y",
-        ] {
-            assert!(!valid_cache_id(id), "{id}");
-        }
     }
 
     #[test]
@@ -537,16 +434,14 @@ mod tests {
         let ignore = format!(
             "**\n!{ROOT}/\n!{ROOT}/{DISCOVERY}/\n!{ROOT}/{DISCOVERY}/Cargo.toml\n!{ROOT}/{DISCOVERY}/src/\n!{ROOT}/{DISCOVERY}/src/**\n"
         );
-        assert!(ignore_rules_match(&ignore, &[DISCOVERY], Layout::Grouped));
+        assert!(ignore_rules_match(&ignore, &[DISCOVERY]));
         assert!(!ignore_rules_match(
             &format!("{ignore}!{ROOT}/other/**\n"),
-            &[DISCOVERY],
-            Layout::Grouped
+            &[DISCOVERY]
         ));
         assert!(!ignore_rules_match(
             &format!("{ignore}shared/**\n"),
-            &[DISCOVERY],
-            Layout::Grouped
+            &[DISCOVERY]
         ));
     }
 

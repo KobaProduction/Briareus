@@ -10,7 +10,7 @@ use std::{
 };
 type Owners = BTreeMap<String, Owner>;
 const APPIUM: &str = "services/hands/appium";
-const RUNTIME: &str = "shared/mcp-runtime/src/network.rs";
+const RUNTIME: &str = "shared/hand-required/mcp-runtime/src/network.rs";
 fn owners() -> &'static Owners {
     static OWNERS: OnceLock<Owners> = OnceLock::new();
     OWNERS.get_or_init(|| {
@@ -26,19 +26,22 @@ fn count(profile: Profile, path: &str) -> usize {
 }
 const FILE_CASES: &[(&str, usize)] = &[
     (RUNTIME, 15),
-    ("shared/hand-core/Cargo.toml", 14),
-    ("shared/service-discovery/src/nested/a.rs", 16),
+    ("shared/hand-required/hand-core/Cargo.toml", 14),
+    ("shared/hand-required/service-discovery/src/nested/a.rs", 16),
     ("shared/services/catalog/src/lib.rs", 10),
     ("shared/provider-accounts/src/lib.rs", 6),
-    ("shared/contracts/grafana/Cargo.toml", 2),
-    ("shared/contracts/skills/src/lib.rs", 3),
+    ("contracts/grafana/Cargo.toml", 2),
+    ("contracts/skills/src/lib.rs", 3),
     ("shared/contracts/guidance/src/help.rs", 3),
     ("shared/services/catalog/src/new.rs", 2),
-    ("shared/mcp-runtime/README.md", 0),
-    ("shared/mcp-runtime/src/some_secrets/src.rs", 15),
-    ("shared/mcp-runtime/src/secrets/case.rs", 0),
-    ("shared/mcp-runtime/src/pub.pem", 0),
-    ("shared/mcp-runtime/src/dot.env", 15),
+    ("shared/hand-required/mcp-runtime/README.md", 0),
+    (
+        "shared/hand-required/mcp-runtime/src/some_secrets/src.rs",
+        15,
+    ),
+    ("shared/hand-required/mcp-runtime/src/secrets/case.rs", 0),
+    ("shared/hand-required/mcp-runtime/src/pub.pem", 0),
+    ("shared/hand-required/mcp-runtime/src/dot.env", 15),
     ("docs/operations/README.md", 0),
     ("services/hands/appium/README.md", 1),
 ];
@@ -69,10 +72,11 @@ fn renamed_approved_inputs_have_identical_phase_scoped_membership() {
     for &(old, new) in RENAMES {
         let before = format!("{old}Cargo.toml");
         let after = format!("{new}Cargo.toml");
-        let consumers = count(Profile::Packaged, &before);
+        let consumers = count(Profile::Packaged, &after);
+        assert!(consumers > 0, "{after} has no packaged consumers");
         assert_eq!(count(Profile::Relocation, &after), consumers);
         assert_eq!(count(Profile::Relocation, &before), consumers);
-        assert_eq!(count(Profile::Packaged, &after), 0);
+        assert_eq!(count(Profile::Packaged, &before), 0);
     }
     let unknown = "shared/hand-required/unrelated/src/lib.rs";
     assert_eq!(count(Profile::Relocation, unknown), 0);
@@ -139,7 +143,7 @@ fn irrelevant_shared_documents_do_not_mask_unexpected_webhook_or_restart() {
     snap["histories"]["fixture"]["deployments"] =
         json!([{"commit":"b".repeat(40),"status":"finished","is_webhook":true}]);
     snap["runtimes"] = json!({"fixture":{"before":[{"container_id":"c","image_id":"i"}],"after":[{"container_id":"d","image_id":"j"}],"window_verified":true}});
-    let path = "shared/mcp-runtime/README.md";
+    let path = "shared/hand-required/mcp-runtime/README.md";
     let out = checked(snap, &release(&[path], &[path])).unwrap();
     let r = &out["applications"][0];
     assert!(has(r, "errors", "unexpected_webhook"));

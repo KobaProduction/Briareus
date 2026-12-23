@@ -121,19 +121,29 @@ struct Managed {
     cwd: PathBuf,
 }
 
+fn inferred_workspace(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .filter(|dir| dir.file_name() == Some(OsStr::new("projects")))
+        .filter_map(Path::parent)
+        .find(|root| root.join("caches/server/data").is_dir())
+        .map(Path::to_path_buf)
+}
+
 impl Managed {
     fn current() -> Option<Self> {
-        let workspace = PathBuf::from(env::var_os("BRIAREUS_SERVER_WORKSPACE")?)
+        let cwd = env::current_dir().ok()?.canonicalize().ok()?;
+        let workspace = env::var_os("BRIAREUS_SERVER_WORKSPACE")
+            .map(PathBuf::from)
+            .or_else(|| inferred_workspace(&cwd))?
             .canonicalize()
             .ok()?;
         let projects = workspace.join("projects").canonicalize().ok()?;
-        let cwd = env::current_dir().ok()?.canonicalize().ok()?;
-        let cache = PathBuf::from(env::var_os("BRIAREUS_SERVER_CACHE_ROOT")?);
+        let cache = env::var_os("BRIAREUS_SERVER_CACHE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace.join("caches/server/data"));
         if !cache.is_absolute() || !cache.is_dir() {
             return None;
         }
-        // Package leases follow the effective shared store even when a
-        // command runs outside projects. Cargo build routing is scoped below.
         Some(Self {
             projects,
             cache: cache.canonicalize().ok()?,
@@ -521,6 +531,7 @@ fn native_cargo_metadata_args(command: &mut Command, args: &Args<'_>) {
 fn native_cargo_metadata_command(native: &Native, args: &Args<'_>, build_dir: &Path) -> Command {
     let mut command = native.command();
     command.env("CARGO_BUILD_BUILD_DIR", build_dir);
+    clear_inherited_target_directory(&mut command);
     native_cargo_metadata_args(&mut command, args);
     command
 }
@@ -555,9 +566,9 @@ fn native_cargo_override(
     let inherited = env::var_os("CARGO_BUILD_BUILD_DIR")
         .map(PathBuf::from)
         .is_some_and(|path| path == build_dir);
-    ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]
-        .iter()
-        .any(|key| env::var_os(key).is_some())
+    let managed_target = inherited_managed_target().is_some();
+    (env::var_os("CARGO_TARGET_DIR").is_some() && !managed_target)
+        || env::var_os("CARGO_BUILD_TARGET_DIR").is_some()
         || (env::var_os("CARGO_BUILD_BUILD_DIR").is_some() && !inherited)
         || ["--target-dir", "--build-dir", "--config"]
             .iter()
@@ -827,13 +838,24 @@ fn cargo_cache_hint(args: &Args<'_>, context: &Managed) {
         && policy.below_budget(available)
     {
         eprintln!(
-            "[Server Hand] cargo: managed build directory (native target preserved; free space {:.1} GiB below advisory {} GiB budget)",
+            "[Server Hand] cargo: managed SSD output (free space {:.1} GiB below advisory {} GiB budget)",
             available as f64 / 1073741824.0,
             policy.soft_free_gib,
         );
     } else {
-        eprintln!("[Server Hand] cargo: managed build directory (native target preserved)");
+        eprintln!("[Server Hand] cargo: managed SSD output");
     }
+}
+
+fn set_managed_cargo_paths(command: &mut Command, plan: &CargoPlan) {
+    command
+        .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
+        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir)
+        .env("CARGO_TARGET_DIR", &plan.resolved_build_dir)
+        .env(
+            "BRIAREUS_SERVER_CARGO_TARGET_DEFAULT",
+            &plan.resolved_build_dir,
+        );
 }
 
 fn managed_cargo_route(
@@ -849,12 +871,22 @@ fn managed_cargo_route(
         &plan.resolved_build_dir,
         !plan.exclusive && args.verb() != Some("metadata"),
     )?;
-    command
-        .env("CARGO_BUILD_BUILD_DIR", &plan.build_dir)
-        .env("BRIAREUS_SERVER_CARGO_DEFAULT", &plan.build_dir);
+    set_managed_cargo_paths(command, &plan);
     configure_sccache(command, &plan, context, args);
     cargo_cache_hint(args, context);
     Ok(Some(guard))
+}
+
+fn inherited_managed_target() -> Option<OsString> {
+    let marker = env::var_os("BRIAREUS_SERVER_CARGO_TARGET_DEFAULT")?;
+    (env::var_os("CARGO_TARGET_DIR") == Some(marker.clone())).then_some(marker)
+}
+
+fn clear_inherited_target_directory(command: &mut Command) {
+    if inherited_managed_target().is_some() {
+        command.env_remove("CARGO_TARGET_DIR");
+        command.env_remove("BRIAREUS_SERVER_CARGO_TARGET_DEFAULT");
+    }
 }
 
 fn clear_inherited_build_directory(command: &mut Command) {
@@ -863,6 +895,75 @@ fn clear_inherited_build_directory(command: &mut Command) {
         command.env_remove("CARGO_BUILD_BUILD_DIR");
         command.env_remove("BRIAREUS_SERVER_CARGO_DEFAULT");
     }
+    clear_inherited_target_directory(command);
+}
+
+fn require_ssd_destination(context: &Managed, path: &OsStr) -> Result<()> {
+    let value = PathBuf::from(path);
+    let absolute = if value.is_absolute() {
+        value
+    } else {
+        context.cwd.join(value)
+    };
+    let parent = absolute
+        .ancestors()
+        .find(|p| p.exists())
+        .context("Cargo build destination has no existing ancestor")?;
+    ensure!(
+        parent.metadata()?.dev() == context.cache.metadata()?.dev(),
+        "Cargo build destination is not on the designated SSD"
+    );
+    Ok(())
+}
+
+fn require_native_cargo_configuration(
+    native: &Native,
+    args: &Args<'_>,
+    context: &Managed,
+) -> Result<()> {
+    ensure!(
+        !args.has("--config")
+            && !args.has_prefix("-Z")
+            && !args.has_prefix("-C")
+            && !cargo_config_present(context, native),
+        "Cargo custom configuration requires a reviewed SSD build path"
+    );
+    Ok(())
+}
+
+fn require_native_cargo_destinations(args: &Args<'_>, context: &Managed) -> Result<()> {
+    let target = env::var_os("CARGO_TARGET_DIR")
+        .or_else(|| args.value("--target-dir"))
+        .context("Cargo requires an explicit SSD target when automatic routing is unavailable")?;
+    require_ssd_destination(context, &target)?;
+    for path in [
+        env::var_os("CARGO_BUILD_BUILD_DIR"),
+        env::var_os("CARGO_BUILD_TARGET_DIR"),
+        args.value("--build-dir"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        require_ssd_destination(context, &path)?;
+    }
+    Ok(())
+}
+
+fn reject_native_cargo_output(native: &Native, args: &Args<'_>, context: &Managed) -> Result<()> {
+    let verb = args.verb().unwrap_or_default();
+    if !context.cwd.starts_with(&context.projects)
+        || !managed_cargo_verb(verb)
+        || matches!(verb, "clean" | "metadata")
+        || args.has("--help")
+        || args.has("-h")
+    {
+        return Ok(());
+    }
+    if context.projects.metadata()?.dev() == context.cache.metadata()?.dev() {
+        return Ok(());
+    }
+    require_native_cargo_configuration(native, args, context)?;
+    require_native_cargo_destinations(args, context)
 }
 
 fn cargo_route(
@@ -875,7 +976,7 @@ fn cargo_route(
     if let Some(plan) = cargo_plan(native, args, context) {
         return managed_cargo_route(plan, args, context, command);
     }
-    // Explicit native build paths do not inherit an outer managed default.
+    reject_native_cargo_output(native, args, context)?;
     clear_inherited_build_directory(command);
     Ok(None)
 }
@@ -968,6 +1069,24 @@ fn toolchain_diagnostic(name: &str, argv: &[OsString]) -> Result<bool> {
     Ok(false)
 }
 
+fn require_build_ssd() -> Result<()> {
+    if env::var_os("BRIAREUS_SERVER_REQUIRE_SEPARATE_CACHE_FS") != Some("1".into()) {
+        return Ok(());
+    }
+    let workspace = PathBuf::from(
+        env::var_os("BRIAREUS_SERVER_WORKSPACE")
+            .context("build SSD policy requires a workspace")?,
+    );
+    let cache = PathBuf::from(
+        env::var_os("BRIAREUS_SERVER_CACHE_ROOT").context("build SSD policy requires a cache")?,
+    );
+    ensure!(
+        workspace.metadata()?.dev() != cache.metadata()?.dev(),
+        "managed build SSD unavailable"
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mut args = env::args_os();
     let invocation = PathBuf::from(args.next().context("missing invocation")?);
@@ -980,6 +1099,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     ensure!(TOOLS.contains(&name), "invoke using the original tool name");
+    require_build_ssd()?;
     let native = Native::resolve(name)?;
     let mut command = native.command();
     let _guard = route(name, &argv, &native, &mut command)?;

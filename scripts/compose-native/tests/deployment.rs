@@ -109,10 +109,7 @@ fn assert_owner_volume(
 ) {
     let physical = volume["name"].as_str().unwrap();
     if let Some(provider_name) = provider_volume_name(path, name) {
-        assert_eq!(volume["external"], true);
-        assert_eq!(physical, provider_name);
-        assert_eq!(volume["external"], original["external"]);
-        assert_eq!(physical, original["name"].as_str().unwrap().replace("${DEPLOYMENT_ENVIRONMENT:?}", "${DEPLOYMENT_ENVIRONMENT}"));
+        assert_provider_volume(volume, original, physical, provider_name);
         return;
     }
     assert_canonical_volume_name(physical);
@@ -124,6 +121,19 @@ fn assert_owner_volume(
         assert!(!volume["external"].as_bool().unwrap_or(false));
     }
     assert_eq!(volume, &expected);
+}
+
+fn assert_provider_volume(volume: &Value, original: &Value, physical: &str, expected: &str) {
+    assert_eq!(volume["external"], true);
+    assert_eq!(physical, expected);
+    assert_eq!(volume["external"], original["external"]);
+    assert_eq!(
+        physical,
+        original["name"]
+            .as_str()
+            .unwrap()
+            .replace("${DEPLOYMENT_ENVIRONMENT:?}", "${DEPLOYMENT_ENVIRONMENT}")
+    );
 }
 
 fn record_shared_volume(
@@ -147,6 +157,16 @@ fn provider_volume_name(path: &Path, name: &str) -> Option<&'static str> {
         ("serena", "serena-state") => Some("${SERENA_STATE_VOLUME}"),
         ("playwright", "browser-profile") => Some("briareus-v1-chromium-profile"),
         ("playwright", "browser-transfers") => Some("briareus-v1-chromium-files"),
+        // Preflight Chromium owns isolated storage; never mount live Playwright volumes.
+        ("chromium", "browser-profile") => {
+            Some("briareus-v1-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-browser")
+        }
+        ("chromium", "browser-transfers") => {
+            Some("briareus-v1-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-transfers")
+        }
+        ("chromium", "workspace") => {
+            Some("briareus-v1-${DEPLOYMENT_ENVIRONMENT}-chromium-provider-workspace")
+        }
         _ => None,
     }
 }
@@ -232,6 +252,7 @@ fn assert_workspace_consumers(consumers: BTreeSet<String>) {
         BTreeSet::from(
             [
                 "control-panel-api",
+                "chromium-provider",
                 "github-mcp-hand",
                 "gitlab-mcp-hand",
                 "server-mcp-hand",

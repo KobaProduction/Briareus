@@ -137,7 +137,7 @@ exercise encoded project/namespace routes, Panel account-resolution
 wire contracts, selected credentials, job-token isolation, HTTP rejections,
 public fallback and immutable results. Operation-local tests cover strict
 input/path validation. Provider-independent DTOs, Git publishing, local Git
-safety and transport policy remain in `shared/git` and `shared/hand-core`.
+safety and transport policy remain in `shared/git` and `shared/hand-required/hand-core`.
 Every source refactor must retain upstream request/response semantics and
 never retry an ambiguous GitLab mutation automatically.
 

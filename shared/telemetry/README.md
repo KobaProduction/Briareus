@@ -38,4 +38,4 @@ Native Hand caller rejection classification is explicit and operation-scoped;
 it does not redefine all HTTP 4xx responses. A known selected-resource or
 credential rejection retains the original error category. Internal policy,
 transport, invalid-response and unknown execution failures remain ERROR.
-See [Hand error semantics](../hand-core/README.md#error-semantics).
+See [Hand error semantics](../hand-required/hand-core/README.md#error-semantics).

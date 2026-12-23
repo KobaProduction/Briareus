@@ -35,8 +35,8 @@ fn assert_panel_account_sources(dockerfile: &str) {
     assert_required_lines(
         dockerfile,
         &[
-            "COPY shared/hand-core/Cargo.toml shared/hand-core/Cargo.toml",
-            "COPY shared/hand-core/src/ shared/hand-core/src/",
+            "COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml",
+            "COPY shared/hand-required/hand-core/src/ shared/hand-required/hand-core/src/",
             "COPY shared/provider-accounts/Cargo.toml shared/provider-accounts/Cargo.toml",
             "COPY shared/provider-accounts/src/ shared/provider-accounts/src/",
         ],
@@ -48,10 +48,10 @@ fn assert_panel_account_context(ignores: &str) {
     assert_required_lines(
         ignores,
         &[
-            "!shared/hand-core/",
-            "!shared/hand-core/Cargo.toml",
-            "!shared/hand-core/src/",
-            "!shared/hand-core/src/**",
+            "!shared/hand-required/hand-core/",
+            "!shared/hand-required/hand-core/Cargo.toml",
+            "!shared/hand-required/hand-core/src/",
+            "!shared/hand-required/hand-core/src/**",
             "!shared/provider-accounts/",
             "!shared/provider-accounts/Cargo.toml",
             "!shared/provider-accounts/src/",
@@ -111,11 +111,7 @@ fn rust_images_isolate_cargo_caches_and_export_runtime_files() {
         if !recipe.contains("cargo build") {
             continue;
         }
-        for mount in recipe.lines().filter(|s| s.contains("--mount=type=cache,")) {
-            let fields = mount.split_once("id=").unwrap().1;
-            let id = fields.split_once(',').unwrap().0;
-            assert!(ids.insert(id.to_owned()), "duplicate cache ID {id}");
-        }
+        collect_cache_ids(&recipe, &mut ids);
         assert!(
             recipe.contains("/cargo/registry,sharing=locked"),
             "{path:?}"
@@ -124,6 +120,14 @@ fn rust_images_isolate_cargo_caches_and_export_runtime_files() {
         assert_runtime_exports(&recipe, &path);
     }
     assert!(!ids.is_empty());
+}
+
+fn collect_cache_ids(recipe: &str, ids: &mut std::collections::BTreeSet<String>) {
+    for mount in recipe.lines().filter(|s| s.contains("--mount=type=cache,")) {
+        let fields = mount.split_once("id=").unwrap().1;
+        let id = fields.split_once(',').unwrap().0;
+        assert!(ids.insert(id.to_owned()), "duplicate cache ID {id}");
+    }
 }
 
 fn assert_runtime_exports(recipe: &str, path: &Path) {

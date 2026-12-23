@@ -114,7 +114,7 @@ mode. Optional categories and writes are opt-in. The administrator chooses
 permissions always remain scoped to enabled modules and individual exclusions.
 Write operations still require provider RBAC and their own explicit confirmation.
 
-The [shared Grafana policy contract](https://github.com/KobaProduction/Briareus/blob/v1/shared/contracts/grafana/README.md)
+The [Grafana-owned policy contract](https://github.com/KobaProduction/Briareus/blob/v1/contracts/grafana/README.md)
 owns the classified catalog and common admission predicate. `tools/list`
 publishes **all read/write tools in enabled modules**, independently of
 write permissions and individual tool-execution exclusions. Disabled modules

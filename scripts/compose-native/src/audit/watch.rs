@@ -354,9 +354,13 @@ impl Rules {
 }
 
 fn exclusive_renames(root: &Path) -> bool {
-    RENAMES
-        .iter()
-        .all(|(old, new)| !(root.join(old).exists() && root.join(new).exists()))
+    RENAMES.iter().all(|(old, new)| {
+        let old_source =
+            root.join(old).join("Cargo.toml").exists() || root.join(old).join("src").exists();
+        let new_source =
+            root.join(new).join("Cargo.toml").exists() || root.join(new).join("src").exists();
+        !(old_source && new_source)
+    })
 }
 
 fn alias(path: &str) -> Option<String> {

@@ -16,7 +16,7 @@ required-features = ["local-ui-dev"]
 [dependencies]
 briareus-guidance = { path = "../../../shared/contracts/guidance" }
 tower = { version = "0.5", features = ["util"], optional = true }
-briareus-grafana-policy = { path = "../../../shared/contracts/grafana" }
+briareus-grafana-policy = { path = "../../../contracts/grafana" }
 briareus-provider-accounts = { path = "../../../shared/provider-accounts" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws", "multipart"] }
@@ -37,8 +37,8 @@ mime_guess = "2"
 tokio-util = { version = "0.7", features = ["io"] }
 async-stream = "0.3"
 rmcp = { version = "=3.10.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
-briareus-service-discovery-rs = { path = "../../../shared/service-discovery" }
-briareus-skills-contracts = { path = "../../../shared/contracts/skills" }
+briareus-service-discovery-rs = { path = "../../../shared/hand-required/service-discovery" }
+briareus-skills-contracts = { path = "../../../contracts/skills" }
 briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-telemetry = { path = "../../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics", "logs"] }
@@ -58,7 +58,7 @@ zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 briareus-skills-registry = { path = "../../../shared/skills-registry" }
-briareus-mcp-runtime = { path = "../../../shared/mcp-runtime" }
+briareus-mcp-runtime = { path = "../../../shared/hand-required/mcp-runtime" }
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tempfile = "3"
 

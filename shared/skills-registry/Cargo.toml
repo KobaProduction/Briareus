@@ -11,7 +11,7 @@ axum = "0.8"
 fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 hmac = "0.12"
 base64 = "0.22"
-briareus-skills-contracts = { path = "../contracts/skills" }
+briareus-skills-contracts = { path = "../../contracts/skills" }
 flate2 = "1"
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }

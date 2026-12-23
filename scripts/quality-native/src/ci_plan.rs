@@ -100,9 +100,9 @@ fn area_for<'a>(path: &str, areas: &'a [Area]) -> Option<&'a Area> {
 }
 
 const NATIVE_EXEMPT: &[&str] = &[
-    "shared/hand-core/",
-    "shared/mcp-runtime/",
-    "shared/service-discovery/",
+    "shared/hand-required/hand-core/",
+    "shared/hand-required/mcp-runtime/",
+    "shared/hand-required/service-discovery/",
     "shared/oidc-verifier/",
 ];
 
@@ -130,7 +130,8 @@ fn choose_areas(root: &Path, paths: &[String], areas: &[Area]) -> Result<Vec<Str
 }
 
 fn selects_shared_consumers(path: &str) -> bool {
-    (path.starts_with("shared/") || path.starts_with("deploy/templates/"))
+    let shared = path.starts_with("shared/") || path.starts_with("deploy/templates/");
+    (shared || path.starts_with("contracts/grafana/") || path.starts_with("contracts/skills/"))
         && !NATIVE_EXEMPT.iter().any(|prefix| path.starts_with(prefix))
 }
 
@@ -231,6 +232,16 @@ mod tests {
             .to_path_buf()
     }
     #[test]
+    fn grafana_contract_uses_consumer_selection_without_admitting_other_contract_paths() {
+        assert!(selects_shared_consumers("contracts/grafana/src/lib.rs"));
+        assert!(!selects_shared_consumers(
+            "contracts/grafana-extra/src/lib.rs"
+        ));
+        assert!(!selects_shared_consumers("contracts/other/src/lib.rs"));
+        assert!(selects_shared_consumers("contracts/skills/src/lib.rs"));
+    }
+
+    #[test]
     fn full_plan_selects_native_owner_contracts() {
         let root = root();
         let a = plan(&root, &[], true).unwrap();
@@ -258,7 +269,12 @@ mod tests {
             assert_eq!(a["full"], false);
             assert_eq!(a["areas"], json!([expected]));
         }
-        let a = plan(&root, &["shared/hand-core/src/accounts.rs".into()], false).unwrap();
+    }
+
+    #[test]
+    fn foundation_native_crate_selects_one_area_without_fanout() {
+        let path = "shared/hand-required/hand-core/src/accounts.rs";
+        let a = plan(&root(), &[path.into()], false).unwrap();
         assert_eq!(a["full"], false);
         assert!(a["areas"].as_array().unwrap().len() == 1);
     }

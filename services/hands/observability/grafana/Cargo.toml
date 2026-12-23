@@ -9,10 +9,10 @@ publish = false
 sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "sqlite"] }
 subtle = "2.6"
 zeroize = "1"
-briareus-grafana-policy = { path = "../../../../shared/contracts/grafana" }
-briareus-hand-core = { path = "../../../../shared/hand-core" }
+briareus-grafana-policy = { path = "../../../../contracts/grafana" }
+briareus-hand-core = { path = "../../../../shared/hand-required/hand-core" }
 briareus-provider-accounts = { path = "../../../../shared/provider-accounts" }
-briareus-mcp-runtime = { path = "../../../../shared/mcp-runtime" }
+briareus-mcp-runtime = { path = "../../../../shared/hand-required/mcp-runtime" }
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server", "elicitation"] }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
