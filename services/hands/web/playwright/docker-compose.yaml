@@ -12,7 +12,7 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
-    networks: [briareus-private, chromium-provider-private]
+    networks: [briareus-private]
     image: briareus-v1-playwright:local
     build:
       context: ../../../..
@@ -56,9 +56,6 @@ networks:
   briareus-private:
     external: true
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-private
-  chromium-provider-private:
-    external: true
-    name: briareus-tambov-chromium-provider-private
 volumes:
   workspace:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace

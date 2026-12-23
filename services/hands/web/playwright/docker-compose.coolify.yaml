@@ -2,9 +2,6 @@
 # Verify the actual Coolify parser, Destination and public routes before rollout.
 ---
 networks:
-  chromium-provider-private:
-    external: true
-    name: briareus-tambov-chromium-provider-private
   default: {}
 services:
   playwright-mcp-hand:
@@ -58,7 +55,6 @@ services:
     image: "briareus-v1-playwright:local"
     init: true
     networks:
-      - chromium-provider-private
       - default
     restart: unless-stopped
     security_opt:
