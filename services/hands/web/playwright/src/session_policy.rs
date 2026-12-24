@@ -642,6 +642,24 @@ impl Store {
         tx.commit().await.map_err(|_| StoreError::Unavailable)
     }
 
+    /// Update only the agent prompt. Retry a competing policy write without
+    /// accepting the caller's stale rights or session configuration.
+    pub async fn replace_prompt(&self, prompt: String) -> Result<Configuration, StoreError> {
+        if !valid_session_guidance(&prompt) {
+            return Err(StoreError::Invalid);
+        }
+        for _ in 0..16 {
+            let mut current = self.read().await?;
+            current.prompt_english = prompt.clone();
+            match self.replace(current).await {
+                Ok(saved) => return Ok(saved),
+                Err(StoreError::Conflict) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(StoreError::Conflict)
+    }
+
     pub async fn replace(&self, next: Configuration) -> Result<Configuration, StoreError> {
         let data = self.prepare_replacement(next).await?;
         match self {
@@ -1073,6 +1091,56 @@ mod persistence_tests {
             serde_json::to_value(reread).unwrap()["external_runtime_policy"],
             *expected
         );
+    }
+
+    async fn assert_prompt_preserves_policy(
+        store: &Store,
+        original: Configuration,
+        first: Configuration,
+        second: Configuration,
+    ) {
+        assert_eq!(second.prompt_english, "Second browser guidance");
+        assert_eq!(second.revision, first.revision + 1);
+        assert_eq!(second.sessions, original.sessions);
+        assert_eq!(
+            second.agent_session_creation_enabled,
+            original.agent_session_creation_enabled
+        );
+        assert_eq!(second.lease_policy, original.lease_policy);
+        assert_prompt_validation_and_stale_policy(store, original).await;
+    }
+
+    async fn assert_prompt_validation_and_stale_policy(store: &Store, original: Configuration) {
+        assert!(matches!(
+            store.replace_prompt(String::new()).await,
+            Err(StoreError::Invalid)
+        ));
+        let mut stale = original;
+        stale.external_mcp_url = "http://localhost:9000/mcp".into();
+        assert!(matches!(
+            store.replace(stale).await,
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(
+            store.read().await.unwrap().prompt_english,
+            "Second browser guidance"
+        );
+    }
+
+    #[tokio::test]
+    async fn prompt_write_needs_no_revision_and_preserves_session_policy() {
+        let (store, pool) = memory_policy(enabled_creation_policy()).await;
+        let original = store.read().await.unwrap();
+        let first = store
+            .replace_prompt("First browser guidance".into())
+            .await
+            .unwrap();
+        let second = store
+            .replace_prompt("Second browser guidance".into())
+            .await
+            .unwrap();
+        assert_prompt_preserves_policy(&store, original, first, second).await;
+        pool.close().await;
     }
 
     #[tokio::test]

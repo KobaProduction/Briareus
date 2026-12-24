@@ -1,4 +1,4 @@
-//! An ordered, versioned set of user-authored data, never server instructions.
+//! An ordered set of user-authored data, never server instructions.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -20,7 +20,6 @@ pub struct Item {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
-    pub revision: i64,
     pub entries: Vec<Item>,
 }
 
@@ -79,6 +78,5 @@ pub struct Profile {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserUpdate {
-    pub expected_revision: i64,
     pub entries: Vec<Item>,
 }

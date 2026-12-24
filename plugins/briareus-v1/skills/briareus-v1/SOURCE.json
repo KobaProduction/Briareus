@@ -59,7 +59,7 @@
     "services/control-panel/ui/README.md": "84655163030e5e76fabd6a5b9d7c14e4403eb18ea564cb8c9e0392ef8bf7dee4",
     "services/dependencies/README.md": "7b727eaaad7107a719f81e6114a882a8dc79008b55a85ec664dd0dd8c0ec8efc",
     "services/gateway/README.md": "b92b6eb5fee6bc2c47a46ec50d45ad813471e9a49501bd958bfcba3d8e9fa35c",
-    "services/hands/analysis-g/README.md": "6cb91c964c4fa4845c0f9523fb859f08040c4edcc20522fdbd5d4786bf36c9e0",
+    "services/hands/analysis-g/README.md": "2ccc21bc479d94038e211cca91d1dd684b3ba42cb322e96655c488270e1428c6",
     "services/hands/analysis-r/README.md": "875051b9a484349b63be94401114958b1215196d8353619864336163951931d1",
     "services/hands/appium/README.md": "5d42976396eac6d5ab4ffdbd184c954bc6458bda9cc81e45af0cf4e06a8ca399",
     "services/hands/ghidra/README.md": "7ff666d3aa120a19625d397d3a79806e95707762626ebedb61ee26045a476d68",
@@ -72,7 +72,7 @@
     "services/hands/skills-manager/README.md": "6931d37a1092e4df0cd27d89c3866b63a038ae3b7f51e82ae195a5eb488f40cc",
     "services/hands/svc/github/README.md": "dcf81c22c1b80f5416a136dd3e366d92ca6d23ac965f96ad3fa30df479f86651",
     "services/hands/svc/gitlab/README.md": "2d70758fe24577f89038ae7c7da9b208cc98b05afa413af4c1424bd79a3bfb4a",
-    "services/hands/web/playwright/README.md": "936733b9ace3c50f6925f0921ea77812b55b89d788125fac2d8a769d07c7045e",
+    "services/hands/web/playwright/README.md": "073e39ba964189271b365861be3696ece31831cc7a1ca7ebd98ae2c792dbae7f",
     "services/providers/chromium/README.md": "e5a5d84bcde53f7b10800d1d06cd6ebe0671d59398ce82d729b036e19d25a395"
   },
   "original_files": {
@@ -133,7 +133,7 @@
     "services/control-panel/ui/README.md": "84655163030e5e76fabd6a5b9d7c14e4403eb18ea564cb8c9e0392ef8bf7dee4",
     "services/dependencies/README.md": "04241d12487506cb77113c35bab46e12f4941508cce0680806bb246ea85aec4a",
     "services/gateway/README.md": "b92b6eb5fee6bc2c47a46ec50d45ad813471e9a49501bd958bfcba3d8e9fa35c",
-    "services/hands/analysis-g/README.md": "8f34837952542741c13a85b6cae40e46623a1c3182deb95b9a153e112dd638cd",
+    "services/hands/analysis-g/README.md": "fccc54d91cd9a64944793a72da0c53a1f12d71a9fdf3497cbfbeea2babb9f9a6",
     "services/hands/analysis-r/README.md": "875051b9a484349b63be94401114958b1215196d8353619864336163951931d1",
     "services/hands/appium/README.md": "5d42976396eac6d5ab4ffdbd184c954bc6458bda9cc81e45af0cf4e06a8ca399",
     "services/hands/ghidra/README.md": "167fa6176aa456a5af8cadb442ec61ec07fbe58a488abf5d1bb18b140cdf719b",
@@ -146,7 +146,7 @@
     "services/hands/skills-manager/README.md": "6931d37a1092e4df0cd27d89c3866b63a038ae3b7f51e82ae195a5eb488f40cc",
     "services/hands/svc/github/README.md": "e9067f776dee755ede0051eeaa69ab7b2c46fca0eba14a15195117c3d699e8dd",
     "services/hands/svc/gitlab/README.md": "c9ddff38826eca51b0073aafc327b5f374e15bd606687b5882c7aabd2a04b9f5",
-    "services/hands/web/playwright/README.md": "5c83537e284d435c7e2aa9008338fe58c766dcf6ec372e27a2bf490e9adfe973",
+    "services/hands/web/playwright/README.md": "ffdce15e1a92c62744092720ff63b8b6ec0d05bb61165ed43ce1eb1dc95955af",
     "services/providers/chromium/README.md": "e5a5d84bcde53f7b10800d1d06cd6ebe0671d59398ce82d729b036e19d25a395"
   }
 }

@@ -27,6 +27,10 @@ fn configuration_routes() -> Router<AdminState> {
             ),
         )
         .route(
+            "/admin/api/browser/sessions/prompt",
+            put(update_managed_prompt),
+        )
+        .route(
             "/admin/api/browser/sessions/runtime",
             get(managed_sessions_runtime),
         )
@@ -77,6 +81,21 @@ async fn update_managed_sessions(
 ) -> Result<Json<playwright_admin::Configuration>, ApiError> {
     Ok(Json(playwright_admin::update(&s.core.token, config).await?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptUpdate {
+    prompt_english: String,
+}
+
+async fn update_managed_prompt(
+    State(s): State<AdminState>,
+    crate::admin::Input(input): crate::admin::Input<PromptUpdate>,
+) -> Result<Json<playwright_admin::Configuration>, ApiError> {
+    Ok(Json(
+        playwright_admin::update_prompt(&s.core.token, input.prompt_english).await?,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreationAccessChange {

@@ -3,7 +3,6 @@ import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { ArrowDown, ArrowUp, LockKeyhole, Plus, Trash2 } from "lucide-vue-next"
 import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser } from "@/shared/api/settings"
-import { ControlPanelApiError } from "@/shared/api/error"
 import AppSelect from "@/shared/ui/AppSelect.vue"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
@@ -20,7 +19,6 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref("")
 const saved = ref(false)
-const stale = ref(false)
 const draft = ref<GuidanceEntry[]>([])
 const tabs = computed(() => [{ id: "developer", label: "Developer" }, { id: "user", label: "User", badge: draft.value.length }])
 const tools = computed(() => [{ value: "*", label: label("all") }, ...(profile.value?.tools ?? []).map(item => ({ value: item.name, label: item.name }))])
@@ -58,7 +56,6 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
     profile.value = data
     tool.value = nextTool
     operation.value = nextOperation
-    stale.value = false
     reset(data.user)
   } catch {
     if (generation === current) error.value = "failure"
@@ -77,19 +74,16 @@ function move(index: number, offset: number) {
 }
 async function save() {
   const current = profile.value
-  if (!current || !dirty.value || !valid.value || busy.value || stale.value) return
+  if (!current || !dirty.value || !valid.value || busy.value) return
   saving.value = true
   error.value = ""
   try {
-    const result = await settingsApi.saveAnalysisGuidance(selection(), current.user.revision, draft.value)
+    const result = await settingsApi.saveAnalysisGuidance(selection(), draft.value)
     current.user = result
     reset(result)
     saved.value = true
-  } catch (reason) {
-    if (reason instanceof ControlPanelApiError && reason.status === 409) {
-      stale.value = true
-      error.value = "conflict"
-    } else error.value = "saveFailure"
+  } catch {
+    error.value = "saveFailure"
   } finally {
     saving.value = false
   }
@@ -97,7 +91,6 @@ async function save() {
 watch(() => props.vocabulary, (next, previous) => {
   if (!previous || previous === next) return
   if (!dirty.value && !saving.value) void load("", "")
-  else { stale.value = true; error.value = "changed" }
 })
 watch(dirty, value => { if (value) saved.value = false })
 onMounted(() => { void load() })
@@ -121,7 +114,7 @@ onMounted(() => { void load() })
     <p v-if="loading" role="status" class="text-sm">{{ t("analyzerG.loading") }}</p>
     <div v-if="error" class="mb-3 space-y-2">
       <p role="alert" class="text-sm text-destructive">{{ label(error) }}</p>
-      <Button v-if="stale || error === 'failure'" variant="outline" :disabled="busy" @click="stale && error === 'changed' ? load('', '') : load()">{{ label("reload") }}</Button>
+      <Button v-if="error === 'failure'" variant="outline" :disabled="busy" @click="load()">{{ label("reload") }}</Button>
     </div>
     <SectionTabs v-if="profile && !loading" v-model="tab" :items="tabs" :label="label('heading')">
       <div v-if="tab === 'developer'" class="min-w-0 space-y-3 text-sm">
@@ -171,12 +164,11 @@ onMounted(() => { void load() })
           <span class="text-xs text-muted-foreground">{{ t("analyzerG.guidance.limits", { count: draft.length, bytes: size }) }}</span>
         </div>
         <p v-if="!valid" role="alert" class="text-xs text-destructive">{{ label("invalid") }}</p>
-        <p v-else-if="dirty && !stale" class="text-xs text-muted-foreground">{{ label("dirty") }}</p>
+        <p v-else-if="dirty" class="text-xs text-muted-foreground">{{ label("dirty") }}</p>
         <p v-if="saved" role="status">{{ label("saved") }}</p>
         <div class="flex flex-wrap items-center gap-2 border-t pt-3">
-          <Button :disabled="busy || !valid || !dirty || stale" @click="save">{{ saving ? t("analyzerG.saving") : label("save") }}</Button>
-          <Button v-if="dirty && !stale" variant="outline" :disabled="busy" @click="reset(profile.user)">{{ label("reset") }}</Button>
-          <span class="ml-auto text-xs text-muted-foreground">{{ t("analyzerG.revision", { revision: profile.user.revision }) }}</span>
+          <Button :disabled="busy || !valid || !dirty" @click="save">{{ saving ? t("analyzerG.saving") : label("save") }}</Button>
+          <Button v-if="dirty" variant="outline" :disabled="busy" @click="reset(profile.user)">{{ label("reset") }}</Button>
         </div>
       </div>
     </SectionTabs>

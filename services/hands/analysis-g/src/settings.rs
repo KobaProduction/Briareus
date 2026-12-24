@@ -22,38 +22,27 @@ use zeroize::Zeroizing;
 use crate::{backend::Backend, vocabulary::VocabularyMode};
 
 pub const MANAGEMENT_PATH: &str = "/internal/analysis-g/v1/vocabulary";
-const READ: &str = "SELECT revision, vocabulary FROM analysis_g.public_vocabulary WHERE id=1";
+const READ: &str = "SELECT vocabulary FROM analysis_g.public_vocabulary WHERE id=1";
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Snapshot {
-    pub revision: i64,
     pub vocabulary: VocabularyMode,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Update {
-    pub expected_revision: i64,
     pub vocabulary: VocabularyMode,
 }
 
 #[derive(Debug)]
 enum Failure {
-    Invalid,
-    Conflict,
     Unavailable,
 }
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let (code, message) = match self {
-            Self::Invalid => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid Analyzer-G vocabulary update",
-            ),
-            Self::Conflict => (
-                StatusCode::CONFLICT,
-                "Analyzer-G vocabulary revision changed",
-            ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Analyzer-G settings unavailable",
@@ -107,6 +96,9 @@ async fn prepare_postgres(pool: &PgPool, initial: VocabularyMode) -> anyhow::Res
         create_schema(&mut tx, initial).await?;
     }
     crate::guidance::prepare(&mut tx).await?;
+    if exists {
+        migrate_existing(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -118,14 +110,14 @@ async fn create_schema(
     sqlx::raw_sql(
         "CREATE SCHEMA analysis_g;
         CREATE TABLE analysis_g.schema_version(version INTEGER PRIMARY KEY);
-        INSERT INTO analysis_g.schema_version VALUES(1);
+        INSERT INTO analysis_g.schema_version VALUES(2);
         CREATE TABLE analysis_g.public_vocabulary(
-            id INTEGER PRIMARY KEY CHECK(id=1), revision BIGINT NOT NULL CHECK(revision > 0),
+            id INTEGER PRIMARY KEY CHECK(id=1),
             vocabulary TEXT NOT NULL CHECK(vocabulary IN ('command','standard')));",
     )
     .execute(&mut **tx)
     .await?;
-    sqlx::query("INSERT INTO analysis_g.public_vocabulary VALUES(1,1,$1)")
+    sqlx::query("INSERT INTO analysis_g.public_vocabulary(id,vocabulary) VALUES(1,$1)")
         .bind(initial.as_str())
         .execute(&mut **tx)
         .await?;
@@ -136,19 +128,35 @@ async fn validate_existing(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> an
     let versions: Vec<i32> = sqlx::query_scalar("SELECT version FROM analysis_g.schema_version")
         .fetch_all(&mut **tx)
         .await?;
-    anyhow::ensure!(versions == [1], "unsupported Analyzer-G schema revision");
-    let (revision, value): (i64, String) = sqlx::query_as(READ).fetch_one(&mut **tx).await?;
-    let _ = decode(revision, &value)?;
+    anyhow::ensure!(
+        versions == [1] || versions == [2],
+        "unsupported Analyzer-G schema version"
+    );
+    let value: String = sqlx::query_scalar(READ).fetch_one(&mut **tx).await?;
+    let _ = decode(&value)?;
     Ok(())
 }
 
-fn decode(revision: i64, raw: &str) -> anyhow::Result<Snapshot> {
-    anyhow::ensure!(revision > 0, "invalid Analyzer-G setting revision");
+async fn migrate_existing(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> anyhow::Result<()> {
+    let version: i32 = sqlx::query_scalar("SELECT version FROM analysis_g.schema_version")
+        .fetch_one(&mut **tx)
+        .await?;
+    if version == 1 {
+        sqlx::raw_sql(
+            "ALTER TABLE analysis_g.public_vocabulary DROP COLUMN IF EXISTS revision;
+             ALTER TABLE analysis_g.guidance DROP COLUMN IF EXISTS revision;
+             ALTER TABLE analysis_g.guidance_audit DROP COLUMN IF EXISTS revision;
+             UPDATE analysis_g.schema_version SET version=2 WHERE version=1;",
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+fn decode(raw: &str) -> anyhow::Result<Snapshot> {
     let vocabulary = VocabularyMode::from_setting(raw).map_err(|error| anyhow::anyhow!(error))?;
-    Ok(Snapshot {
-        revision,
-        vocabulary,
-    })
+    Ok(Snapshot { vocabulary })
 }
 
 impl Store {
@@ -162,7 +170,6 @@ impl Store {
             "postgresql" => Self::open_postgres(initial).await,
             "fixture" if environment.is_empty() => {
                 Ok(Self::Fixture(Arc::new(Mutex::new(Snapshot {
-                    revision: 1,
                     vocabulary: initial,
                 }))))
             }
@@ -190,20 +197,17 @@ impl Store {
     async fn read(&self) -> Result<Snapshot, Failure> {
         match self {
             Self::Postgres(pool) => {
-                let (rev, mode): (i64, String) = sqlx::query_as(READ)
+                let mode: String = sqlx::query_scalar(READ)
                     .fetch_one(pool)
                     .await
                     .map_err(|_| Failure::Unavailable)?;
-                decode(rev, &mode).map_err(|_| Failure::Unavailable)
+                decode(&mode).map_err(|_| Failure::Unavailable)
             }
             Self::Fixture(snapshot) => Ok(*snapshot.lock().await),
         }
     }
 
     async fn update(&self, request: Update) -> Result<Snapshot, Failure> {
-        if request.expected_revision <= 0 {
-            return Err(Failure::Invalid);
-        }
         match self {
             Self::Postgres(pool) => update_postgres(pool, request).await,
             Self::Fixture(snapshot) => update_fixture(snapshot, request).await,
@@ -234,26 +238,20 @@ async fn update_fixture(
     request: Update,
 ) -> Result<Snapshot, Failure> {
     let mut current = snapshot.lock().await;
-    if current.revision != request.expected_revision {
-        return Err(Failure::Conflict);
-    }
-    current.revision = current.revision.checked_add(1).ok_or(Failure::Invalid)?;
     current.vocabulary = request.vocabulary;
     Ok(*current)
 }
 
 async fn update_postgres(pool: &PgPool, request: Update) -> Result<Snapshot, Failure> {
-    let updated: Option<(i64, String)> = sqlx::query_as(
-        "UPDATE analysis_g.public_vocabulary SET vocabulary=$1, revision=revision+1
-         WHERE id=1 AND revision=$2 RETURNING revision, vocabulary",
+    let updated: Option<String> = sqlx::query_scalar(
+        "UPDATE analysis_g.public_vocabulary SET vocabulary=$1
+         WHERE id=1 RETURNING vocabulary",
     )
     .bind(request.vocabulary.as_str())
-    .bind(request.expected_revision)
     .fetch_optional(pool)
     .await
     .map_err(|_| Failure::Unavailable)?;
-    let (revision, mode) = updated.ok_or(Failure::Conflict)?;
-    decode(revision, &mode).map_err(|_| Failure::Unavailable)
+    decode(&updated.ok_or(Failure::Unavailable)?).map_err(|_| Failure::Unavailable)
 }
 
 #[derive(Clone)]
@@ -328,60 +326,49 @@ mod tests {
 
     fn fixture() -> Store {
         Store::Fixture(Arc::new(Mutex::new(Snapshot {
-            revision: 1,
             vocabulary: VocabularyMode::Command,
         })))
     }
 
     async fn fixture_update(
         store: &Store,
-        expected_revision: i64,
         vocabulary: VocabularyMode,
     ) -> Result<Snapshot, Failure> {
-        store
-            .update(Update {
-                expected_revision,
-                vocabulary,
-            })
-            .await
+        store.update(Update { vocabulary }).await
     }
 
     #[tokio::test]
-    async fn owner_revision_preserves_selected_vocabulary_and_rejects_stale_write() {
+    async fn latest_vocabulary_write_wins_without_revision() {
         let store = fixture();
-        let current = store.read().await.unwrap();
-        assert_eq!(current.vocabulary, VocabularyMode::Command);
-        let next = fixture_update(&store, current.revision, VocabularyMode::Standard)
+        let previous = store.read().await.unwrap();
+        assert_eq!(previous.vocabulary, VocabularyMode::Command);
+        fixture_update(&store, VocabularyMode::Standard)
             .await
             .unwrap();
-        assert_eq!(next.revision, 2);
         assert_eq!(
             store.read().await.unwrap().vocabulary,
             VocabularyMode::Standard
         );
-        assert!(matches!(
-            fixture_update(&store, current.revision, VocabularyMode::Command).await,
-            Err(Failure::Conflict)
-        ));
-        let after = store.read().await.unwrap();
-        assert_eq!(after.revision, next.revision);
-        assert_eq!(after.vocabulary, next.vocabulary);
+        fixture_update(&store, VocabularyMode::Command)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.read().await.unwrap().vocabulary,
+            VocabularyMode::Command
+        );
     }
 
     #[tokio::test]
     async fn vocabulary_switch_back_never_changes_owner_job_or_project_data() {
         let store = fixture();
-        fixture_update(&store, 1, VocabularyMode::Standard)
+        fixture_update(&store, VocabularyMode::Standard)
             .await
             .unwrap();
-        fixture_update(&store, 2, VocabularyMode::Command)
+        fixture_update(&store, VocabularyMode::Command)
             .await
             .unwrap();
-        let snapshot = store.read().await.unwrap();
-        assert_eq!(snapshot.revision, 3);
-        assert_eq!(snapshot.vocabulary, VocabularyMode::Command);
-        let value = serde_json::to_value(snapshot).unwrap();
-        assert_eq!(value["vocabulary"], "command");
+        let value = serde_json::to_value(store.read().await.unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"vocabulary":"command"}));
     }
 
     struct SnapshotFile(std::path::PathBuf);
@@ -405,7 +392,7 @@ mod tests {
         fn restore(&self) -> Store {
             let file = std::fs::File::open(&self.0).unwrap();
             let saved: Snapshot = serde_json::from_reader(file).unwrap();
-            let row = decode(saved.revision, saved.vocabulary.as_str()).unwrap();
+            let row = decode(saved.vocabulary.as_str()).unwrap();
             Store::Fixture(Arc::new(Mutex::new(row)))
         }
     }
@@ -416,35 +403,24 @@ mod tests {
         }
     }
 
-    async fn switch(
-        store: &Store,
-        revision: i64,
-        mode: VocabularyMode,
-    ) -> Result<Snapshot, Failure> {
-        store
-            .update(Update {
-                expected_revision: revision,
-                vocabulary: mode,
-            })
-            .await
-    }
-
     #[tokio::test]
-    async fn restored_fixture_starts_with_saved_mode_and_rejects_old_revision() {
+    async fn restored_fixture_starts_with_saved_mode_and_accepts_new_write() {
         let before = fixture();
-        let saved = switch(&before, 1, VocabularyMode::Standard).await.unwrap();
+        let saved = fixture_update(&before, VocabularyMode::Standard)
+            .await
+            .unwrap();
         let artifact = SnapshotFile::write(saved);
         drop(before);
         let restored = artifact.restore();
         let active = restored.initial_mode().await.unwrap();
         assert_eq!(active, VocabularyMode::Standard);
-        assert_eq!(restored.read().await.unwrap().revision, 2);
-        let stale = switch(&restored, 1, VocabularyMode::Command).await;
-        assert!(matches!(stale, Err(Failure::Conflict)));
-        assert_eq!(restored.initial_mode().await.unwrap(), active);
-        let updated = switch(&restored, 2, VocabularyMode::Command).await.unwrap();
-        assert_eq!(updated.revision, 3);
-        assert_eq!(updated.vocabulary, VocabularyMode::Command);
+        fixture_update(&restored, VocabularyMode::Command)
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.initial_mode().await.unwrap(),
+            VocabularyMode::Command
+        );
         assert_restored_metadata_catalog(active);
     }
 
@@ -469,19 +445,11 @@ mod tests {
     #[test]
     fn vocabulary_settings_reject_malformed_wire_values_and_invalid_saved_rows() {
         use serde_json::{from_value, json};
-
-        for value in [
-            json!({"expected_revision":"2","vocabulary":"standard"}),
-            json!({"expected_revision":2.5,"vocabulary":"standard"}),
-            json!({"expected_revision":2,"vocabulary":false}),
-            json!({"expected_revision":2,"vocabulary":"unknown"}),
-        ] {
+        for value in [json!({"vocabulary":false}), json!({"vocabulary":"unknown"})] {
             assert!(from_value::<Update>(value).is_err());
         }
-        for (revision, value) in [(0, "command"), (-1, "standard"), (2, "unknown")] {
-            assert!(decode(revision, value).is_err());
-        }
-        assert!(from_value::<Snapshot>(json!({"revision":"2","vocabulary":"standard"})).is_err());
-        assert!(from_value::<Snapshot>(json!({"revision":2,"vocabulary":false})).is_err());
+        assert!(from_value::<Update>(json!({"vocabulary":"standard"})).is_ok());
+        assert!(decode("unknown").is_err());
+        assert!(from_value::<Snapshot>(json!({"vocabulary":false})).is_err());
     }
 }

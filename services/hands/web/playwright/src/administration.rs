@@ -123,6 +123,15 @@ fn configuration_routes() -> Router<Admin> {
     Router::new()
         .route(PATH, get(read).put(update))
         .route(
+            "/internal/playwright/administration/prompt",
+            axum::routing::put(update_prompt),
+        )
+        .merge(policy_configuration_routes())
+}
+
+fn policy_configuration_routes() -> Router<Admin> {
+    Router::new()
+        .route(
             "/internal/playwright/administration/creation-policy",
             axum::routing::put(creation_policy),
         )
@@ -206,6 +215,23 @@ async fn update(
     }
     versioned_configuration(admin.sessions.replace_configuration(next).await?, options)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptUpdate {
+    prompt_english: String,
+}
+
+async fn update_prompt(
+    State(admin): State<Admin>,
+    Query(options): Query<ReadOptions>,
+    Json(input): Json<PromptUpdate>,
+) -> Result<Json<Value>, Failure> {
+    versioned_configuration(
+        admin.sessions.replace_prompt(input.prompt_english).await?,
+        options,
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreationPolicy {

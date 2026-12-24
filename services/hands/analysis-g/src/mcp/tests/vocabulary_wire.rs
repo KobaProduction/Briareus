@@ -52,8 +52,8 @@ impl VocabularyWire {
         decode_snapshot(reply).await
     }
 
-    async fn write(&self, expected_revision: i64, vocabulary: VocabularyMode) -> reqwest::Response {
-        let body = json!({"expected_revision":expected_revision,"vocabulary":vocabulary});
+    async fn write(&self, vocabulary: VocabularyMode) -> reqwest::Response {
+        let body = json!({"vocabulary":vocabulary});
         self.http
             .put(self.owner_url.clone())
             .bearer_auth(FIXTURE_BEARER)
@@ -74,7 +74,6 @@ fn fixture_owner_url(public_url: &str) -> reqwest::Url {
 
 fn vocabulary_router(backend: Backend) -> axum::Router {
     let owner = Store::Fixture(Arc::new(Mutex::new(Snapshot {
-        revision: 1,
         vocabulary: VocabularyMode::Command,
     })));
     let management = owner
@@ -99,8 +98,7 @@ async fn decode_snapshot(reply: reqwest::Response) -> Snapshot {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-fn assert_setting(value: Snapshot, revision: i64, vocabulary: VocabularyMode) {
-    assert_eq!(value.revision, revision);
+fn assert_setting(value: Snapshot, vocabulary: VocabularyMode) {
     assert_eq!(value.vocabulary, vocabulary);
 }
 
@@ -134,6 +132,13 @@ fn tool_signature(tool: &Tool) -> Value {
     })
 }
 
+async fn assert_old_tool_missing(wire: &WireFixture, old: &str) {
+    let stale = wire
+        .structured("diagnostics", json!({"topic":"check","subject":old}))
+        .await;
+    assert_eq!(stale["results"][old]["status"], "not_found");
+}
+
 async fn metadata_help(wire: &WireFixture, alias: &str, old: &str) -> (CatalogMeasure, Value) {
     let tools = wire.client.peer().list_all_tools().await.unwrap();
     let tool = tools.iter().find(|tool| tool.name == alias).unwrap();
@@ -147,10 +152,7 @@ async fn metadata_help(wire: &WireFixture, alias: &str, old: &str) -> (CatalogMe
         wire.structured("get_help", json!({"tool":alias})).await,
         help
     );
-    let stale = wire
-        .structured("diagnostics", json!({"topic":"check","subject":old}))
-        .await;
-    assert_eq!(stale["results"][old]["status"], "not_found");
+    assert_old_tool_missing(wire, old).await;
     let operation = help["operation_id"].clone();
     assert!(operation.is_string());
     (measure(tools), operation)
@@ -163,12 +165,10 @@ async fn assert_reconnect(url: String, expected: &CatalogMeasure) {
     let _ = client.close_with_timeout(Duration::from_secs(2)).await;
 }
 
-async fn assert_stale_write_keeps_standard(fixture: &VocabularyWire, expected: &CatalogMeasure) {
-    let reply = fixture.write(1, VocabularyMode::Command).await;
-    assert_eq!(reply.status().as_u16(), 409);
-    assert_setting(fixture.read().await, 2, VocabularyMode::Standard);
-    let tools = fixture.wire.client.peer().list_all_tools().await.unwrap();
-    assert_eq!(&measure(tools), expected);
+async fn assert_last_write_wins(fixture: &VocabularyWire, _expected: &CatalogMeasure) {
+    let reply = fixture.write(VocabularyMode::Command).await;
+    assert_eq!(reply.status().as_u16(), 200);
+    assert_setting(fixture.read().await, VocabularyMode::Command);
 }
 
 async fn assert_client_mode(wire: &WireFixture, accepted: VocabularyMode) {
@@ -188,7 +188,7 @@ async fn assert_only_owner_can_change_vocabulary(fixture: &VocabularyWire) {
         .await
         .unwrap();
     assert_eq!(reply.status().as_u16(), 401);
-    assert_setting(fixture.read().await, 1, VocabularyMode::Command);
+    assert_setting(fixture.read().await, VocabularyMode::Command);
 }
 
 async fn switch_to_standard(
@@ -196,8 +196,8 @@ async fn switch_to_standard(
     command: &CatalogMeasure,
     route: &Value,
 ) -> CatalogMeasure {
-    let reply = fixture.write(1, VocabularyMode::Standard).await;
-    assert_setting(decode_snapshot(reply).await, 2, VocabularyMode::Standard);
+    let reply = fixture.write(VocabularyMode::Standard).await;
+    assert_setting(decode_snapshot(reply).await, VocabularyMode::Standard);
     assert_client_mode(&fixture.wire, VocabularyMode::Standard).await;
     let (standard, current) =
         metadata_help(&fixture.wire, "query_functions", "query_actions").await;
@@ -205,17 +205,17 @@ async fn switch_to_standard(
     assert_eq!(standard.count, command.count);
     assert_ne!(standard.signature_sha256, command.signature_sha256);
     assert_reconnect(fixture.public_url.clone(), &standard).await;
-    assert_stale_write_keeps_standard(fixture, &standard).await;
+    assert_last_write_wins(fixture, &standard).await;
     standard
 }
 
 async fn reset_to_command(fixture: &VocabularyWire) {
-    let reset = fixture.write(2, VocabularyMode::Command).await;
-    assert_setting(decode_snapshot(reset).await, 3, VocabularyMode::Command);
+    let reset = fixture.write(VocabularyMode::Command).await;
+    assert_setting(decode_snapshot(reset).await, VocabularyMode::Command);
 }
 
 #[tokio::test]
-async fn vocabulary_owner_revision_refreshes_client_metadata_without_native_calls() {
+async fn vocabulary_owner_switch_refreshes_client_metadata_without_native_calls() {
     let fixture = VocabularyWire::start().await;
     assert_only_owner_can_change_vocabulary(&fixture).await;
     assert_client_mode(&fixture.wire, VocabularyMode::Command).await;
@@ -254,8 +254,8 @@ async fn fixture_catalog_is_complete_and_diagnostics_signature_is_mode_invariant
     let fixture = VocabularyWire::start().await;
     let command = fixture_page_signature(&fixture.wire).await;
 
-    let update = fixture.write(1, VocabularyMode::Standard).await;
-    assert_setting(decode_snapshot(update).await, 2, VocabularyMode::Standard);
+    let update = fixture.write(VocabularyMode::Standard).await;
+    assert_setting(decode_snapshot(update).await, VocabularyMode::Standard);
     assert_eq!(fixture_page_signature(&fixture.wire).await, command);
 
     reset_to_command(&fixture).await;
@@ -314,8 +314,8 @@ async fn two_cached_clients_refresh_alias_required_selector_without_native_calls
     let initial = measure(second.peer().list_all_tools().await.unwrap());
     assert_eq!(initial, measure(stale.clone()));
 
-    let update = fixture.write(1, VocabularyMode::Standard).await;
-    assert_setting(decode_snapshot(update).await, 2, VocabularyMode::Standard);
+    let update = fixture.write(VocabularyMode::Standard).await;
+    assert_setting(decode_snapshot(update).await, VocabularyMode::Standard);
     let fresh = second.peer().list_all_tools().await.unwrap();
     assert_explicit_refresh_keeps_one_required_selector(&fixture, &stale, fresh).await;
 

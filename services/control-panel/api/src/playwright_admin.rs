@@ -126,6 +126,19 @@ pub async fn update(token: &ServiceToken, input: Configuration) -> Result<Config
         )
         .await
 }
+pub async fn update_prompt(
+    token: &ServiceToken,
+    prompt_english: String,
+) -> Result<Configuration, ApiError> {
+    ClientConfig::new(token)?
+        .request(
+            Method::PUT,
+            "/internal/playwright/administration/prompt?include_lease_policy=true",
+            Some(&serde_json::json!({"prompt_english":prompt_english})),
+        )
+        .await
+}
+
 pub async fn creation_policy(
     token: &ServiceToken,
     revision: i32,

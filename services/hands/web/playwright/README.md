@@ -81,8 +81,12 @@ browser session. This is guidance, not an extra operator authorization gate.
 ### Owner-managed configuration and permissions
 
 The Playwright Hand owns its `playwright_hand.configuration` record in the
-existing node PostgreSQL. It contains revisioned English instructions, endpoint,
-session labels, per-session rights, optional tab overrides, and connection mode.
+existing node PostgreSQL. It contains English agent guidance, endpoint, session labels, per-session rights,
+optional tab overrides, and connection mode. The agent guidance is saved via
+`PUT /internal/playwright/administration/prompt` with only `prompt_english`;
+no revision is required from the caller. The Hand retries competing policy
+updates against the latest owner snapshot and preserves rights and sessions.
+Other configuration and session policy updates remain revision-checked.
 The schema is initialized lazily when the first managed operation needs it.
 Control Panel API is an authenticated management client of the Hand's private
 `/internal/playwright/administration` endpoints; it does not own this data.

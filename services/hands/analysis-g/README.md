@@ -44,7 +44,7 @@ Ghidra storage. Its existing service identity and public MCP route remain
   `annotations.rs`, `hashes.rs`, `scripts.rs` and `vocabulary.rs`: closed-enum typed public operations, native routing,
   command/standard projections and full native job-option translation.
   Code, paths, data, symbols and retained job output are not rewritten.
-- `settings.rs`: owner-persisted revisioned vocabulary selection in the
+- `settings.rs`: owner-persisted vocabulary selection in the
   `analysis_g` PostgreSQL schema, with an authenticated private management
   endpoint. Control Panel is an optional administration client, not a runtime
   dependency.
@@ -89,7 +89,7 @@ Use `stages.link_guid_candidates=false` to skip both link stages, or
 
 A persisted `command` vocabulary is the default; an authorized owner
 setting may select `standard`. Exactly one public namespace is advertised
-at a time. The owner-managed selected revision survives restarts in
+at a time. The owner-managed selected vocabulary survives restarts in
 PostgreSQL and does not rely on Control Panel availability.
 `annotate_action` (`annotate_function` in standard mode) takes an
 explicit project, program and exact native function name, semantic name,
@@ -147,11 +147,17 @@ running-program trace or allows automatically writing the
 `__TRACED` evidence suffix. Live trace capture is unavailable.
 
 The private `GET|PUT /internal/analysis-g/v1/vocabulary` API requires
-`BRIAREUS_SERVICE_TOKEN` and expected revision on writes.
+`BRIAREUS_SERVICE_TOKEN`; writes replace the selected vocabulary without a revision precondition.
 Production uses the existing node PostgreSQL service, with
 `ANALYZER_G_SETTINGS_BACKEND=postgresql` and owner-managed
-`analysis_g` schema. The explicit local fixture mode is unavailable in
-production; no silent database fallback or privileged Java change occurs.
+`analysis_g` schema. On startup the owner transactionally upgrades schema
+version 1 to 2, removing obsolete revision columns from vocabulary, personal
+guidance and its audit journal while retaining their contents and audit events.
+New installations create version 2 directly. This is a breaking schema/API
+change: deploy the Analyzer-G Hand and its Control Panel API/UI consumers as
+one coordinated release; an older Hand cannot safely run against the migrated
+schema. The explicit local fixture mode is unavailable in production; no
+silent database fallback or privileged Java change occurs.
 
 ### Help in ChatGPT and other MCP clients
 
@@ -183,8 +189,9 @@ hint asking for the source of each relationship. When looking up that operation,
 general preferences to tool and operation preferences. The storage keys use
 stable operation IDs. Guidance grants no permissions. Never include secrets.
 
-Saving replaces the selected list using its revision. On a conflict, copy any
-unsaved edits before reloading and merging. Each selection allows eight
+Saving replaces the selected list without a revision precondition. The latest
+completed write wins; concurrent editors must coordinate to avoid overwriting
+one another. Each selection allows eight
 entries with 96 bytes per name, 4096 bytes per body and 8192 bytes of combined
 text.
 

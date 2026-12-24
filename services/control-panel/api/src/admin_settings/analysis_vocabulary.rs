@@ -22,14 +22,12 @@ pub enum Vocabulary {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
-    pub revision: i64,
     pub vocabulary: Vocabulary,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
-    pub expected_revision: i64,
     pub vocabulary: Vocabulary,
 }
 
@@ -51,7 +49,6 @@ pub(super) fn client(token: &ServiceToken) -> Result<Client, ApiError> {
 
 fn response_error(status: reqwest::StatusCode) -> ApiError {
     match status.as_u16() {
-        409 => ApiError::conflict("Analyzer-G settings changed; reload before saving"),
         400 | 422 => ApiError::validation("invalid Analyzer-G vocabulary setting"),
         _ => ApiError::unavailable(),
     }
@@ -85,9 +82,6 @@ fn append_bounded(bytes: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ApiError> {
 
 fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot, ApiError> {
     let value: Snapshot = serde_json::from_slice(bytes).map_err(|_| ApiError::unavailable())?;
-    if value.revision <= 0 {
-        return Err(ApiError::unavailable());
-    }
     Ok(value)
 }
 
@@ -114,9 +108,6 @@ pub async fn read(token: &ServiceToken) -> Result<Snapshot, ApiError> {
 }
 
 pub async fn update(token: &ServiceToken, value: Update) -> Result<Snapshot, ApiError> {
-    if value.expected_revision <= 0 {
-        return Err(ApiError::validation("invalid revision"));
-    }
     request(token, Method::PUT, Some(&value)).await
 }
 
@@ -140,40 +131,33 @@ mod tests {
 
     #[test]
     fn vocabulary_update_dto_has_a_closed_shape() {
-        let good = br#"{"expected_revision":1,"vocabulary":"standard"}"#;
+        let good = br#"{"vocabulary":"standard"}"#;
         assert!(serde_json::from_slice::<Update>(good).is_ok());
-        let cases: &[&[u8]] = &[
-            br#"{"expected_revision":1,"vocabulary":"standard","extra":true}"#,
-            br#"{"expected_revision":1,"vocabulary":"invalid"}"#,
-            br#"{"expected_revision":"1","vocabulary":"standard"}"#,
-        ];
-        for invalid in cases {
+        for invalid in [
+            br#"{"vocabulary":"invalid"}"#.as_slice(),
+            br#"{"vocabulary":false}"#.as_slice(),
+            br#"{"vocabulary":"standard","expected_revision":1}"#.as_slice(),
+        ] {
             assert!(serde_json::from_slice::<Update>(invalid).is_err());
         }
     }
 
     #[test]
-    fn vocabulary_snapshot_requires_a_positive_revision_and_known_fields() {
-        let good = decode_snapshot(br#"{"revision":2,"vocabulary":"standard"}"#)
-            .unwrap_or_else(|_| panic!("expected a valid vocabulary snapshot"));
-        assert_eq!(good.revision, 2);
+    fn vocabulary_snapshot_has_only_selected_mode() {
+        let good = decode_snapshot(br#"{"vocabulary":"standard"}"#).unwrap();
         assert!(matches!(good.vocabulary, Vocabulary::Standard));
-        let cases: &[&[u8]] = &[
-            br#"{"revision":0,"vocabulary":"standard"}"#,
-            br#"{"revision":-1,"vocabulary":"standard"}"#,
-            br#"{"revision":2,"vocabulary":"standard","extra":true}"#,
-            br#"{"revision":2,"vocabulary":"invalid"}"#,
-            b"{",
-        ];
-        for invalid in cases {
+        for invalid in [
+            br#"{"vocabulary":"invalid"}"#.as_slice(),
+            br#"{"vocabulary":false}"#.as_slice(),
+            b"{".as_slice(),
+        ] {
             assert!(decode_snapshot(invalid).is_err());
         }
     }
 
     #[test]
-    fn vocabulary_owner_status_preserves_conflict_and_validation() {
+    fn vocabulary_owner_status_preserves_validation_and_unavailability() {
         let cases = [
-            (StatusCode::CONFLICT, StatusCode::CONFLICT),
             (StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY),
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
