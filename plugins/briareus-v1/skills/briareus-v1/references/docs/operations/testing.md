@@ -52,9 +52,17 @@ suite and produce its own diagnostic receipt:
 BRIAREUS_TEST_DATABASE_BACKEND=both cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --all --tests
 ```
 
-The Server owner-policy fixture needs real disposable PostgreSQL even in
-SQLite mode. Provide `BRIAREUS_TEST_PG_BIN_DIR` (with `initdb` and `pg_ctl`)
-or a suitable local `pg_config`. Never use production database credentials.
+The Gateway native Server Hand relay fixture needs a disposable PostgreSQL
+instance **even in SQLite mode**. Before running the full suite locally,
+install the PostgreSQL server and client tools (`initdb`, `pg_ctl`, `postgres`,
+`psql`) and set `BRIAREUS_TEST_PG_BIN_DIR` to their absolute executable
+directory, or make `pg_config --bindir` available. On Debian/Ubuntu the
+PostgreSQL binaries commonly live under `/usr/lib/postgresql/<version>/bin`;
+install packages in the **test runner**, not in a production container. The
+quality runner checks these prerequisites before expensive builds and fails
+with a clear diagnostic if they are missing. GitHub Full native quality
+installs and verifies the tools in its isolated runner. Never use production
+database credentials.
 
 For isolated Rust component development, run:
 
