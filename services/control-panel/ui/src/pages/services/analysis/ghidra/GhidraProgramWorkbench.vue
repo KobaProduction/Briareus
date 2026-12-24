@@ -173,7 +173,7 @@ const pseudocode = computed(() => {
   const data = result.value as Record<string, unknown> | null
   const items = data && Array.isArray(data.functions) ? data.functions : []
   const item = items[0] as Record<string, unknown> | undefined
-  const code = item?.decompiled_code ?? item?.decompiled ?? data?.decompiled_code ?? data?.decompiled
+  const code = item?.decompiled_code ?? item?.decompiled ?? data?.behavior ?? data?.decompiled_code ?? data?.decompiled
   return typeof code === "string" ? code : null
 })
 const scalar = (value: unknown) => value === null || value === undefined ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value)

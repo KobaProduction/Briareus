@@ -25,6 +25,7 @@ const state = ref<AnalysisState | null>(null),
   parentDir = ref(""),
   detail = ref<AnalysisProjectState | null>(null),
   detailId = ref(""),
+  currentFolder = ref("/"),
   workbench = ref<{ hasUnsavedChanges: () => boolean } | null>(null),
   coverage = ref<Record<string, unknown> | null>(null),
   createError = ref(""),
@@ -37,6 +38,7 @@ const projects = computed(() =>
     ? state.value.overview.projects as Array<Record<string, unknown>>
     : [],
 )
+const projectFolders = computed(() => Array.isArray(detail.value?.files?.folders) ? detail.value.files.folders as string[] : [])
 const projectFiles = computed(() => Array.isArray(detail.value?.files?.files) ? (detail.value!.files.files as Array<Record<string, unknown>>) : [])
 async function openFile(file: Record<string, unknown>) {
   const path = typeof file.path === "string" ? file.path : typeof file.name === "string" ? file.name : ""
@@ -45,7 +47,7 @@ async function openFile(file: Record<string, unknown>) {
   detailError.value = ""
   try {
     await controlPanelApi.openAnalysisProgram(detailId.value, path)
-    await inspect(detailId.value)
+    await inspect(detailId.value, currentFolder.value)
   } catch (caught) { detailError.value = caught instanceof Error ? caught.message : String(caught) }
   finally { openingFile.value = false }
 }
@@ -119,13 +121,22 @@ async function deleteProject(id: string) {
     detail.value = null
   })
 }
-async function inspect(id: string) {
+async function openFolder(folder: string) {
+  const base = currentFolder.value.replace(/\/$/, "")
+  await inspect(detailId.value, `${base}/${folder}`)
+}
+async function parentFolder() {
+  const parent = currentFolder.value.split("/").slice(0, -1).join("/") || "/"
+  await inspect(detailId.value, parent)
+}
+async function inspect(id: string, folder = "/") {
   const generation = ++detailGeneration
   detailError.value = ""
   try {
-    const result = await controlPanelApi.analysisProject(id)
+    const result = await controlPanelApi.analysisProject(id, folder)
     if (generation !== detailGeneration) return
     detailId.value = id
+    currentFolder.value = folder
     coverage.value = null
     detail.value = result
   } catch (caught) {
@@ -224,6 +235,7 @@ onMounted(load)
             <div>{{ detail.programs.length }}</div>
           </div>
         </div>
+        <p v-for="warning in detail.warnings ?? []" :key="warning" role="alert" class="text-sm text-destructive">{{ t(`analysis.${warning}`) }}</p>
         <GhidraProgramWorkbench ref="workbench" v-if="detail.session.session === 'active' && detail.programs.length" :key="detailId" :project-id="detailId" :programs="detail.programs" />
         <div v-if="detail.programs.length" class="space-y-2">
           <div class="text-xs font-medium uppercase text-muted-foreground">
@@ -275,7 +287,12 @@ onMounted(load)
           <div class="text-xs font-medium uppercase text-muted-foreground">
             {{ t("analysis.projectFiles") }}
           </div>
-          <div v-if="projectFiles.length" class="max-h-64 space-y-1 overflow-auto rounded-lg border border-border p-2">
+          <div class="flex items-center gap-2 text-xs">
+            <Button size="sm" variant="outline" :disabled="currentFolder === '/'" @click="parentFolder">{{ t('analysis.parentFolder') }}</Button>
+            <span class="min-w-0 truncate font-mono" :title="currentFolder">{{ currentFolder }}</span>
+          </div>
+          <div v-if="projectFolders.length || projectFiles.length" class="max-h-64 space-y-1 overflow-auto rounded-lg border border-border p-2">
+            <button v-for="folder in projectFolders" :key="folder" type="button" class="block w-full truncate rounded-md px-2 py-2 text-left text-xs hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" @click="openFolder(folder)">{{ t('analysis.folder') }}: {{ folder }}</button>
             <div v-for="(file, index) in projectFiles" :key="String(file.path ?? file.name ?? index)" class="flex items-center justify-between gap-2 rounded-md p-2 hover:bg-muted">
               <span class="min-w-0 truncate font-mono text-xs" :title="String(file.path ?? file.name)">{{ file.name ?? file.path }}</span>
               <Button size="sm" variant="outline" :disabled="openingFile || detail.session.session !== 'active'" @click="openFile(file)">{{ t('analysis.openProgram') }}</Button>

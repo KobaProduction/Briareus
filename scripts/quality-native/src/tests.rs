@@ -358,3 +358,36 @@ fn cargo_artifact_message_selects_actual_executable() {
     assert!(fixture_executable(output.as_bytes(), "missing").is_err());
     assert!(fixture_executable(b"not a Cargo message", "fixture").is_err());
 }
+
+#[test]
+fn full_suite_fixture_requires_all_postgres_executables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    assert!(
+        postgres_fixture_tools(path.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("initdb")
+    );
+    make_postgres_fixture_tools(&path);
+    assert_eq!(postgres_fixture_tools(path.clone()).unwrap(), path);
+    fs::remove_file(dir.path().join("pg_ctl")).unwrap();
+    assert!(
+        postgres_fixture_tools(path)
+            .unwrap_err()
+            .to_string()
+            .contains("pg_ctl")
+    );
+}
+
+fn make_postgres_fixture_tools(path: &Path) {
+    for name in ["initdb", "pg_ctl", "postgres", "psql"] {
+        let tool = path.join(name);
+        fs::write(&tool, "fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
