@@ -38,13 +38,12 @@ generated changes under `plugins/briareus-v1` and `.agents/plugins/marketplace.j
 in the same commit. If the publisher has to push a correction, it explicitly
 runs the isolated suite on that new SHA. The original check keeps its result.
 
-For deployment-sensitive changes, first publish to an unwatched
-`quality-candidates/**` branch. Verify **Full native quality (isolated)** passed
-for the exact SHA to be deployed, then promote that same SHA without force.
-If the integration commit changes, rerun on the new exact commit. Coolify
-watchers can run upon a push to a deployment branch; the later `v1` CI run does
-not protect a premature push. This workflow does not modify branch protection,
-enable auto-promotion, or change any saved deployment settings.
+For deployment-sensitive changes, preserve the required release Quality Gate
+and verify its result for the exact integrated commit. If the commit changes,
+its previous checks do not validate the new revision. A push to `v1` can
+trigger Coolify before post-push CI finishes, so distinguish local checks,
+CI results and deployment health when reporting release status. Do not change
+branch protection or saved deployment settings as part of routine publication.
 
 An explicitly provisioned isolated local runner can still execute the same
 suite and produce its own diagnostic receipt:
