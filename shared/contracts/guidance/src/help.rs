@@ -7,7 +7,6 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 
 pub const TOOL: &str = "get_help";
-pub const FIRST: &str = "read_skill_first";
 
 pub struct Guide {
     pub uri: &'static str,
@@ -61,18 +60,6 @@ fn selector(value: &Value) -> Result<&str, ErrorData> {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128 && s.trim() == *s)
         .ok_or_else(invalid)
-}
-
-pub fn first_tool() -> Tool {
-    Tool::new(
-        FIRST,
-        "Read this first before using this MCP. Returns the built-in agent skill and enabled personal instructions. No arguments. Use get_help for individual operations.",
-        Map::from_iter([
-            ("type".into(), json!("object")),
-            ("additionalProperties".into(), json!(false)),
-            ("properties".into(), json!({})),
-        ]),
-    ).with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
 }
 
 pub fn tool() -> Tool {

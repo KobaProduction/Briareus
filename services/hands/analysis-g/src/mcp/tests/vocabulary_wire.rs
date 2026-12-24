@@ -240,7 +240,7 @@ async fn fixture_page_signature(wire: &WireFixture) -> Value {
     let page = peer.list_tools(None).await.unwrap();
     assert!(page.next_cursor.is_none());
     assert_eq!(page.tools, peer.list_all_tools().await.unwrap());
-    assert_eq!(page.tools.len(), 7);
+    assert_eq!(page.tools.len(), 6);
     let diagnostics = page
         .tools
         .iter()

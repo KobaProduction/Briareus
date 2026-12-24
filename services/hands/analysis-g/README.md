@@ -161,12 +161,12 @@ silent database fallback or privileged Java change occurs.
 
 ### Help in ChatGPT and other MCP clients
 
-Call `read_skill_first({})` before using Analyzer-G. This ordinary read-only
+Call `get_help({})` before using Analyzer-G. This ordinary read-only
 MCP tool returns the bundled [agent guide](src/guidance/SKILL.md) and enabled
 personal defaults. It works even when a client does not display inline skills.
 Server instructions recommend this call. Clients decide whether to make it.
 The static guide is also available via `resources/read` at
-`skill://analyzer-g/SKILL.md` and via `get_help({})`.
+`skill://analyzer-g/SKILL.md`.
 
 Use `get_help({"tool":"project_session"})` for the currently published variants,
 then `get_help({"tool":"project_session","operation":"close_project"})` for

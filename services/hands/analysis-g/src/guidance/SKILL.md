@@ -14,6 +14,6 @@ description: Discover Analyzer-G operations and work with Ghidra projects and pr
 
 ## Personal guidance
 
-Start with read_skill_first. Read get_help with a tool and optional operation for the exact contract and enabled personal preferences. Legacy diagnostics with topic help and subject provides the same detail.
+Start with get_help({}) for the guide. Read get_help with a tool and optional operation for the exact contract and enabled personal preferences. Legacy diagnostics with topic help and subject provides the same detail.
 
 Developer instructions and tool schemas ship with the code. Personal prompts and hints are advisory. They never grant access or change tool definitions. Only the user can edit them in the Control Panel. No MCP operation can save or change these settings.

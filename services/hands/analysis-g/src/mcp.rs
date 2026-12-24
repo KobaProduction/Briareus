@@ -21,7 +21,7 @@ use crate::{
     vocabulary::VocabularyMode,
 };
 
-pub(crate) const INSTRUCTIONS: &str = "Call read_skill_first before using Analyzer-G. Use get_help with a tool and optional operation for exact inputs. Personal preferences are advisory. Only the Control Panel can edit them. Skill resource: skill://analyzer-g/SKILL.md.";
+pub(crate) const INSTRUCTIONS: &str = "Call get_help without arguments before using Analyzer-G. Use get_help with a tool and optional operation for exact inputs. Personal preferences are advisory. Only the Control Panel can edit them. Skill resource: skill://analyzer-g/SKILL.md.";
 pub(crate) const GUIDE: help::Guide = help::Guide {
     uri: "skill://analyzer-g/SKILL.md",
     markdown: include_str!("guidance/SKILL.md"),
@@ -127,7 +127,7 @@ impl Analyzer {
         let (connection, catalog) = self.backend.current_connection_catalog().await?;
         let (entry, args) = public_call_parts(&catalog, request)?;
         let name = entry.tool.name.as_ref();
-        if matches!(name, help::TOOL | help::FIRST)
+        if name == help::TOOL
             || (name == "diagnostics" && args.get("topic").and_then(Value::as_str) == Some("help"))
         {
             let actor = self.guidance.actor(ctx)?;

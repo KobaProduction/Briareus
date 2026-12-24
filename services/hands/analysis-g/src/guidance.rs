@@ -6,7 +6,7 @@ pub(crate) use storage::prepare;
 
 use crate::{catalog::Catalog, settings::Store};
 use briareus_guidance::{
-    Actor, Authority, HEADER, help,
+    Actor, Authority, HEADER,
     instructions::{Item, Snapshot, valid},
 };
 use rmcp::{
@@ -27,7 +27,7 @@ pub struct Guidance {
 
 fn invalid() -> ErrorData {
     ErrorData::invalid_params(
-        "Use read_skill_first without arguments or get_help with a tool and optional operation.",
+        "Use get_help without arguments for the guide, or with a tool and optional operation.",
         None,
     )
 }
@@ -62,9 +62,6 @@ fn build_selectors(tool: Option<String>, operation: Option<String>) -> Args {
 
 impl Query {
     pub fn parse(catalog: &Catalog, name: &str, mut args: Args) -> Result<Self, ErrorData> {
-        if name == help::FIRST && !args.is_empty() {
-            return Err(invalid());
-        }
         let legacy = name == "diagnostics";
         let tool = take_selector(&mut args, if legacy { "subject" } else { "tool" })?;
         let operation = take_selector(&mut args, "operation")?;

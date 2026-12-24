@@ -610,7 +610,7 @@ impl Catalog {
         entries: &mut BTreeMap<String, CatalogEntry>,
         mode: VocabularyMode,
     ) -> Result<(), ErrorData> {
-        for tool in [help::tool(), help::first_tool()] {
+        for tool in [help::tool()] {
             let name = tool.name.to_string();
             let entry = CatalogEntry {
                 tool,
@@ -965,11 +965,10 @@ impl Catalog {
         self.0.get(name)
     }
     pub fn tools(&self) -> Vec<Tool> {
-        // Tools-only clients may show just the first few entries.
         self.0
-            .get(help::FIRST)
+            .get(help::TOOL)
             .into_iter()
-            .chain(self.0.values().filter(|e| e.tool.name != help::FIRST))
+            .chain(self.0.values().filter(|e| e.tool.name != help::TOOL))
             .map(|e| e.tool.clone())
             .collect()
     }
@@ -1616,7 +1615,7 @@ pub(crate) mod tests {
         let known = catalog
             .tools()
             .into_iter()
-            .find(|tool| !matches!(tool.name.as_ref(), "diagnostics" | help::TOOL | help::FIRST))
+            .find(|tool| !matches!(tool.name.as_ref(), "diagnostics" | help::TOOL))
             .unwrap()
             .name
             .to_string();
@@ -1643,7 +1642,7 @@ pub(crate) mod tests {
             tools.push(native_tool(name, "utility", json!({}), json!([])));
         }
         let catalog = Catalog::new(tools).unwrap();
-        assert_eq!(catalog.tools().len(), 4);
+        assert_eq!(catalog.tools().len(), 3);
         assert!(catalog.get("diagnostics").is_some());
         for name in names {
             assert!(catalog.get(name).is_none());
@@ -1678,7 +1677,7 @@ pub(crate) mod tests {
         let standard = project_metadata_catalog(VocabularyMode::Standard);
         let c = &command.get("diagnostics").unwrap().tool;
         let s = &standard.get("diagnostics").unwrap().tool;
-        assert_eq!(command.tools().len(), 4);
+        assert_eq!(command.tools().len(), 3);
         assert_eq!(command.tools().len(), standard.tools().len());
         assert_eq!(c.input_schema, s.input_schema);
         assert_eq!(c.name, s.name);
@@ -1969,7 +1968,7 @@ pub(crate) mod tests {
             .map(|name| native_tool(name, "jobs", json!({}), json!([])))
             .collect();
         let catalog = Catalog::new(tools).unwrap();
-        assert_eq!(catalog.tools().len(), 4);
+        assert_eq!(catalog.tools().len(), 3);
         assert!(catalog.get("start_managed_script_job").is_some());
         for name in names {
             assert!(catalog.get(name).is_none());
@@ -2032,7 +2031,7 @@ pub(crate) mod tests {
         let catalog = Catalog::new(vec![known, extra]).unwrap();
         assert!(catalog.get("new_unreviewed_native_method").is_none());
         assert!(catalog.get("action_behavior").is_some());
-        assert_eq!(catalog.tools().len(), 4);
+        assert_eq!(catalog.tools().len(), 3);
     }
 
     #[test]

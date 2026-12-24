@@ -84,7 +84,7 @@ async fn save(url: &str, query: &str, entries: Value) -> u16 {
 }
 
 async fn assert_catalog_rejections(bob: &Client, tools: &[rmcp::model::Tool]) {
-    for name in ["get_help", "read_skill_first"] {
+    for name in ["get_help"] {
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         assert_eq!(json!(tool)["annotations"]["readOnlyHint"], true);
         assert!(tool.input_schema["properties"].get("for_edit").is_none());
@@ -96,20 +96,13 @@ async fn assert_catalog_rejections(bob: &Client, tools: &[rmcp::model::Tool]) {
         json!({"entries":[],"expected_revision":0}),
     )
     .await;
-    rejected(bob, "read_skill_first", json!({"tool":"firmware_read"})).await;
     rejected(bob, "get_help", json!({"project_id":"x"})).await;
 }
 
 async fn assert_catalog(alice: &Client, bob: &Client) {
     let tools = alice.peer().list_all_tools().await.unwrap();
-    assert_eq!(tools[0].name, "read_skill_first");
-    assert_eq!(
-        tools
-            .iter()
-            .filter(|t| t.name == "read_skill_first")
-            .count(),
-        1
-    );
+    assert_eq!(tools[0].name, "get_help");
+    assert!(!tools.iter().any(|t| t.name == "read_skill_first"));
     assert!(!tools.iter().any(|t| t.name == "configure_help"));
     assert_catalog_rejections(bob, &tools).await;
 }
@@ -175,15 +168,14 @@ async fn assert_guidance_resource(bob: &Client) {
 }
 
 async fn assert_general_guidance(bob: &Client, guest: &Client) {
-    let basic = call(bob, "read_skill_first", json!({})).await;
+    let basic = call(bob, "get_help", json!({})).await;
     assert_eq!(basic["guide"], GUIDE.markdown);
     assert_eq!(
         basic["guidance"]["layers"][0]["entries"][0]["text"],
         "personal"
     );
-    assert_eq!(call(bob, "get_help", json!({})).await, basic);
     assert!(
-        call(guest, "read_skill_first", json!({}))
+        call(guest, "get_help", json!({}))
             .await
             .get("guidance")
             .is_none()

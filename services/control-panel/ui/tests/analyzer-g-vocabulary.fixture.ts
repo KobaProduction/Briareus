@@ -38,13 +38,12 @@ const profileKey = ({ tool, operation }: GuidanceSelection) => JSON.stringify([t
 const userFor = (selection: GuidanceSelection) => profiles.get(profileKey(selection)) ?? { entries: [] }
 settingsApi.analysisGuidance = async (selection) => ({
   developer: {
-    instructions: "Call read_skill_first before using Analyzer-G.",
+    instructions: "Call get_help before using Analyzer-G.",
     guide: "# Analyzer-G\n\nUse get_help for the exact operation schema.\n\nPersonal preferences are advisory.",
     description: selection.operation || selection.tool || null,
   },
   user: userFor(selection),
   tools: [
-    { name: "read_skill_first", operations: [] },
     { name: "get_help", operations: [] },
     { name: "firmware_read", operations: ["get_firmware_guid_relations"] },
   ],
