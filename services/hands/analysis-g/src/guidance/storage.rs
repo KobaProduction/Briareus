@@ -7,12 +7,11 @@ pub(crate) async fn prepare(tx: &mut Transaction<'_, Postgres>) -> anyhow::Resul
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS analysis_g.guidance (
         owner_key TEXT NOT NULL CHECK (owner_key <> ''), target TEXT NOT NULL,
-        revision BIGINT NOT NULL CHECK (revision > 0),
         entries TEXT NOT NULL, PRIMARY KEY(owner_key, target));
         CREATE TABLE IF NOT EXISTS analysis_g.guidance_audit (
         changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         owner_key TEXT NOT NULL CHECK (owner_key <> ''), target TEXT NOT NULL,
-        revision BIGINT NOT NULL, entry_count INTEGER NOT NULL,
+        entry_count INTEGER NOT NULL,
         event_id BIGSERIAL PRIMARY KEY);",
     )
     .execute(&mut **tx)
@@ -29,6 +28,78 @@ pub(super) struct Repository {
 fn unavailable() -> ErrorData {
     ErrorData::internal_error("Guidance unavailable", None)
 }
+async fn read_rows(
+    pool: &PgPool,
+    actor: &Actor,
+    targets: &[String],
+) -> Result<Vec<(String, String)>, ErrorData> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target,entries FROM analysis_g.guidance
+             WHERE owner_key=$1 AND target=ANY($2::text[])",
+    )
+    .bind(&actor.key)
+    .bind(targets)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(rows)
+}
+
+async fn insert_audit(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    target: &str,
+    count: usize,
+) -> Result<(), ErrorData> {
+    sqlx::query(
+        "INSERT INTO analysis_g.guidance_audit
+            (owner_key,target,entry_count) VALUES($1,$2,$3)",
+    )
+    .bind(&actor.key)
+    .bind(target)
+    .bind(count as i32)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(())
+}
+
+async fn write_rows(
+    pool: &PgPool,
+    actor: &Actor,
+    target: &str,
+    entries: &[Item],
+) -> Result<(), ErrorData> {
+    let raw = serde_json::to_string(&entries).map_err(|_| invalid())?;
+    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
+    sqlx::query(
+        "INSERT INTO analysis_g.guidance(owner_key,target,entries)
+             VALUES ($1,$2,$3) ON CONFLICT (owner_key,target) DO UPDATE
+             SET entries=EXCLUDED.entries",
+    )
+    .bind(&actor.key)
+    .bind(target)
+    .bind(raw)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| unavailable())?;
+    insert_audit(&mut tx, actor, target, entries.len()).await?;
+    tx.commit().await.map_err(|_| unavailable())?;
+    Ok(())
+}
+
+fn decode_rows(rows: Vec<(String, String)>) -> Result<BTreeMap<String, Snapshot>, ErrorData> {
+    let mut result = BTreeMap::new();
+    for (target, raw) in rows {
+        let entries: Vec<Item> = serde_json::from_str(&raw).map_err(|_| unavailable())?;
+        if !valid(&entries) {
+            return Err(unavailable());
+        }
+        result.insert(target, Snapshot { entries });
+    }
+    Ok(result)
+}
+
 impl Repository {
     pub fn from_store(store: &Store) -> Self {
         let pool = match store {
@@ -56,78 +127,26 @@ impl Repository {
                 })
                 .collect());
         };
-        let rows: Vec<(String, i64, String)> = sqlx::query_as(
-            "SELECT target,revision,entries FROM analysis_g.guidance
-             WHERE owner_key=$1 AND target=ANY($2::text[])",
-        )
-        .bind(&actor.key)
-        .bind(targets)
-        .fetch_all(pool)
-        .await
-        .map_err(|_| unavailable())?;
-        let mut result = BTreeMap::new();
-        for (target, revision, raw) in rows {
-            let entries: Vec<Item> = serde_json::from_str(&raw).map_err(|_| unavailable())?;
-            if !valid(&entries) {
-                return Err(unavailable());
-            }
-            result.insert(target, Snapshot { revision, entries });
-        }
-        Ok(result)
+        let rows = read_rows(pool, actor, targets).await?;
+        decode_rows(rows)
     }
 
     pub async fn replace(
         &self,
         actor: &Actor,
         target: &str,
-        expected: i64,
         entries: Vec<Item>,
-    ) -> Result<Option<i64>, ErrorData> {
-        if expected < 0 || !valid(&entries) {
+    ) -> Result<(), ErrorData> {
+        if !valid(&entries) {
             return Err(invalid());
         }
-        let revision = expected.checked_add(1).ok_or_else(invalid)?;
         let Some(pool) = &self.pool else {
             let mut rows = self.fixture.lock().await;
             let key = (actor.key.clone(), target.into());
-            if rows.get(&key).map_or(0, |row| row.revision) != expected {
-                return Ok(None);
-            }
-            rows.insert(key, Snapshot { revision, entries });
-            return Ok(Some(revision));
+            rows.insert(key, Snapshot { entries });
+            return Ok(());
         };
-        let raw = serde_json::to_string(&entries).map_err(|_| invalid())?;
-        let mut tx = pool.begin().await.map_err(|_| unavailable())?;
-        let sql = if expected == 0 {
-            "INSERT INTO analysis_g.guidance(owner_key,target,revision,entries)
-             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING"
-        } else {
-            "UPDATE analysis_g.guidance SET revision=$3, entries=$4
-             WHERE owner_key=$1 AND target=$2 AND revision=$3-1"
-        };
-        let result = sqlx::query(sql)
-            .bind(&actor.key)
-            .bind(target)
-            .bind(revision)
-            .bind(raw)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| unavailable())?;
-        if result.rows_affected() != 1 {
-            return Ok(None);
-        }
-        sqlx::query(
-            "INSERT INTO analysis_g.guidance_audit
-            (owner_key,target,revision,entry_count) VALUES($1,$2,$3,$4)",
-        )
-        .bind(&actor.key)
-        .bind(target)
-        .bind(revision)
-        .bind(entries.len() as i32)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
-        tx.commit().await.map_err(|_| unavailable())?;
-        Ok(Some(revision))
+        write_rows(pool, actor, target, &entries).await?;
+        Ok(())
     }
 }

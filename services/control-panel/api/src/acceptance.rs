@@ -678,11 +678,15 @@ async fn retired_calls_routes_are_unavailable(f: &Fixture) {
 async fn guidance_requires_panel_session_and_rejects_developer_edits() {
     let f = Fixture::start().await;
     let path = "/guidance/analysis-g";
-    let update = json!({"expected_revision":0,"entries":[]});
+    let update = json!({"entries":[]});
     for method in [reqwest::Method::GET, reqwest::Method::PUT] {
         let response = f.req(method, path).json(&update).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
+    reject_developer_guidance_edits(&f, path, &update).await;
+}
+
+async fn reject_developer_guidance_edits(f: &Fixture, path: &str, update: &Value) {
     let url = format!("{}{API}{path}", f.base);
     for field in ["developer", "subject", "owner_key", "guide", "instructions"] {
         let mut bad = update.clone();

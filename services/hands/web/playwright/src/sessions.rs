@@ -103,6 +103,12 @@ impl Sessions {
         }
     }
 
+    pub async fn replace_prompt(&self, prompt: String) -> Result<Configuration, SessionError> {
+        let saved = self.store.replace_prompt(prompt).await?;
+        self.notify("policy", None, Some(saved.revision)).await;
+        Ok(saved)
+    }
+
     pub async fn replace_configuration(
         &self,
         next: Configuration,

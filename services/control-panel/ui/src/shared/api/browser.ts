@@ -87,6 +87,8 @@ export interface BrowserManagedPages { count: number; pages: BrowserManagedPage[
 export const browserManagementApi = {
   browserManagedConfiguration: (): Promise<BrowserManagedConfiguration> => request("/api/browser/sessions"),
   browserManagedRuntime: (): Promise<BrowserManagedRuntime> => request("/api/browser/sessions/runtime"),
+  saveBrowserPrompt: (prompt_english: string): Promise<BrowserManagedConfiguration> =>
+    request("/api/browser/sessions/prompt", { method: "PUT", body: jsonBody({ prompt_english }) }),
   saveBrowserManagedConfiguration: (value: BrowserManagedConfiguration): Promise<BrowserManagedConfiguration> =>
     request("/api/browser/sessions", { method: "PUT", body: jsonBody(value) }),
   saveBrowserCreationPolicy: (revision: number, enabled: boolean): Promise<BrowserManagedConfiguration> =>

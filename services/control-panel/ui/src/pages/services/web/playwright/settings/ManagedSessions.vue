@@ -97,7 +97,7 @@ async function save(): Promise<void> {
   saving.value = true
   error.value = ""
   try {
-    policy.value = await controlPanelApi.saveBrowserManagedConfiguration(policy.value)
+    policy.value = await controlPanelApi.saveBrowserPrompt(policy.value.prompt_english)
     dirty.value = false
     message.value = "managedSessions.saved"
   } catch (caught) { error.value = caught instanceof Error ? caught.message : t("managedSessions.saveFailed") }

@@ -73,13 +73,10 @@ async fn selected(app: &Admin, selection: &Selection) -> Result<(Catalog, String
     Ok((catalog, target))
 }
 
-async fn read(
-    State(app): State<Admin>,
-    headers: HeaderMap,
-    Query(selection): Query<Selection>,
-) -> Result<Json<Profile>, StatusCode> {
-    let actor = owner(&headers)?;
-    let (catalog, target) = selected(&app, &selection).await?;
+fn guidance_description(
+    catalog: &Catalog,
+    selection: &Selection,
+) -> Result<Option<String>, StatusCode> {
     let description = match selection.tool.as_deref() {
         None => None,
         Some(tool) => {
@@ -96,6 +93,17 @@ async fn read(
                 })
         }
     };
+    Ok(description)
+}
+
+async fn read(
+    State(app): State<Admin>,
+    headers: HeaderMap,
+    Query(selection): Query<Selection>,
+) -> Result<Json<Profile>, StatusCode> {
+    let actor = owner(&headers)?;
+    let (catalog, target) = selected(&app, &selection).await?;
+    let description = guidance_description(&catalog, &selection)?;
     let mut rows = app
         .guidance
         .repository
@@ -120,24 +128,16 @@ async fn update(
     Json(input): Json<UserUpdate>,
 ) -> Result<Json<Snapshot>, StatusCode> {
     let actor = owner(&headers)?;
-    if !(0..i64::MAX).contains(&input.expected_revision) || !valid(&input.entries) {
+    if !valid(&input.entries) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let (_, target) = selected(&app, &selection).await?;
-    let revision = app
-        .guidance
+    app.guidance
         .repository
-        .replace(
-            &actor,
-            &target,
-            input.expected_revision,
-            input.entries.clone(),
-        )
+        .replace(&actor, &target, input.entries.clone())
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::CONFLICT)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(Json(Snapshot {
-        revision,
         entries: input.entries,
     }))
 }

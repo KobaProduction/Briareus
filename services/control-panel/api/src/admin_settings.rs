@@ -572,7 +572,7 @@ async fn analysis_vocabulary_update(
         "management.events",
         "analysis.vocabulary.updated",
         json!({
-            "revision":saved.revision, "vocabulary":saved.vocabulary
+            "vocabulary":saved.vocabulary
         }),
     )
     .await;

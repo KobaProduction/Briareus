@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
-import { ControlPanelApiError } from "@/shared/api/error"
 import { settingsApi, type AnalysisVocabulary, type AnalysisVocabularySnapshot } from "@/shared/api/settings"
 import { panelFailure, type PanelFailure } from "@/shared/auth/errors"
 import { notifications } from "@/shared/notifications/bus"
@@ -15,17 +14,13 @@ const choice = ref<AnalysisVocabulary>("command")
 const loading = ref(true)
 const saving = ref(false)
 const error = ref<PanelFailure | null>(null)
-const revisionFresh = ref(false)
 const dirty = computed(() => owner.value !== null && choice.value !== owner.value.vocabulary)
-const canSave = computed(() => revisionFresh.value && dirty.value && !saving.value && !loading.value
+const canSave = computed(() => dirty.value && !saving.value && !loading.value
   && (error.value?.retry ?? true))
 let generation = 0
 
 function vocabularyFailure(caught: unknown, fallback: string): PanelFailure {
   const failure = panelFailure(caught)
-  if (caught instanceof ControlPanelApiError && caught.status === 409) {
-    return { ...failure, messageKey: "analyzerG.revisionConflict" }
-  }
   const generic = ["authErrors.unexpected", "authErrors.panelUnavailable"].includes(failure.messageKey)
   return generic ? { ...failure, messageKey: fallback } : failure
 }
@@ -33,14 +28,12 @@ function vocabularyFailure(caught: unknown, fallback: string): PanelFailure {
 async function load(): Promise<void> {
   const request = ++generation
   loading.value = true
-  revisionFresh.value = false
   error.value = null
   try {
     const saved = await settingsApi.analysisVocabulary()
     if (request !== generation || saving.value) return
     owner.value = saved
     choice.value = saved.vocabulary
-    revisionFresh.value = true
   } catch (caught) {
     if (request !== generation) return
     error.value = vocabularyFailure(caught, "analyzerG.unavailable")
@@ -52,18 +45,16 @@ async function load(): Promise<void> {
 async function save(): Promise<void> {
   const current = owner.value
   if (!current || !canSave.value) return
-  const revision = current.revision
   const vocabulary = choice.value
   saving.value = true
   error.value = null
   try {
-    const saved = await settingsApi.updateAnalysisVocabulary({ expected_revision: revision, vocabulary })
+    const saved = await settingsApi.updateAnalysisVocabulary({ vocabulary })
     owner.value = saved
     choice.value = saved.vocabulary
     notifications.success(String(t("analyzerG.saved")))
   } catch (caught) {
     const failure = vocabularyFailure(caught, "analyzerG.saveFailed")
-    if (failure.messageKey === "analyzerG.revisionConflict") revisionFresh.value = false
     error.value = failure
   } finally {
     saving.value = false
@@ -100,9 +91,6 @@ onMounted(() => { void load() })
           </span>
         </label>
       </fieldset>
-      <p v-if="owner" class="mt-4 text-xs text-muted-foreground">
-        {{ t("analyzerG.revision", { revision: owner.revision }) }}
-      </p>
       <div class="mt-4 flex flex-wrap gap-2">
         <Button :disabled="!canSave" @click="save">
           {{ saving ? t("analyzerG.saving") : t("analyzerG.save") }}

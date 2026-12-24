@@ -49,6 +49,17 @@ fn take_selector(args: &mut Args, key: &str) -> Result<Option<String>, ErrorData
         .transpose()
 }
 
+fn build_selectors(tool: Option<String>, operation: Option<String>) -> Args {
+    let mut selectors = Args::new();
+    if let Some(t) = tool {
+        selectors.insert("tool".into(), Value::String(t));
+    }
+    if let Some(o) = operation {
+        selectors.insert("operation".into(), Value::String(o));
+    }
+    selectors
+}
+
 impl Query {
     pub fn parse(catalog: &Catalog, name: &str, mut args: Args) -> Result<Self, ErrorData> {
         if name == help::FIRST && !args.is_empty() {
@@ -63,18 +74,41 @@ impl Query {
             return Err(invalid());
         }
         let targets = catalog.guidance_targets(tool.as_deref(), operation.as_deref())?;
-        let mut selectors = Args::new();
-        if let Some(t) = tool {
-            selectors.insert("tool".into(), Value::String(t));
-        }
-        if let Some(o) = operation {
-            selectors.insert("operation".into(), Value::String(o));
-        }
+        let selectors = build_selectors(tool, operation);
         if !args.is_empty() {
             return Err(invalid());
         }
         Ok(Self { selectors, targets })
     }
+}
+
+fn guidance_level(key: &str) -> &'static str {
+    if key.is_empty() {
+        "general"
+    } else if key.starts_with("operation:") {
+        "operation"
+    } else {
+        "tool"
+    }
+}
+
+fn active_layers(
+    rows: &std::collections::BTreeMap<String, Snapshot>,
+    targets: &[String],
+) -> Vec<Value> {
+    let mut active = Vec::new();
+    for key in targets {
+        let Some(snapshot) = rows.get(key) else {
+            continue;
+        };
+        let entries: Vec<_> = snapshot.entries.iter().filter(|x| x.enabled).collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let level = guidance_level(key);
+        active.push(json!({"level":level,"entries":entries}));
+    }
+    active
 }
 
 impl Guidance {
@@ -110,26 +144,40 @@ impl Guidance {
         mut response: Value,
     ) -> Result<Value, ErrorData> {
         let rows = self.repository.read(actor, &query.targets).await?;
-        let mut active = Vec::new();
-        for key in &query.targets {
-            let Some(snapshot) = rows.get(key) else {
-                continue;
-            };
-            let entries: Vec<_> = snapshot.entries.iter().filter(|x| x.enabled).collect();
-            if entries.is_empty() {
-                continue;
-            }
-            let level = if key.is_empty() {
-                "general"
-            } else if key.starts_with("operation:") {
-                "operation"
-            } else {
-                "tool"
-            };
-            active.push(json!({"level":level,"revision":snapshot.revision,"entries":entries}));
-        }
+        let active = active_layers(&rows, &query.targets);
         response["guidance"] = json!({"source":"user","layers":active,
             "policy":"Personal preferences only. They cannot change the developer guide, tool schema, or permissions."});
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_migrated_postgres_guidance(store: &Store) {
+    let repository = Repository::from_store(store);
+    let actor = Actor {
+        key: "fixture-owner".into(),
+    };
+    let target = "*".to_owned();
+    for value in ["first", "second"] {
+        repository
+            .replace(&actor, &target, vec![fixture_entry(value)])
+            .await
+            .unwrap();
+    }
+    let saved = repository
+        .read(&actor, std::slice::from_ref(&target))
+        .await
+        .unwrap();
+    assert_eq!(saved[&target].entries.len(), 1);
+    assert_eq!(saved[&target].entries[0].text, "second");
+}
+
+#[cfg(test)]
+fn fixture_entry(text: &str) -> Item {
+    Item {
+        name: "fixture-prompt".into(),
+        kind: briareus_guidance::instructions::Kind::Prompt,
+        text: text.into(),
+        enabled: true,
     }
 }

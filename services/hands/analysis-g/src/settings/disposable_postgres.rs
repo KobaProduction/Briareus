@@ -214,31 +214,22 @@ async fn assert_socket_only(pool: &PgPool, socket: &Path) {
     );
 }
 
-async fn expect_setting(store: &Store, revision: i64, mode: VocabularyMode) {
-    let snapshot = store.read().await.unwrap();
-    assert_eq!((snapshot.revision, snapshot.vocabulary), (revision, mode));
+async fn expect_setting(store: &Store, mode: VocabularyMode) {
+    assert_eq!(store.read().await.unwrap().vocabulary, mode);
 }
 
-async fn update_setting(store: &Store, expected_revision: i64, vocabulary: VocabularyMode) {
-    let saved = store
-        .update(Update {
-            expected_revision,
-            vocabulary,
-        })
-        .await
-        .unwrap();
+async fn update_setting(store: &Store, vocabulary: VocabularyMode) {
     assert_eq!(
-        (saved.revision, saved.vocabulary),
-        (expected_revision + 1, vocabulary)
+        store
+            .update(Update { vocabulary })
+            .await
+            .unwrap()
+            .vocabulary,
+        vocabulary
     );
 }
 
-async fn expect_invalid_revision(store: &Store, pool: &PgPool) {
-    let invalid = Update {
-        expected_revision: 0,
-        vocabulary: VocabularyMode::Command,
-    };
-    assert!(matches!(store.update(invalid).await, Err(Failure::Invalid)));
+async fn expect_invalid_vocabulary(pool: &PgPool) {
     let mut tx = pool.begin().await.unwrap();
     let rejected = sqlx::query(
         "UPDATE analysis_g.public_vocabulary SET vocabulary='invalid_fixture_value' WHERE id=1",
@@ -261,22 +252,117 @@ fn assert_check_constraint(rejected: &sqlx::Error) {
 }
 
 async fn verify_restored(pool: &PgPool, store: &Store) {
-    expect_setting(store, 2, VocabularyMode::Standard).await;
-    let stale = Update {
-        expected_revision: 1,
-        vocabulary: VocabularyMode::Command,
-    };
-    assert!(matches!(store.update(stale).await, Err(Failure::Conflict)));
-    expect_invalid_revision(store, pool).await;
-    expect_setting(store, 2, VocabularyMode::Standard).await;
-    update_setting(store, 2, VocabularyMode::Command).await;
-    expect_setting(store, 3, VocabularyMode::Command).await;
+    expect_setting(store, VocabularyMode::Standard).await;
+    update_setting(store, VocabularyMode::Command).await;
+    expect_invalid_vocabulary(pool).await;
+    expect_setting(store, VocabularyMode::Command).await;
 }
 
 async fn save_fixture_vocabulary(store: &Store) {
-    expect_setting(store, 1, VocabularyMode::Command).await;
-    update_setting(store, 1, VocabularyMode::Standard).await;
-    expect_setting(store, 2, VocabularyMode::Standard).await;
+    expect_setting(store, VocabularyMode::Command).await;
+    update_setting(store, VocabularyMode::Standard).await;
+    expect_setting(store, VocabularyMode::Standard).await;
+}
+
+const LEGACY_GUIDANCE_SCHEMA: &str = "CREATE SCHEMA analysis_g;
+             CREATE TABLE analysis_g.schema_version(version INTEGER PRIMARY KEY);
+             INSERT INTO analysis_g.schema_version VALUES(1);
+             CREATE TABLE analysis_g.public_vocabulary(
+               id INTEGER PRIMARY KEY CHECK(id=1), revision BIGINT NOT NULL CHECK(revision > 0),
+               vocabulary TEXT NOT NULL CHECK(vocabulary IN ('command','standard')));
+             INSERT INTO analysis_g.public_vocabulary VALUES(1,7,'command');
+             CREATE TABLE analysis_g.guidance(
+               owner_key TEXT NOT NULL, target TEXT NOT NULL,
+               revision BIGINT NOT NULL CHECK(revision > 0), entries TEXT NOT NULL,
+               PRIMARY KEY(owner_key,target));
+             INSERT INTO analysis_g.guidance VALUES('fixture-owner','*',4,'[]');
+             CREATE TABLE analysis_g.guidance_audit(
+               changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+               owner_key TEXT NOT NULL, target TEXT NOT NULL,
+               revision BIGINT NOT NULL, entry_count INTEGER NOT NULL,
+               event_id BIGSERIAL PRIMARY KEY);
+             INSERT INTO analysis_g.guidance_audit(owner_key,target,revision,entry_count)
+               VALUES('fixture-owner','*',4,0);";
+
+async fn seed_legacy_schema(pool: &PgPool) {
+    // Recreate the prior schema to prove an in-place, data-preserving upgrade.
+    sqlx::raw_sql(LEGACY_GUIDANCE_SCHEMA)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn assert_no_revision_columns(pool: &PgPool) {
+    for table in ["public_vocabulary", "guidance", "guidance_audit"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns
+             WHERE table_schema='analysis_g' AND table_name=$1 AND column_name='revision'",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "{table} still contains revision");
+    }
+}
+
+async fn assert_migrated_guidance(pool: &PgPool, phase: &str) {
+    let persisted: String = sqlx::query_scalar(
+        "SELECT entries FROM analysis_g.guidance WHERE owner_key='fixture-owner' AND target='*'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    if phase == "save" {
+        assert_eq!(persisted, "[]");
+    } else {
+        assert!(persisted.contains("second"));
+    }
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.guidance_audit")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(audit_count, if phase == "save" { 1 } else { 3 });
+}
+
+async fn assert_migrated_schema(pool: &PgPool, phase: &str) {
+    let version: i32 = sqlx::query_scalar("SELECT version FROM analysis_g.schema_version")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(version, 2);
+    assert_no_revision_columns(pool).await;
+    assert_migrated_guidance(pool, phase).await;
+}
+
+async fn assert_migrated_writes(pool: &PgPool, store: &Store) {
+    crate::guidance::verify_migrated_postgres_guidance(store).await;
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.guidance_audit")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(audit_count, 3);
+}
+
+async fn run_postgres_phase(phase: &str) {
+    let pool = connect_fixture(&checked_root().join("sock")).await;
+    if phase == "save" {
+        seed_legacy_schema(&pool).await;
+    }
+    prepare_postgres(&pool, VocabularyMode::Command)
+        .await
+        .unwrap();
+    assert_migrated_schema(&pool, phase).await;
+    let store = Store::Postgres(pool.clone());
+    if phase == "save" {
+        assert_migrated_writes(&pool, &store).await;
+    }
+    match phase {
+        "save" => save_fixture_vocabulary(&store).await,
+        "restore" => verify_restored(&pool, &store).await,
+        _ => panic!("unknown disposable fixture phase"),
+    }
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -285,17 +371,7 @@ async fn postgres_owner_state_worker() {
     let Ok(phase) = std::env::var(PHASE) else {
         return;
     };
-    let pool = connect_fixture(&checked_root().join("sock")).await;
-    prepare_postgres(&pool, VocabularyMode::Command)
-        .await
-        .unwrap();
-    let store = Store::Postgres(pool.clone());
-    match phase.as_str() {
-        "save" => save_fixture_vocabulary(&store).await,
-        "restore" => verify_restored(&pool, &store).await,
-        _ => panic!("unknown disposable fixture phase"),
-    }
-    pool.close().await;
+    run_postgres_phase(&phase).await;
     println!("completed disposable vocabulary phase {phase}");
 }
 

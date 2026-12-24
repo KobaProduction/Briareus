@@ -37,14 +37,9 @@ fn request(
 }
 
 async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<Json<T>, ApiError> {
-    let mut response = request.send().await.map_err(|_| ApiError::unavailable())?;
+    let response = request.send().await.map_err(|_| ApiError::unavailable())?;
     match response.status() {
         StatusCode::OK => {}
-        StatusCode::CONFLICT => {
-            return Err(ApiError::conflict(
-                "Personal guidance changed. Reload before saving.",
-            ));
-        }
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
             return Err(ApiError::validation(
                 "Invalid guidance selection or entries",
@@ -52,6 +47,13 @@ async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<Json<T>, A
         }
         _ => return Err(ApiError::unavailable()),
     }
+    let body = bounded_guidance_body(response).await?;
+    serde_json::from_slice(&body)
+        .map(Json)
+        .map_err(|_| ApiError::unavailable())
+}
+
+async fn bounded_guidance_body(mut response: reqwest::Response) -> Result<Vec<u8>, ApiError> {
     let mut body = Vec::new();
     while let Some(bytes) = response
         .chunk()
@@ -63,9 +65,7 @@ async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<Json<T>, A
         }
         body.extend_from_slice(&bytes);
     }
-    serde_json::from_slice(&body)
-        .map(Json)
-        .map_err(|_| ApiError::unavailable())
+    Ok(body)
 }
 
 pub(super) async fn read(
@@ -88,7 +88,7 @@ pub(super) async fn update(
     Query(selection): Query<Selection>,
     Input(input): Input<UserUpdate>,
 ) -> Result<Json<Snapshot>, ApiError> {
-    if input.expected_revision < 0 || !valid(&input.entries) {
+    if !valid(&input.entries) {
         return Err(ApiError::validation("Invalid personal guidance"));
     }
     send(request(&state, &principal, &selection, reqwest::Method::PUT)?.json(&input)).await

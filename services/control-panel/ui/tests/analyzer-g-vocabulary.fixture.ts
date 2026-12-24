@@ -23,31 +23,19 @@ window.fetch = async (input, init) => {
 const params = new URLSearchParams(location.search)
 const locale = params.get("lang") === "ru" ? "ru" : "en"
 type Vocabulary = "command" | "standard"
-const { ControlPanelApiError } = await import("@/shared/api/error")
 const { settingsApi } = await import("@/shared/api/settings")
 const scenario = params.get("scenario")
 let vocabulary: Vocabulary = params.get("mode") === "standard" ? "standard" : "command"
-let revision = 7
-settingsApi.analysisVocabulary = async () => ({ revision, vocabulary })
+settingsApi.analysisVocabulary = async () => ({ vocabulary })
 settingsApi.updateAnalysisVocabulary = async (update) => {
-  if (scenario !== "conflict" && scenario !== "roundtrip") {
-    throw new Error("The vocabulary fixture is read-only")
-  }
-  if (update.expected_revision !== revision || update.vocabulary === vocabulary) {
-    throw new Error("Unexpected synthetic vocabulary write")
-  }
-  if (scenario === "conflict") {
-    revision += 1 // Another simulated client saved while this page was open.
-    throw new ControlPanelApiError("Raw fixture error text", "http", 409, "conflict", "fixture-409")
-  }
+  if (scenario !== "roundtrip") throw new Error("The vocabulary fixture is read-only")
   vocabulary = update.vocabulary
-  revision += 1
-  return { revision, vocabulary }
+  return { vocabulary }
 }
 
 const profiles = new Map<string, GuidanceUser>()
 const profileKey = ({ tool, operation }: GuidanceSelection) => JSON.stringify([tool || "", operation || ""])
-const userFor = (selection: GuidanceSelection) => profiles.get(profileKey(selection)) ?? { revision: 0, entries: [] }
+const userFor = (selection: GuidanceSelection) => profiles.get(profileKey(selection)) ?? { entries: [] }
 settingsApi.analysisGuidance = async (selection) => ({
   developer: {
     instructions: "Call read_skill_first before using Analyzer-G.",
@@ -61,13 +49,8 @@ settingsApi.analysisGuidance = async (selection) => ({
     { name: "firmware_read", operations: ["get_firmware_guid_relations"] },
   ],
 })
-settingsApi.saveAnalysisGuidance = async (selection, expected, entries) => {
-  const current = userFor(selection)
-  if (expected !== current.revision || (scenario === "guidance-conflict" && expected === 0)) {
-    profiles.set(profileKey(selection), { ...current, revision: current.revision + 1 })
-    throw new ControlPanelApiError("Raw fixture conflict", "http", 409, "conflict", "fixture-409")
-  }
-  const user = { revision: expected + 1, entries: entries.map(entry => ({ ...entry })) }
+settingsApi.saveAnalysisGuidance = async (selection, entries) => {
+  const user = { entries: entries.map(entry => ({ ...entry })) }
   profiles.set(profileKey(selection), user)
   return user
 }
