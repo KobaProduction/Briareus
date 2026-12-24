@@ -90,7 +90,7 @@ try {
   assert(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview === true, "Must use isolated preview")
   await checkCompositionRoutes()
   await inspect("services/server/files", "Server", 2, "terminal", "services/server/terminal")
-  await inspect("services/ghidra/projects", "Ghidra", 2, "workers", "services/ghidra/workers")
+  await inspect("services/ghidra/projects", "Ghidra", 2, "settings", "services/ghidra/settings")
   await inspect("settings/interface", "Settings", 3, "telemetry", "settings/telemetry")
   await inspect("services/github/accounts", "GitHub", 2, "parameters", "services/github/parameters")
   await inspect("services/playwright", "Playwright", 2, "external", null)

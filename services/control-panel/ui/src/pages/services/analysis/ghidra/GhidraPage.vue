@@ -5,15 +5,15 @@ import { ghidraSection } from "@/shared/navigation/routes"
 import { useI18n } from "vue-i18n"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import GhidraProjects from "./GhidraProjects.vue"
-import GhidraWorkers from "./GhidraWorkers.vue"
+import GhidraSettings from "./GhidraSettings.vue"
 const { t } = useI18n()
 const section = computed(() => ghidraSection(navigation.path.value))
 const sections = computed(() => [
   { id: "projects", label: t("analysis.projects") },
-  { id: "workers", label: t("services.ghidraWorkers") },
+  { id: "settings", label: t("nav.settings") },
 ])
 function select(value: string): void {
-  if (value !== "projects" && value !== "workers") return
+  if (value !== "projects" && value !== "settings") return
   navigation.navigate(`services/ghidra/${value}`)
 }
 </script>
@@ -26,7 +26,7 @@ function select(value: string): void {
       @update:model-value="select"
     >
       <GhidraProjects v-if="section === 'projects'" />
-      <GhidraWorkers v-else />
+      <GhidraSettings v-else />
     </SectionTabs>
   </div>
 </template>

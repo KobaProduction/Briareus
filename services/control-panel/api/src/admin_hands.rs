@@ -1,5 +1,6 @@
 //! Explicit owner administration: a fixed set of typed operations, not a generic MCP proxy.
 mod analysis;
+mod analysis_workbench;
 mod appium;
 mod browser;
 mod browser_sessions;
@@ -13,6 +14,7 @@ use serde_json::Value;
 pub fn routes() -> Router<AdminState> {
     server::routes()
         .merge(analysis::routes())
+        .merge(analysis_workbench::routes())
         .merge(browser::routes())
         .merge(browser_sessions::routes())
         .merge(appium::routes())

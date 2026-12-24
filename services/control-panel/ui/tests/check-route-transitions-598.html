@@ -9,7 +9,7 @@ function check(v,m){if(!v)throw Error(m)}
 async function until(test,message){for(let i=0;i<80;i++){if(test())return;await sleep(50)}throw Error(message+" at "+hash())}
 async function run(name,fn){try{await fn();pass.push(name);result.textContent+="\nPASS "+name}catch(e){fail.push(name);result.textContent+="\nFAIL "+name+": "+e.message}}
 async function route(path){frame.contentWindow.location.hash=path;await until(()=>hash()==="#"+path,"Hash mismatch");await sleep(110)}
-function tabs(label){const list=[...doc().querySelectorAll('[role="tablist"]')].find(x=>x.getAttribute("aria-label")===label);check(list,"Missing "+label+" tablist");return [...list.querySelectorAll('[role="tab"]')]}
+function tabs(label){const list=[...doc().querySelectorAll('[role="tablist"]')].find(x=>x.getAttribute("aria-label")===label);return list?[...list.querySelectorAll('[role="tab"]')]:[]}
 async function tabHistory(from,label,next,to){
  await route("dashboard");await until(()=>doc().querySelector(".app-main h1"),"Dashboard missing");
  await route(from);await until(()=>tabs(label).some(x=>x.getAttribute("aria-selected")==="true"),"Initial tab missing");
@@ -59,7 +59,7 @@ try{
  check(frame.contentWindow.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__?.preview===true,"Not isolated preview");
  await run("Dashboard / Calls / Back / Forward / Connections",core);
  await run("Settings section Back / Forward",()=>tabHistory("settings/interface","Settings","Telemetry","settings/telemetry"));
- await run("Ghidra section Back / Forward",()=>tabHistory("services/ghidra/projects","Ghidra","Workers","services/ghidra/workers"));
+ await run("Ghidra section Back / Forward",()=>tabHistory("services/ghidra/projects","Ghidra","Settings","services/ghidra/settings"));
  await run("Preview has no authenticated account switch",async()=>{await route("dashboard");check(!doc().querySelector('[aria-label="Switch account"]'),"Preview offers live SSO redirect")});
  await run("Available/unavailable provider deep links",providers);
  for(const width of [320,390,768,1280])await run("Sidebar focus and horizontal fit "+width+"px",()=>shell(width));
@@ -71,7 +71,7 @@ try{
   check(!doc().documentElement.classList.contains("dark"),"Light theme not restored");
   check(doc().documentElement.lang==="ru","Russian locale not restored");
   await tabHistory("settings/interface","Настройки","Телеметрия","settings/telemetry");
-  await tabHistory("services/ghidra/projects","Ghidra","Рабочие процессы","services/ghidra/workers");
+  await tabHistory("services/ghidra/projects","Ghidra","Настройки","services/ghidra/settings");
  });
  document.title=fail.length?"FAIL — Route history":"PASS — Route history";
  result.textContent+="\nRESULT "+pass.length+" pass; "+fail.length+" fail";

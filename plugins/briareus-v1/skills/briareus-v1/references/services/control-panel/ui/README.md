@@ -643,3 +643,25 @@ again through ZITADEL. An old `management_admin` session is not an identity
 mapping, even when the display username matches. Backend account/config/audit
 rows and encryption/signing keys remain preserved; reauthentication does not
 authorize database reset or a live rollout. Telemetry uses the same session-bound request context as other API requests; a Beacon cannot supply that required header.
+
+### Ghidra project workbench (local V1 development)
+
+Ghidra has two operator sections: **Projects** and **Settings**. Projects hosts
+an inline, full-width workbench for an active Ghidra project and its loaded
+programs. It includes a paginated function inventory, an in-page function
+explorer, native pseudo-C inspection, signature and variable inspection,
+function/variable renaming, prototype/variable type edits, label creation and
+explicit program save. Settings owns the analysis idle timeout and Ghidra
+worker administration. The former `/services/ghidra/workers` deep link
+continues to resolve to Settings; new navigation uses
+`/services/ghidra/settings`.
+
+The workbench uses the authenticated Control Panel API's fixed, typed
+`/api/analysis/projects/{id}/program/*` routes, which delegate to Analyzer-G's
+published vocabulary-specific owner families. It does not expose a generic
+MCP proxy or write to native project storage itself. Pseudo-C is generated
+output, not editable C source. The UI's unsaved indicator tracks successful
+mutations made through this workbench only; it is not an authoritative
+cross-client dirty-state indicator. Native write policy and durable save
+remain with Ghidra. Browser/real-provider round-trip acceptance is required
+before treating this editor as production-ready.

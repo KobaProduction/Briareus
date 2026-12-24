@@ -24,8 +24,8 @@ export function providerSection(path: string, parameters: boolean): "accounts" |
   return parameters && path.split("/")[2] === "parameters" ? "parameters" : "accounts"
 }
 
-export function ghidraSection(path: string): "projects" | "workers" {
-  return path.split("/")[2] === "workers" ? "workers" : "projects"
+export function ghidraSection(path: string): "projects" | "settings" {
+  return ["workers", "settings"].includes(path.split("/")[2] ?? "") ? "settings" : "projects"
 }
 
 export function providerSectionPath(provider: string, section: string): string {
