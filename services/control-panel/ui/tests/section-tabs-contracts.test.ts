@@ -37,7 +37,7 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
 
   const consumers: Array<[string, string[]]> = [
     ["pages/services/infrastructure/server/ServerPage.vue", ["FilesPage", "TerminalPage", "CachePage"]],
-    ["pages/services/analysis/ghidra/GhidraPage.vue", ["GhidraProjects", "GhidraWorkers"]],
+    ["pages/services/analysis/ghidra/GhidraPage.vue", ["GhidraProjects", "GhidraSettings"]],
     ["pages/services/web/playwright/PlaywrightPage.vue", ["BrowserOperator", "ManagedSessions"]],
     ["pages/settings/SettingsPage.vue", ["InterfaceSettingsPanel", "TelemetryPanel"]],
     ["widgets/provider-configuration/ProviderConfiguration.vue", ["AccountsPanel", "VcsPolicyPanel", "GrafanaPolicyPanel", "SignozPolicyPanel"]],

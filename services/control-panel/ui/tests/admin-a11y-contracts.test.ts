@@ -71,14 +71,15 @@ describe("shared admin accessibility contract (#598)", () => {
     expect(en.browser.addressBar).toBeTruthy()
   })
 
-  test("worker toggle uses the shared Reka Switch and identifies its worker", () => {
-    const source = template("pages/services/analysis/ghidra/GhidraProjects.vue")
-    const checkedSwitch = elements(source, "Switch").find(node => boundValue(node, "model-value") === "record.enabled !== false")
-    expect(checkedSwitch).toBeTruthy()
-    expect(attribute(checkedSwitch!, "aria-label")).toBe(true)
-    expect(source).toContain("@update:model-value=")
-    const file = readFileSync(fileURLToPath(new URL("../src/pages/services/analysis/ghidra/GhidraProjects.vue", import.meta.url)), "utf8")
-    expect(file).toContain('import Switch from "@/shared/ui/Switch.vue"')
+  test("Ghidra worker actions remain in Settings with guarded controls", () => {
+    const source = template("pages/services/analysis/ghidra/GhidraWorkers.vue")
+    const buttons = elements(source, "Button")
+    expect(buttons.length).toBeGreaterThanOrEqual(4)
+    expect(source).toContain("ghidraBusy !== null")
+    expect(source).toContain("runGhidra(Number(worker.worker_index), 'stop')")
+    expect(source).toContain("runGhidra(Number(worker.worker_index), 'start')")
+    const settings = template("pages/services/analysis/ghidra/GhidraSettings.vue")
+    expect(elements(settings, "GhidraWorkers")).toHaveLength(1)
   })
 
   test("native file picker announces the action, without changing upload API", () => {

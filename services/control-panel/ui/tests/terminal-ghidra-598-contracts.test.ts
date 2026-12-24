@@ -11,10 +11,12 @@ function component(path: string): string {
 }
 const terminal = component("infrastructure/server/ServerTerminalPage.vue")
 const ghidra = component("analysis/ghidra/GhidraProjects.vue")
+const ghidraSettings = component("analysis/ghidra/GhidraSettings.vue")
+const ghidraWorkers = component("analysis/ghidra/GhidraWorkers.vue")
 
 describe("Terminal/Ghidra administration live locale and write states (#598)", () => {
-  test("both table column sets track locale changes rather than setup-time translation", () => {
-    for (const [source, names] of [[terminal, ["workspaceColumns", "jobColumns"]], [ghidra, ["projectColumns", "workerColumns"]]] as const) {
+  test("terminal and Ghidra project table columns track locale changes", () => {
+    for (const [source, names] of [[terminal, ["workspaceColumns", "jobColumns"]], [ghidra, ["projectColumns"]]] as const) {
       for (const name of names) {
         expect(source).toContain(`const ${name} = computed(() => [`)
         expect(source).not.toContain(`const ${name} = [`)
@@ -40,8 +42,10 @@ describe("Terminal/Ghidra administration live locale and write states (#598)", (
     expect(ghidra).toContain('v-model="projectName"')
     expect(ghidra).toContain(':disabled="creating"')
     expect(ghidra).not.toContain('v-model:open="createOpen"')
-    expect(ghidra).toContain('generation === policyGeneration && !savingPolicy.value')
-    expect(ghidra).toContain('v-if="policyError" role="alert"')
+    expect(ghidraSettings).toContain('v-if="error" role="alert"')
+    expect(ghidraSettings).toContain('if (!settings.value || busy.value) return')
+    expect(ghidraSettings).toContain("<GhidraWorkers />")
+    expect(ghidraWorkers).toContain("if (ghidraBusy.value !== null) return")
     expect(ghidra).toContain('v-if="error" role="alert"')
   })
   test("both locales include all introduced fallback errors", () => {
