@@ -72,32 +72,22 @@ fn project_semantic_result(mut result: CallToolResult) -> Result<CallToolResult,
     Ok(result)
 }
 
-fn explain_unopened_program(result: &mut CallToolResult, args: &serde_json::Map<String, Value>) {
-    if result.is_error != Some(true) {
-        return;
-    }
-    let (Some(program), Some(project_id)) = (
-        args.get("program").and_then(Value::as_str),
-        args.get("project_id").and_then(Value::as_str),
-    ) else {
-        return;
-    };
-    for content in &mut result.content {
-        let Some(text) = content.as_text() else {
-            continue;
-        };
-        if !text.text.contains("Program not found:") {
-            continue;
-        }
-        *content = ContentBlock::text(missing_program_message(&text.text, program, project_id));
-    }
+fn missing_program(result: &CallToolResult) -> bool {
+    result.is_error == Some(true)
+        && result.content.iter().any(|content| {
+            content
+                .as_text()
+                .is_some_and(|text| text.text.contains("Program not found:"))
+        })
 }
 
-fn missing_program_message(original: &str, program: &str, project_id: &str) -> String {
-    format!(
-        "{}. Program '{}' is not open in project '{}'; the saved file may still exist. Call project_read(operation=list_project_files, project_id='{}', folder=<saved folder>), then program_session(operation=load_project_program, project_id='{}', path=<exact returned path>). Retry the original read. Never import or reanalyze automatically.",
-        original, program, project_id, project_id, project_id
-    )
+fn append_program_state(result: &mut CallToolResult, state: Value, mode: VocabularyMode) {
+    let family = crate::families::name("program_session", mode);
+    let operation = crate::families::operation("open_program", mode);
+    result.content.push(ContentBlock::text(format!(
+        "Program is not open. Open programs: {}. To open a saved program, use {} (operation={}) with its project path.",
+        state, family, operation
+    )));
 }
 
 fn project_result_for_entry(
@@ -180,8 +170,26 @@ impl Analyzer {
         }
         let native_call = CallToolRequestParams::new(native_name).with_arguments(native_args);
         let mut result = self.backend.call(connection, native_call).await?;
-        explain_unopened_program(&mut result, &args);
+        self.enrich_program_error(connection, &mut result, entry.mode)
+            .await;
         project_result_for_entry(entry, result)
+    }
+
+    async fn enrich_program_error(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        result: &mut CallToolResult,
+        mode: VocabularyMode,
+    ) {
+        if !missing_program(result) {
+            return;
+        }
+        let call = CallToolRequestParams::new("list_open_programs");
+        if let Ok(state) = self.backend.call(connection, call).await
+            && let Some(data) = state.structured_content
+        {
+            append_program_state(result, data, mode);
+        }
     }
 
     async fn resolve_guidance(
