@@ -54,7 +54,6 @@ const ANALYSIS_TOOL_NAME_ALIASES: &[(&str, &str)] = &[
         "measure_action_documentation",
     ),
     ("open_program", "open_project_program"),
-    ("load_program_from_project", "load_project_program"),
     ("list_open_programs", "list_active_programs"),
     ("run_analysis", "refresh_program_behavior"),
     ("reanalyze", "rebuild_program_behavior"),

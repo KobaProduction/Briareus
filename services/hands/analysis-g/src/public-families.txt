@@ -152,7 +152,6 @@ list_scripts script_source
 list_segments program_read
 list_shadowed_globals program_memory_read
 list_strings program_memory_read
-load_program_from_project program_session
 merge_program_documentation documentation_write
 modify_struct_field type_edit
 move_data_type_to_category type_edit

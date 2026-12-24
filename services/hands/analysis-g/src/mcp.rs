@@ -85,7 +85,7 @@ fn append_program_state(result: &mut CallToolResult, state: Value, mode: Vocabul
     let family = crate::families::name("program_session", mode);
     let operation = crate::families::operation("open_program", mode);
     result.content.push(ContentBlock::text(format!(
-        "Program is not open. Open programs: {}. To open a saved program, use {} (operation={}) with its project path.",
+        "Program not open. Active programs: {}. Open a saved path using {} (operation={}).",
         state, family, operation
     )));
 }
@@ -185,10 +185,15 @@ impl Analyzer {
             return;
         }
         let call = CallToolRequestParams::new("list_open_programs");
-        if let Ok(state) = self.backend.call(connection, call).await
-            && let Some(data) = state.structured_content
-        {
-            append_program_state(result, data, mode);
+        match self.backend.call(connection, call).await {
+            Ok(state) if state.is_error != Some(true) => {
+                if let Some(data) = state.structured_content {
+                    append_program_state(result, data, mode);
+                }
+            }
+            _ => result
+                .content
+                .push(ContentBlock::text("Active program state unavailable")),
         }
     }
 
