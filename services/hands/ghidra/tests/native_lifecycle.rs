@@ -450,3 +450,21 @@ async fn graceful_shutdown_saves_known_sessions_without_closing_failed_save() {
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
     server.abort();
 }
+
+#[tokio::test]
+async fn expired_shutdown_budget_never_claims_an_active_project_was_saved() {
+    let (_directory, state, pool, server) = setup(false).await;
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    let receipt = pool
+        .shutdown_sessions_until(tokio::time::Instant::now())
+        .await;
+    assert_eq!(receipt["complete"], false);
+    assert_eq!(
+        receipt["incomplete"][0]["reason"],
+        "shutdown_deadline_exceeded"
+    );
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    assert_eq!(state.project.lock().await.as_deref(), Some("sample"));
+    server.abort();
+}

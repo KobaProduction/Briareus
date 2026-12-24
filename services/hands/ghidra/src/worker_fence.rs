@@ -313,6 +313,33 @@ impl WorkerFence {
         }
     }
 
+    /// A persisted operation must remain fenced, but need not disable other workers.
+    /// Expose bounded, non-secret journal evidence to agents without clearing it.
+    pub(crate) fn pending_diagnostic(&self) -> Result<Option<Value>, EngineError> {
+        let inner = self.inner.lock().map_err(|_| error())?;
+        if inner.failed {
+            return Err(error());
+        }
+        Ok(inner.pending.as_ref().map(|pending| match pending {
+            Pending::Http { method, path, pid } => json!({
+                "kind": "http", "method": method, "path": path, "previous_pid": pid,
+                "outcome": "unknown"
+            }),
+            Pending::Control { action, before, .. } => json!({
+                "kind": "control", "action": action, "previous_pid": before,
+                "outcome": "unknown"
+            }),
+        }))
+    }
+
+    pub(crate) fn has_pending_operation(&self) -> Result<bool, EngineError> {
+        let inner = self.inner.lock().map_err(|_| error())?;
+        if inner.failed {
+            return Err(error());
+        }
+        Ok(inner.pending.is_some())
+    }
+
     pub(crate) fn ensure_ready(&self) -> Result<(), EngineError> {
         let inner = self.inner.lock().map_err(|_| error())?;
         if inner.failed {

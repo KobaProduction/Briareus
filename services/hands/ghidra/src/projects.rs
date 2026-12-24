@@ -612,10 +612,18 @@ impl ProjectPool {
     ) -> Result<Vec<crate::engine::NativeSchema>, EngineError> {
         let mut probes = tokio::task::JoinSet::new();
         for worker in self.workers.iter() {
+            if worker.engine.has_pending_operation()? {
+                continue;
+            }
             let engine = worker.engine.clone();
             probes.spawn(async move { engine.probe_schema().await });
         }
-        let mut schemas = Vec::with_capacity(self.workers.len());
+        if probes.is_empty() {
+            return Err(EngineError::Rejected(
+                "No verified Ghidra worker is available".into(),
+            ));
+        }
+        let mut schemas = Vec::with_capacity(probes.len());
         while let Some(result) = probes.join_next().await {
             schemas.push(result.map_err(|_| EngineError::InvalidResponse)??);
         }
@@ -693,8 +701,22 @@ impl ProjectPool {
 
     async fn verify_idle_workers(&self) -> Result<(), EngineError> {
         let _allocation = self.allocation.lock().await;
-        for worker in self.workers.iter() {
+        let mut available = 0;
+        for (index, worker) in self.workers.iter().enumerate() {
+            if worker.engine.has_pending_operation()? {
+                // Preserve the durable fence and exclude this worker from routing.
+                // An operator must explicitly reconcile the unknown native outcome.
+                *worker.state.lock().await = Slot::Uncertain;
+                eprintln!("Ghidra worker {index} quarantined: unresolved durable operation");
+                continue;
+            }
             self.verified_idle_worker(worker).await?;
+            available += 1;
+        }
+        if available == 0 {
+            return Err(EngineError::Rejected(
+                "No verified Ghidra worker is available".into(),
+            ));
         }
         Ok(())
     }
@@ -1052,7 +1074,7 @@ impl ProjectPool {
             }
         }
         Err(EngineError::Rejected(
-            "No idle eligible worker could open this project; call list_projects first".into(),
+            "No idle eligible worker could open this project; call list_projects and inspect workers[].error_code, recovery_required, and pending_operation. Do not retry an unresolved native operation.".into(),
         ))
     }
 
@@ -1169,8 +1191,22 @@ impl ProjectPool {
                 Ok(state)=>match &*state{Slot::Idle=>("idle",false),Slot::Active(_)=>("active",false),Slot::Uncertain|Slot::IdleUnavailable=>("uncertain",false)},
                 Err(_)=>("busy",true),
             };
+            let pending = worker.engine.pending_diagnostic();
+            let recovery_required = pending.as_ref().is_ok_and(Option::is_some);
+            let diagnostic = if recovery_required {
+                Some("unresolved_durable_operation")
+            } else if pending.is_err() {
+                Some("worker_journal_unreadable")
+            } else if session == "uncertain" {
+                Some("worker_session_uncertain")
+            } else {
+                None
+            };
             json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
                 "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
+                "recovery_required":recovery_required,"error_code":diagnostic,
+                "pending_operation":pending.ok().flatten(),
+                "operator_action":if recovery_required {Some("Inspect the native save/job outcome; use explicit supervisor recovery only after preserving unsaved analysis. Do not retry the native operation.")} else {None},
                 "running":running,"in_flight":usize::from(running),"queued":0})
         }).collect()
     }
@@ -1279,18 +1315,32 @@ impl ProjectPool {
             "incomplete":incomplete})
     }
 
-    /// Shutdown never interrupts jobs or uncertain requests.
+    /// Shutdown never claims a timed-out save succeeded. A cancelled native
+    /// request retains its durable fence for explicit operator reconciliation.
     pub async fn shutdown_sessions(&self) -> Value {
+        self.shutdown_sessions_until(tokio::time::Instant::now() + Duration::from_secs(165))
+            .await
+    }
+
+    pub async fn shutdown_sessions_until(&self, deadline: tokio::time::Instant) -> Value {
         let Ok(_allocation) = self.lifecycle() else {
             return json!({"complete":false,"reason":"routing busy"});
         };
         let mut closed = Vec::new();
         let mut incomplete = Vec::new();
         for (index, worker) in self.workers.iter().enumerate() {
-            match self.shutdown_worker(index, worker).await {
-                Ok(Some(index)) => closed.push(index),
-                Ok(None) => {}
-                Err(reason) => incomplete.push(json!({"worker_index":index,"reason":reason})),
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                incomplete
+                    .push(json!({"worker_index":index,"reason":"shutdown_deadline_exceeded"}));
+                continue;
+            }
+            match tokio::time::timeout(remaining, self.shutdown_worker(index, worker)).await {
+                Ok(Ok(Some(index))) => closed.push(index),
+                Ok(Ok(None)) => {}
+                Ok(Err(reason)) => incomplete.push(json!({"worker_index":index,"reason":reason})),
+                Err(_) => incomplete
+                    .push(json!({"worker_index":index,"reason":"shutdown_deadline_exceeded"})),
             }
         }
         Self::session_shutdown_result(closed, incomplete)
@@ -1298,7 +1348,18 @@ impl ProjectPool {
 
     pub async fn workers(&self) -> Value {
         let routes = self.routes.lock().await;
-        json!({"workers":self.worker_status(&routes),"worker_count":self.workers.len()})
+        let workers = self.worker_status(&routes);
+        let recovery_required = workers
+            .iter()
+            .filter(|worker| worker["recovery_required"] == true)
+            .count();
+        let uncertain = workers
+            .iter()
+            .filter(|worker| worker["state"] == "uncertain")
+            .count();
+        json!({"workers":workers,"worker_count":self.workers.len(),
+            "degraded":uncertain > 0,"uncertain_workers":uncertain,
+            "recovery_required_workers":recovery_required})
     }
 
     async fn reconcile_idle_slots(&self) -> Result<(), EngineError> {

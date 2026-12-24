@@ -208,6 +208,20 @@ impl Engine {
         Ok(self)
     }
 
+    /// Read-only startup classification; does not clear or replay the journal.
+    pub fn pending_diagnostic(&self) -> Result<Option<Value>, EngineError> {
+        match &self.fence {
+            Some(fence) => fence.pending_diagnostic(),
+            None => Ok(None),
+        }
+    }
+
+    pub fn has_pending_operation(&self) -> Result<bool, EngineError> {
+        self.fence
+            .as_ref()
+            .map_or(Ok(false), |fence| fence.has_pending_operation())
+    }
+
     pub fn ensure_worker_ready(&self) -> Result<(), EngineError> {
         if let Some(fence) = &self.fence {
             fence.ensure_ready()?;
@@ -404,7 +418,7 @@ impl Engine {
 
     /// Metadata-only probe. The fixed schema endpoint cannot mutate a
     /// program. Discovery must not occupy or clear a durable operation fence.
-    pub(crate) async fn probe_schema(&self) -> Result<NativeSchema, EngineError> {
+    pub async fn probe_schema(&self) -> Result<NativeSchema, EngineError> {
         let response = self
             .request_unfenced(NativeCall::get(
                 "/mcp/schema",

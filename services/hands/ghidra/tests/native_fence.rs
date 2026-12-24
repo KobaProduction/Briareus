@@ -6,6 +6,7 @@ use axum::{
 };
 use briareus_ghidra::{
     engine::{Engine, EngineError},
+    projects::ProjectPool,
     supervisor::Supervisor,
 };
 use reqwest::Method;
@@ -49,6 +50,7 @@ async fn mock_native_worker(state: Arc<Fixture>) -> (String, tokio::task::JoinHa
             "/get_project_info",
             get(|| async { Json(json!({"has_project":false})) }),
         )
+        .route("/mcp/schema", get(|| async { Json(json!({"tools": []})) }))
         .route("/mutate", post(fixture_mutation))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -259,5 +261,57 @@ async fn persisted_supervisor_command_is_reconciled_without_replay() {
     let reopened = engine(dir.path(), &url);
     assert!(fifo.buffer().is_empty());
     reconcile_persisted_command(&reopened, dir.path()).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn unresolved_worker_is_quarantined_without_disabling_healthy_worker() {
+    let (dir, state, url, server) = setup().await;
+    let first = engine(dir.path(), &url);
+    let marker = dir.path().join("analyzer-worker-0.json");
+    interrupt_mutation(&first, &state, &marker).await;
+    drop(first);
+    let blocked = engine(dir.path(), &url);
+    assert!(blocked.has_pending_operation().unwrap());
+    assert!(
+        blocked.schema().await.is_err(),
+        "fenced native requests remain blocked"
+    );
+    assert!(
+        blocked.probe_schema().await.is_ok(),
+        "metadata-only schema remains available"
+    );
+
+    let other_state = Arc::new(Fixture {
+        calls: AtomicUsize::new(0),
+        started: Notify::new(),
+        release: Notify::new(),
+    });
+    let (other_url, other_server) = mock_native_worker(other_state).await;
+    let healthy = Engine::new(&other_url, "", &[]).unwrap();
+    let pool = ProjectPool::connect(vec![blocked.clone(), healthy.clone()])
+        .await
+        .expect("one unresolved worker must not prevent pool startup");
+    assert!(
+        marker.exists(),
+        "startup must retain the durable operation journal"
+    );
+    assert!(blocked.ensure_worker_ready().is_err());
+    assert_clean_read_does_not_leave_fence(&healthy, &dir.path().join("healthy-no-journal")).await;
+    drop(pool);
+    server.abort();
+    other_server.abort();
+}
+
+#[tokio::test]
+async fn unresolved_only_worker_still_prevents_false_ready_pool() {
+    let (dir, state, url, server) = setup().await;
+    let first = engine(dir.path(), &url);
+    let marker = dir.path().join("analyzer-worker-0.json");
+    interrupt_mutation(&first, &state, &marker).await;
+    drop(first);
+    let blocked = engine(dir.path(), &url);
+    assert!(ProjectPool::connect(vec![blocked]).await.is_err());
+    assert!(marker.exists(), "failure must not clear the journal");
     server.abort();
 }

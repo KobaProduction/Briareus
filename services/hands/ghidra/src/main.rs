@@ -177,9 +177,16 @@ async fn recover_if_requested(
 }
 
 fn verify_ready(engines: &[Engine], jobs: Option<&Jobs>) -> anyhow::Result<()> {
-    for engine in engines {
+    let mut available = 0;
+    for (index, engine) in engines.iter().enumerate() {
+        if engine.has_pending_operation()? {
+            eprintln!("Ghidra worker {index} has an unresolved durable operation; quarantining");
+            continue;
+        }
         engine.ensure_worker_ready()?;
+        available += 1;
     }
+    ensure!(available > 0, "No verified Ghidra worker is available");
     if let Some(jobs) = jobs {
         jobs.reconcile_restart()?;
     }
@@ -245,19 +252,13 @@ impl OwnerServices {
         }
     }
 
-    async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
-        verify_ready(&self.engines, self.jobs.as_ref())?;
-        let catalog =
-            agreed_catalog(&self.engines, self.catalog_runtime(config.allow_scripts)).await?;
-        let projects = ProjectPool::connect_with_storage(self.engines, self.storage).await?;
-        let telemetry = start_telemetry(&config).await?;
-        let lifecycle = IdleLifecycle::new(
-            projects.clone(),
-            telemetry.clone(),
-            self.settings.as_ref(),
-            self.jobs.clone(),
-        );
-        let handler = Ghidra {
+    fn into_handler(
+        self,
+        projects: ProjectPool,
+        catalog: LiveCatalog,
+        telemetry: Telemetry,
+    ) -> Ghidra {
+        Ghidra {
             catalog,
             projects,
             transfers: self.transfers,
@@ -265,7 +266,23 @@ impl OwnerServices {
             session_settings: self.settings,
             jobs: self.jobs,
             telemetry,
-        };
+        }
+    }
+
+    async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
+        verify_ready(&self.engines, self.jobs.as_ref())?;
+        let catalog =
+            agreed_catalog(&self.engines, self.catalog_runtime(config.allow_scripts)).await?;
+        let projects =
+            ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
+        let telemetry = start_telemetry(&config).await?;
+        let lifecycle = IdleLifecycle::new(
+            projects.clone(),
+            telemetry.clone(),
+            self.settings.as_ref(),
+            self.jobs.clone(),
+        );
+        let handler = self.into_handler(projects, catalog, telemetry);
         Ok(ReadyService::new(config, handler, lifecycle))
     }
 }
@@ -279,10 +296,19 @@ async fn agreed_catalog(
     engines: &[Engine],
     runtime: CatalogRuntime,
 ) -> anyhow::Result<LiveCatalog> {
-    let catalog = runtime.build(engines[0].schema().await?)?;
-    // Require one agreed contract before initial publication.
-    for engine in &engines[1..] {
-        let other = runtime.build(engine.schema().await?)?;
+    let mut schemas = Vec::new();
+    for engine in engines {
+        if !engine.has_pending_operation()? {
+            schemas.push(engine.probe_schema().await?);
+        }
+    }
+    let mut schemas = schemas.into_iter();
+    let first = schemas
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("No verified Ghidra worker is available"))?;
+    let catalog = runtime.build(first)?;
+    for schema in schemas {
+        let other = runtime.build(schema)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
     }
     Ok(LiveCatalog::new(catalog, runtime))
@@ -351,20 +377,36 @@ impl IdleLifecycle {
     }
 
     async fn shutdown(self) {
+        // Docker grants three minutes. Reserve 15 seconds for teardown and
+        // never allow the job drain plus native saves to exceed that window.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(165);
         let _ = self.idle_stop.send(true);
-        if let Some(task) = self.idle_task {
+        if let Some(mut task) = self.idle_task
+            && tokio::time::timeout(Duration::from_secs(5), &mut task)
+                .await
+                .is_err()
+        {
+            task.abort(); // Unknown native outcomes retain their durable fences.
             let _ = task.await;
         }
-        if let Some(jobs) = self.jobs
-            && let Err(error) = jobs.drain_for_shutdown(Duration::from_secs(120)).await
-        {
-            eprintln!("Ghidra managed jobs did not finish during shutdown: {error}");
-        }
-        let shutdown = self.projects.shutdown_sessions().await;
+        drain_jobs_for_shutdown(self.jobs, deadline).await;
+        let shutdown = self.projects.shutdown_sessions_until(deadline).await;
         if shutdown["complete"] != true {
             eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
         }
         let _ = tokio::task::spawn_blocking(move || self.telemetry.shutdown()).await;
+    }
+}
+
+async fn drain_jobs_for_shutdown(jobs: Option<Jobs>, deadline: tokio::time::Instant) {
+    if let Some(jobs) = jobs {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let budget = remaining
+            .saturating_sub(Duration::from_secs(65))
+            .min(Duration::from_secs(90));
+        if let Err(error) = jobs.drain_for_shutdown(budget).await {
+            eprintln!("Ghidra managed jobs did not finish during shutdown: {error}");
+        }
     }
 }
 
