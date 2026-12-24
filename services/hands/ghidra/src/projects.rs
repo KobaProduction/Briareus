@@ -69,6 +69,8 @@ struct PendingControl {
     was_enabled: bool,
 }
 
+type RenameInputs<'a, 'b, 'c, 'd> = (&'a Worker, &'b StorageTarget<'d>, &'c Project, String);
+
 struct Worker {
     engine: Engine,
     state: Mutex<Slot>,
@@ -241,25 +243,28 @@ impl ProjectLease<'_> {
         let mut flags = WorkerFeatures::default();
         if let Ok(schema) = self.engine.probe_schema().await {
             for tool in schema.tools.iter().filter(|t| t.method == "GET") {
-                let has = |name, kind| {
-                    tool.params
-                        .iter()
-                        .any(|p| p.name == name && p.kind == kind && p.source == "query")
-                };
-                match tool.path.as_str() {
-                    "/decompile_function" => {
-                        flags.structured_export =
-                            has("functions", "string") && has("structured", "boolean")
-                    }
-                    "/verify_firmware_evidence" => {
-                        flags.parallel_readback = tool.params.len() == 1 && has("program", "string")
-                    }
-                    _ => {}
-                }
+                Self::update_features(&mut flags, tool);
             }
         }
         self.features = Some(flags);
         flags
+    }
+
+    fn update_features(flags: &mut WorkerFeatures, tool: &crate::engine::NativeTool) {
+        let has = |name, kind| {
+            tool.params
+                .iter()
+                .any(|p| p.name == name && p.kind == kind && p.source == "query")
+        };
+        match tool.path.as_str() {
+            "/decompile_function" => {
+                flags.structured_export = has("functions", "string") && has("structured", "boolean")
+            }
+            "/verify_firmware_evidence" => {
+                flags.parallel_readback = tool.params.len() == 1 && has("program", "string")
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn confirmed(&self) -> bool {
@@ -703,11 +708,7 @@ impl ProjectPool {
         let _allocation = self.allocation.lock().await;
         let mut available = 0;
         for (index, worker) in self.workers.iter().enumerate() {
-            if worker.engine.has_pending_operation()? {
-                // Preserve the durable fence and exclude this worker from routing.
-                // An operator must explicitly reconcile the unknown native outcome.
-                *worker.state.lock().await = Slot::Uncertain;
-                eprintln!("Ghidra worker {index} quarantined: unresolved durable operation");
+            if self.pending_worker_fenced(index, worker).await? {
                 continue;
             }
             self.verified_idle_worker(worker).await?;
@@ -719,6 +720,19 @@ impl ProjectPool {
             ));
         }
         Ok(())
+    }
+
+    async fn pending_worker_fenced(
+        &self,
+        index: usize,
+        worker: &Worker,
+    ) -> Result<bool, EngineError> {
+        if !worker.engine.has_pending_operation()? {
+            return Ok(false);
+        }
+        *worker.state.lock().await = Slot::Uncertain;
+        eprintln!("Ghidra worker {index} quarantined: unresolved durable operation");
+        Ok(true)
     }
 
     async fn checked_read(
@@ -1127,9 +1141,9 @@ impl ProjectPool {
     pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
         let index = self.assigned_worker(id).await?;
         let worker = &self.workers[index];
-        let mut state = worker.state.try_lock().map_err(|_| {
-            EngineError::CallerRejected("Project is busy; no request queued".into())
-        })?;
+        // Direct operations wait for the project's exclusive worker; cancellation
+        // while waiting drops the future without dispatching a native request.
+        let mut state = worker.state.lock().await;
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
@@ -1185,30 +1199,54 @@ impl ProjectPool {
     }
 
     fn worker_status(&self, routes: &Routes) -> Vec<Value> {
-        self.workers.iter().enumerate().map(|(index,worker)|{
-            let project_id=routes.assignments.iter().find_map(|(id,slot)|(*slot==index).then_some(id));
-            let (session,running)=match worker.state.try_lock(){
-                Ok(state)=>match &*state{Slot::Idle=>("idle",false),Slot::Active(_)=>("active",false),Slot::Uncertain|Slot::IdleUnavailable=>("uncertain",false)},
-                Err(_)=>("busy",true),
-            };
-            let pending = worker.engine.pending_diagnostic();
-            let recovery_required = pending.as_ref().is_ok_and(Option::is_some);
-            let diagnostic = if recovery_required {
-                Some("unresolved_durable_operation")
-            } else if pending.is_err() {
-                Some("worker_journal_unreadable")
-            } else if session == "uncertain" {
-                Some("worker_session_uncertain")
-            } else {
-                None
-            };
-            json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
-                "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
-                "recovery_required":recovery_required,"error_code":diagnostic,
-                "pending_operation":pending.ok().flatten(),
-                "operator_action":if recovery_required {Some("Inspect the native save/job outcome; use explicit supervisor recovery only after preserving unsaved analysis. Do not retry the native operation.")} else {None},
-                "running":running,"in_flight":usize::from(running),"queued":0})
-        }).collect()
+        self.workers
+            .iter()
+            .enumerate()
+            .map(|(index, worker)| self.worker_status_entry(routes, index, worker))
+            .collect()
+    }
+
+    fn worker_status_entry(&self, routes: &Routes, index: usize, worker: &Worker) -> Value {
+        let project_id = routes
+            .assignments
+            .iter()
+            .find_map(|(id, slot)| (*slot == index).then_some(id));
+        let (session, running) = Self::worker_session(worker);
+        let pending = worker.engine.pending_diagnostic();
+        let recovery_required = pending.as_ref().is_ok_and(Option::is_some);
+        let diagnostic = Self::worker_diagnostic((recovery_required, pending.is_err()), session);
+        json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
+            "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
+            "recovery_required":recovery_required,"error_code":diagnostic,
+            "pending_operation":pending.ok().flatten(),
+            "operator_action":if recovery_required {Some("Inspect the native save/job outcome; use explicit supervisor recovery only after preserving unsaved analysis. Do not retry the native operation.")} else {None},
+            "running":running,"in_flight":usize::from(running),"queued":0})
+    }
+
+    fn worker_session(worker: &Worker) -> (&'static str, bool) {
+        match worker.state.try_lock() {
+            Ok(state) => match &*state {
+                Slot::Idle => ("idle", false),
+                Slot::Active(_) => ("active", false),
+                Slot::Uncertain | Slot::IdleUnavailable => ("uncertain", false),
+            },
+            Err(_) => ("busy", true),
+        }
+    }
+
+    fn worker_diagnostic(
+        (recovery, unreadable): (bool, bool),
+        session: &str,
+    ) -> Option<&'static str> {
+        if recovery {
+            Some("unresolved_durable_operation")
+        } else if unreadable {
+            Some("worker_journal_unreadable")
+        } else if session == "uncertain" {
+            Some("worker_session_uncertain")
+        } else {
+            None
+        }
     }
 
     async fn release_idle_worker(&self, index: usize, worker: &Worker, timeout: Duration) -> bool {
@@ -1329,21 +1367,29 @@ impl ProjectPool {
         let mut closed = Vec::new();
         let mut incomplete = Vec::new();
         for (index, worker) in self.workers.iter().enumerate() {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                incomplete
-                    .push(json!({"worker_index":index,"reason":"shutdown_deadline_exceeded"}));
-                continue;
-            }
-            match tokio::time::timeout(remaining, self.shutdown_worker(index, worker)).await {
-                Ok(Ok(Some(index))) => closed.push(index),
-                Ok(Ok(None)) => {}
-                Ok(Err(reason)) => incomplete.push(json!({"worker_index":index,"reason":reason})),
-                Err(_) => incomplete
-                    .push(json!({"worker_index":index,"reason":"shutdown_deadline_exceeded"})),
+            match self.shutdown_before(index, worker, deadline).await {
+                Ok(Some(index)) => closed.push(index),
+                Ok(None) => {}
+                Err(reason) => incomplete.push(json!({"worker_index":index,"reason":reason})),
             }
         }
         Self::session_shutdown_result(closed, incomplete)
+    }
+
+    async fn shutdown_before(
+        &self,
+        index: usize,
+        worker: &Worker,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<usize>, String> {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("shutdown_deadline_exceeded".into());
+        }
+        match tokio::time::timeout(remaining, self.shutdown_worker(index, worker)).await {
+            Ok(result) => result,
+            Err(_) => Err("shutdown_deadline_exceeded".into()),
+        }
     }
 
     pub async fn workers(&self) -> Value {
@@ -1739,17 +1785,32 @@ impl ProjectPool {
                 "Close the project before renaming it".into(),
             ));
         }
+        let dest = self.rename_destination(&source, storage, name).await?;
+        self.rename_closed(&source, &dest, dest.id()?).await
+    }
+
+    async fn rename_destination(
+        &self,
+        source: &StorageTarget<'_>,
+        storage: &ProjectStorage,
+        name: &str,
+    ) -> Result<Project, EngineError> {
         let parent = std::path::Path::new(&source.record.path)
             .parent()
             .and_then(std::path::Path::to_str)
             .ok_or(EngineError::InvalidResponse)?;
         let dest = storage.destination(name, parent)?;
         storage.require_absent(&dest)?;
-        let new_id = dest.id()?;
-        if self.routes.lock().await.assignments.contains_key(&new_id) {
+        if self
+            .routes
+            .lock()
+            .await
+            .assignments
+            .contains_key(&dest.id()?)
+        {
             return Err(EngineError::CallerRejected("Destination is in use".into()));
         }
-        self.rename_closed(&source, &dest, new_id).await
+        Ok(dest)
     }
 
     async fn rename_closed(
@@ -1766,45 +1827,65 @@ impl ProjectPool {
             .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
         self.checked_storage_worker(source, index, &mut state)
             .await?;
+        self.dispatch_rename(&mut state, (worker, source, dest, new_id))
+            .await
+    }
+
+    async fn dispatch_rename(
+        &self,
+        state: &mut Slot,
+        (worker, source, dest, new_id): RenameInputs<'_, '_, '_, '_>,
+    ) -> Result<Value, EngineError> {
         let mut body = source.request();
         body.insert("newName".into(), json!(dest.name));
-        // A cancelled or timed-out request must not be replayed on another worker.
-        let mut routes = self.routes.lock().await;
-        routes.assignments.insert(source.id.into(), index);
+        self.routes
+            .lock()
+            .await
+            .assignments
+            .insert(source.id.into(), self.worker_index(worker)?);
         *state = Slot::Uncertain;
-        drop(routes);
-        let reply = worker
+        let reply = self.send_rename(worker, &body).await;
+        self.finish_rename(state, (worker, source, dest, new_id), reply)
+            .await
+    }
+
+    async fn send_rename(
+        &self,
+        worker: &Worker,
+        body: &crate::engine::Arguments,
+    ) -> Result<Value, EngineError> {
+        worker
             .engine
             .request(NativeCall {
                 method: Method::POST,
                 path: "/rename_project",
                 query: &BTreeMap::new(),
-                body: Some(&body),
+                body: Some(body),
                 timeout: MANAGEMENT_TIMEOUT,
             })
-            .await;
+            .await
+    }
+
+    fn worker_index(&self, worker: &Worker) -> Result<usize, EngineError> {
+        self.workers
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, worker))
+            .ok_or(EngineError::InvalidResponse)
+    }
+
+    async fn finish_rename(
+        &self,
+        state: &mut Slot,
+        (worker, source, dest, new_id): RenameInputs<'_, '_, '_, '_>,
+        reply: Result<Value, EngineError>,
+    ) -> Result<Value, EngineError> {
         let old = source.storage.presence(&source.record)?;
         let new = source.storage.presence(dest)?;
         if !Self::native_idle(worker).await? {
             return Err(EngineError::OutcomeUnknown);
         }
         let mut routes = self.routes.lock().await;
-        match reply {
-            Ok(value)
-                if value["success"] == true
-                    && value["project_path"] == dest.path
-                    && value["name"] == dest.name
-                    && old == (false, false)
-                    && new == (true, true) => {}
-            Err(error @ EngineError::Rejected(_))
-                if old == (true, true) && new == (false, false) =>
-            {
-                routes.assignments.remove(source.id);
-                *state = Slot::Idle;
-                return Err(error);
-            }
-            _ => return Err(EngineError::OutcomeUnknown),
-        }
+        Self::confirm_rename_reply((&mut routes, state, source, dest), reply, (old, new))?;
         routes.assignments.remove(source.id);
         routes.records.remove(source.id);
         routes.records.insert(new_id.clone(), dest.clone());
@@ -1813,6 +1894,37 @@ impl ProjectPool {
             json!({"renamed":true,"previous_project_id":source.id,"previous_name":source.record.name,
             "project_id":new_id,"name":dest.name,"path":dest.path,"session":"available"}),
         )
+    }
+
+    fn confirm_rename_reply(
+        (routes, state, source, dest): (&mut Routes, &mut Slot, &StorageTarget<'_>, &Project),
+        reply: Result<Value, EngineError>,
+        (old, new): ((bool, bool), (bool, bool)),
+    ) -> Result<(), EngineError> {
+        match reply {
+            Ok(value) if Self::rename_succeeded(&value, dest, old, new) => Ok(()),
+            Err(error @ EngineError::Rejected(_))
+                if old == (true, true) && new == (false, false) =>
+            {
+                routes.assignments.remove(source.id);
+                *state = Slot::Idle;
+                Err(error)
+            }
+            _ => Err(EngineError::OutcomeUnknown),
+        }
+    }
+
+    fn rename_succeeded(
+        value: &Value,
+        dest: &Project,
+        old: (bool, bool),
+        new: (bool, bool),
+    ) -> bool {
+        value["success"] == true
+            && value["project_path"] == dest.path
+            && value["name"] == dest.name
+            && old == (false, false)
+            && new == (true, true)
     }
 
     pub async fn delete_project(&self, id: &str) -> Result<Value, EngineError> {
