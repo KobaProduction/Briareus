@@ -126,32 +126,56 @@ impl Analyzer {
         }
         let (connection, catalog) = self.backend.current_connection_catalog().await?;
         let (entry, args) = public_call_parts(&catalog, request)?;
-        let name = entry.tool.name.as_ref();
-        if name == help::TOOL
-            || (name == "diagnostics" && args.get("topic").and_then(Value::as_str) == Some("help"))
-        {
-            let actor = self.guidance.actor(ctx)?;
-            let query = crate::guidance::Query::parse(&catalog, name, args)?;
-            let result = GUIDE.resolve(&query.selectors, |tool, op| catalog.help_for(tool, op))?;
-            let result = match actor {
-                Some(actor) => self.guidance.apply(&actor, query, result).await?,
-                None => result,
-            };
-            return Ok(CallToolResult::structured(result));
+        if let Some(result) = self.resolve_guidance(&catalog, entry, &args, ctx).await? {
+            return Ok(result);
         }
+        self.dispatch_entry(&connection, &catalog, entry, args)
+            .await
+    }
+
+    async fn dispatch_entry(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        catalog: &Catalog,
+        entry: &CatalogEntry,
+        args: serde_json::Map<String, Value>,
+    ) -> Result<CallToolResult, ErrorData> {
         if entry.native_name == confidence::READ_ROUTE {
-            return self.read_confidence(&connection, args).await;
+            return self.read_confidence(connection, args).await;
         }
         if entry.native_name == confidence::WRITE_ROUTE {
-            return self.write_confidence(&connection, args).await;
+            return self.write_confidence(connection, args).await;
         }
         let (native_name, native_args) = entry.route(args.clone())?;
         if let Some(result) = catalog.local(entry.tool.name.as_ref(), &args) {
             return Ok(CallToolResult::structured(result?));
         }
         let native_call = CallToolRequestParams::new(native_name).with_arguments(native_args);
-        let result = self.backend.call(&connection, native_call).await?;
+        let result = self.backend.call(connection, native_call).await?;
         project_result_for_entry(entry, result)
+    }
+
+    async fn resolve_guidance(
+        &self,
+        catalog: &Catalog,
+        entry: &CatalogEntry,
+        args: &serde_json::Map<String, Value>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<Option<CallToolResult>, ErrorData> {
+        let name = entry.tool.name.as_ref();
+        if name != help::TOOL
+            && !(name == "diagnostics" && args.get("topic").and_then(Value::as_str) == Some("help"))
+        {
+            return Ok(None);
+        }
+        let actor = self.guidance.actor(ctx)?;
+        let query = crate::guidance::Query::parse(catalog, name, args.clone())?;
+        let result = GUIDE.resolve(&query.selectors, |tool, op| catalog.help_for(tool, op))?;
+        let result = match actor {
+            Some(actor) => self.guidance.apply(&actor, query, result).await?,
+            None => result,
+        };
+        Ok(Some(CallToolResult::structured(result)))
     }
 
     async fn read_documentation(
@@ -169,7 +193,7 @@ impl Analyzer {
         args: serde_json::Map<String, Value>,
     ) -> Result<CallToolResult, ErrorData> {
         let target = confidence::parse_read(args)?;
-        let mut selector = confidence::read_selector(&target)?;
+        let selector = confidence::read_selector(&target)?;
         let result = self
             .read_documentation(connection, selector.clone())
             .await?;
@@ -182,6 +206,15 @@ impl Analyzer {
                 None,
             )
         })?;
+        self.interpret_confidence(connection, selector, data).await
+    }
+
+    async fn interpret_confidence(
+        &self,
+        connection: &std::sync::Arc<Connection>,
+        mut selector: serde_json::Map<String, Value>,
+        data: Value,
+    ) -> Result<CallToolResult, ErrorData> {
         if let Some(reference) = confidence::stored_trace_reference(&data) {
             selector.insert("trace_reference".into(), Value::String(reference));
             let checked = self.read_documentation(connection, selector).await?;
@@ -507,6 +540,12 @@ mod tests {
     #[tokio::test]
     async fn help_resource_and_tool_share_guide_without_invoking_operations() {
         let fixture = WireFixture::start().await;
+        assert_guide_resource(&fixture).await;
+        assert_public_get_help_contract(&fixture).await;
+        fixture.shutdown().await;
+    }
+
+    async fn assert_guide_resource(fixture: &WireFixture) {
         let peer = fixture.client.peer();
         assert_eq!(
             peer.list_all_resources().await.unwrap(),
@@ -519,6 +558,10 @@ mod tests {
         let guide = fixture.structured("get_help", json!({})).await;
         assert_eq!(guide["guide"], json!(resource.contents)[0]["text"]);
         assert_eq!(guide["uri"], GUIDE.uri);
+        assert_invalid_guide_resource(peer).await;
+    }
+
+    async fn assert_invalid_guide_resource(peer: &rmcp::service::Peer<RoleClient>) {
         assert!(
             peer.read_resource(ReadResourceRequestParams::new(
                 "skill://analyzer-g/../private"
@@ -526,7 +569,10 @@ mod tests {
             .await
             .is_err()
         );
-        let tools = peer.list_all_tools().await.unwrap();
+    }
+
+    async fn assert_public_get_help_contract(fixture: &WireFixture) {
+        let tools = fixture.client.peer().list_all_tools().await.unwrap();
         let advertised = tools.iter().find(|t| t.name == "get_help").unwrap();
         assert_eq!(json!(advertised)["annotations"]["readOnlyHint"], true);
         let info = fixture
@@ -536,22 +582,12 @@ mod tests {
         assert_eq!(info["effect"], "read_only");
         assert_eq!(info["input_schema"], json!(advertised.input_schema));
         assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
-        fixture.shutdown().await;
     }
 
     #[tokio::test]
     async fn help_rejects_unpublished_and_invalid_selectors_without_dispatch() {
         let fixture = WireFixture::start().await;
-        for args in [
-            json!({"operation":"close_project"}),
-            json!({"tool":"firmware_read"}),
-            json!({"tool":"diagnostics","operation":"bogus"}),
-            json!({"tool":"list_functions"}),
-            json!({"tool":" "}),
-            json!({"tool":2}),
-            json!({"tool":"x".repeat(129)}),
-            json!({"tool":"get_help","project_id":"other"}),
-        ] {
+        for args in invalid_help_selectors() {
             let response = fixture
                 .client
                 .peer()
@@ -561,6 +597,19 @@ mod tests {
         }
         assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
         fixture.shutdown().await;
+    }
+
+    fn invalid_help_selectors() -> Vec<Value> {
+        vec![
+            json!({"operation":"close_project"}),
+            json!({"tool":"firmware_read"}),
+            json!({"tool":"diagnostics","operation":"bogus"}),
+            json!({"tool":"list_functions"}),
+            json!({"tool":" "}),
+            json!({"tool":2}),
+            json!({"tool":"x".repeat(129)}),
+            json!({"tool":"get_help","project_id":"other"}),
+        ]
     }
 
     #[tokio::test]
@@ -1030,7 +1079,25 @@ mod tests {
             assert_eq!(help["owner"], "ghidra");
             assert_eq!(help["family"], "firmware_read");
             assert_eq!(help["operation_id"], "get_firmware_guid_relations");
+            self.assert_help_equivalence(&help).await;
+        }
+
+        async fn assert_help_equivalence(&self, help: &Value) {
             let calls = self.native.calls.load(Ordering::SeqCst);
+            self.assert_help_family().await;
+            let detail = self
+                .structured(
+                    "get_help",
+                    json!({
+                        "tool":"firmware_read", "operation":"get_firmware_guid_relations"
+                    }),
+                )
+                .await;
+            assert_eq!(&detail, help);
+            assert_eq!(self.native.calls.load(Ordering::SeqCst), calls);
+        }
+
+        async fn assert_help_family(&self) {
             let family = self
                 .structured("get_help", json!({"tool":"firmware_read"}))
                 .await;
@@ -1040,14 +1107,6 @@ mod tests {
                     .unwrap()
                     .contains(&json!("get_firmware_guid_relations"))
             );
-            let detail = self
-                .structured(
-                    "get_help",
-                    json!({"tool":"firmware_read","operation":"get_firmware_guid_relations"}),
-                )
-                .await;
-            assert_eq!(detail, help);
-            assert_eq!(self.native.calls.load(Ordering::SeqCst), calls);
         }
 
         fn contains_guid_tool(group: &Value) -> bool {
