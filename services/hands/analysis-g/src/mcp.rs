@@ -72,6 +72,34 @@ fn project_semantic_result(mut result: CallToolResult) -> Result<CallToolResult,
     Ok(result)
 }
 
+fn explain_unopened_program(result: &mut CallToolResult, args: &serde_json::Map<String, Value>) {
+    if result.is_error != Some(true) {
+        return;
+    }
+    let (Some(program), Some(project_id)) = (
+        args.get("program").and_then(Value::as_str),
+        args.get("project_id").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    for content in &mut result.content {
+        let Some(text) = content.as_text() else {
+            continue;
+        };
+        if !text.text.contains("Program not found:") {
+            continue;
+        }
+        *content = ContentBlock::text(missing_program_message(&text.text, program, project_id));
+    }
+}
+
+fn missing_program_message(original: &str, program: &str, project_id: &str) -> String {
+    format!(
+        "{}. Program '{}' is not open in project '{}'; the saved file may still exist. Call project_read(operation=list_project_files, project_id='{}', folder=<saved folder>), then program_session(operation=load_project_program, project_id='{}', path=<exact returned path>). Retry the original read. Never import or reanalyze automatically.",
+        original, program, project_id, project_id, project_id
+    )
+}
+
 fn project_result_for_entry(
     entry: &CatalogEntry,
     result: CallToolResult,
@@ -151,7 +179,8 @@ impl Analyzer {
             return Ok(CallToolResult::structured(result?));
         }
         let native_call = CallToolRequestParams::new(native_name).with_arguments(native_args);
-        let result = self.backend.call(connection, native_call).await?;
+        let mut result = self.backend.call(connection, native_call).await?;
+        explain_unopened_program(&mut result, &args);
         project_result_for_entry(entry, result)
     }
 
