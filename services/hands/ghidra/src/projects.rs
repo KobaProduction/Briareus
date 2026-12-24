@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -74,9 +74,23 @@ type RenameInputs<'a, 'b, 'c, 'd> = (&'a Worker, &'b StorageTarget<'d>, &'c Proj
 struct Worker {
     engine: Engine,
     state: Mutex<Slot>,
+    queued: AtomicUsize,
     enabled: AtomicBool,
     last_used: std::sync::Mutex<std::time::Instant>,
     pending_control: std::sync::Mutex<Option<PendingControl>>,
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+impl Waiting<'_> {
+    fn new(count: &AtomicUsize) -> Waiting<'_> {
+        count.fetch_add(1, Ordering::AcqRel);
+        Waiting(count)
+    }
+}
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct Routes {
@@ -579,6 +593,7 @@ fn idle_worker(engine: Engine) -> Worker {
     Worker {
         engine,
         state: Mutex::new(Slot::Idle),
+        queued: AtomicUsize::new(0),
         enabled: AtomicBool::new(true),
         last_used: std::sync::Mutex::new(std::time::Instant::now()),
         pending_control: std::sync::Mutex::new(None),
@@ -1143,7 +1158,9 @@ impl ProjectPool {
         let worker = &self.workers[index];
         // Direct operations wait for the project's exclusive worker; cancellation
         // while waiting drops the future without dispatching a native request.
+        let waiting = Waiting::new(&worker.queued);
         let mut state = worker.state.lock().await;
+        drop(waiting);
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
@@ -1171,7 +1188,7 @@ impl ProjectPool {
         Ok(
             json!({"project_id":id,"name":project.name,"path":project.path,
             "session":session,"worker_index":index,"running":running,
-            "in_flight":usize::from(running),"queued":0}),
+            "in_flight":usize::from(running),"queued":index.map(|i| self.workers[i].queued.load(Ordering::Acquire)).unwrap_or(0)}),
         )
     }
 
@@ -1220,7 +1237,7 @@ impl ProjectPool {
             "recovery_required":recovery_required,"error_code":diagnostic,
             "pending_operation":pending.ok().flatten(),
             "operator_action":if recovery_required {Some("Inspect the native save/job outcome; use explicit supervisor recovery only after preserving unsaved analysis. Do not retry the native operation.")} else {None},
-            "running":running,"in_flight":usize::from(running),"queued":0})
+            "running":running,"in_flight":usize::from(running),"queued":worker.queued.load(Ordering::Acquire)})
     }
 
     fn worker_session(worker: &Worker) -> (&'static str, bool) {
