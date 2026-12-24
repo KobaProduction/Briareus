@@ -10,6 +10,7 @@ description: Discover Analyzer-G operations and work with Ghidra projects and pr
 - Older clients can request the same detail through diagnostics with {"topic":"help","subject":"project_session","operation":"open_project"}.
 - Select the exact project_id and program before analysis. Use diagnostics with topic project_state and the open project_id to inspect state. Inspect active jobs before closing a project.
 - For routine naming, type/structure/array edits, register annotations and documentation, use the direct published read/write operations. Managed jobs are for explicit long-running analysis, behavior batches or reviewed scripts, not a fallback for a busy project or a failed direct edit.
+- For multiple variable type/name edits in one function, discover the atomic multi-variable operation in the active catalog. Separate single-variable type edits can re-decompile and renumber SSA temporaries; do not switch to scripts or managed jobs to work around stale variable names. Re-read the current function state after an error.
 - Check the operation effect and permissions before making changes. After an interrupted write, verify the result before retrying. Help never opens or changes a project.
 - Distinguish static analysis and emulation from recorded execution. Only mark an observation as traced when supported by a matching trace.
 
