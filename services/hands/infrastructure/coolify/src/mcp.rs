@@ -292,7 +292,8 @@ impl ServerHandler for CoolifyHand {
         }
         let started = Instant::now();
         let name = request.name.as_ref();
-        let args = Value::Object(request.arguments.unwrap_or_default());
+        let arguments = request.arguments.unwrap_or_default();
+        let args = Value::Object(arguments.clone());
         let op = match Operation::parse(name, args) {
             Ok(op) => op,
             Err(error) => return Ok(rejected_tool_call(&self.telemetry, name, error, started)),
@@ -301,7 +302,9 @@ impl ServerHandler for CoolifyHand {
             .telemetry
             .instrument_tool("coolify", name, started, op.execute(&self.api))
             .await;
-        Ok(tool_reply(&op, name, result))
+        let mut response = tool_reply(&op, name, result);
+        briareus_guidance::apply_owner_hints!(self, &context, name, &arguments, &mut response);
+        Ok(response)
     }
 }
 const DEFAULT_PORT: u16 = 8000;

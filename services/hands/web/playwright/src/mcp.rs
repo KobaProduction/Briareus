@@ -1139,6 +1139,26 @@ async fn playwright_help(
     .await
 }
 
+impl Hand {
+    async fn run_tool_worker(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResponse, ErrorData> {
+        let owner = self.clone();
+        let worker_context = context.clone();
+        tokio::spawn(async move {
+            if request.name.as_ref() == "browser_session_create" {
+                owner.create_via_mcp(request, worker_context).await
+            } else {
+                owner.execute(request).await
+            }
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
+    }
+}
+
 impl ServerHandler for Hand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -1232,16 +1252,11 @@ impl ServerHandler for Hand {
             )));
         }
 
-        let owner = self.clone();
-        tokio::spawn(async move {
-            if request.name.as_ref() == "browser_session_create" {
-                owner.create_via_mcp(request, context).await
-            } else {
-                owner.execute(request).await
-            }
-        })
-        .await
-        .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = self.run_tool_worker(request, context.clone()).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

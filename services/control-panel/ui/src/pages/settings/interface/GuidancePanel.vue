@@ -190,6 +190,7 @@ onMounted(() => { void load() })
           <AppSelect id="guidance-operation" :model-value="operation || '*'" :ariaLabel="label('operation')" :options="operations" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
         </div>
       </div>
+      <p v-if="profile" class="mb-4 text-xs leading-5 text-muted-foreground">{{ label('mappingDescription') }}</p>
       <p v-if="loading" role="status" class="py-6 text-sm text-muted-foreground">{{ t('analyzerG.loading') }}</p>
       <div v-if="error" class="mb-4 space-y-2">
         <p role="alert" class="text-sm text-destructive">{{ label(error) }}</p>
@@ -210,6 +211,7 @@ onMounted(() => { void load() })
               <label class="min-w-0 space-y-1.5"><span class="text-xs font-medium">{{ label('name') }}</span><TextInput v-model="entry.name" :maxlength="96" :disabled="busy" /></label>
               <div class="min-w-0 space-y-1.5"><label :for="'guidance-kind-' + index" class="text-xs font-medium">{{ label('kind') }}</label><AppSelect :id="'guidance-kind-' + index" :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy" @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" /></div>
             </div>
+            <p class="text-xs text-muted-foreground">{{ entry.kind === 'hint' ? label('hintDescription') : label('promptDescription') }}</p>
             <div class="min-w-0 space-y-2">
               <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{ label('text') }}</span><Button size="sm" variant="outline" :disabled="busy" @click="editing = index">{{ label('editMarkdown') }}</Button></div>
               <div class="max-h-44 min-h-16 overflow-auto rounded-lg border border-border bg-muted/20 p-3">

@@ -335,20 +335,22 @@ impl<F: Factory + 'static> ServerHandler for Mobile<F> {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if request.name.as_ref() == unified_help::TOOL {
-            let response = self
-                .help(request.arguments.unwrap_or_default(), &context)
-                .await?;
             return Ok(CallToolResponse::Complete(CallToolResult::structured(
-                response,
+                self.help(request.arguments.unwrap_or_default(), &context)
+                    .await?,
             )));
         }
 
-        let args = Value::Object(request.arguments.unwrap_or_default());
-        let result = self.dispatch_tool(request.name.as_ref(), args).await;
-        Ok(CallToolResponse::Complete(match result {
-            Ok(result) => result,
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
-        }))
+        let tool = request.name.to_string();
+        let arguments = request.arguments.unwrap_or_default();
+        let result = self
+            .dispatch_tool(&tool, Value::Object(arguments.clone()))
+            .await;
+        let mut response = CallToolResponse::Complete(result.unwrap_or_else(|error| {
+            CallToolResult::error(vec![ContentBlock::text(error.to_string())])
+        }));
+        briareus_guidance::apply_separate_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 #[cfg(test)]

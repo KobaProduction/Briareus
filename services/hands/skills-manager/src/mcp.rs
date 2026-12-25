@@ -459,8 +459,13 @@ impl ServerHandler for SkillsManager {
                 rmcp::model::CallToolResult::structured(response),
             ));
         }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let call =
+            rmcp::handler::server::tool::ToolCallContext::new(self, request, context.clone());
+        let mut response = self.tool_router.call(call).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())

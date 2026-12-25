@@ -382,11 +382,13 @@ fn combine_effective_entries(
     validate_combined_budget(base_entries, user_entries, limit)?;
     let base = base_entries
         .iter()
+        .filter(|item| matches!(item.kind, crate::instructions::Kind::Prompt))
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
     let user = user_entries
         .iter()
+        .filter(|item| matches!(item.kind, crate::instructions::Kind::Prompt))
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -409,11 +411,99 @@ async fn attach_guidance(
         .await
         .map_err(|_| ErrorData::internal_error("Guidance settings unavailable", None))?;
     let effective = combine_effective_entries(&base_entries, &user_entries, limit)?;
+    result["hints"] = json!({
+        "base": base_entries.iter().filter(|item| matches!(item.kind, crate::instructions::Kind::Hint)).collect::<Vec<_>>(),
+        "user": user_entries.iter().filter(|item| matches!(item.kind, crate::instructions::Kind::Hint)).collect::<Vec<_>>(),
+    });
     result["instructions"] = json!(effective);
     result["base"] = json!(base_entries);
     result["user"] = json!(user_entries);
     result["max_chars"] = json!(limit);
     Ok(result)
+}
+
+#[cfg(feature = "postgres")]
+fn insert_hint_metadata(
+    response: &mut rmcp::model::CallToolResponse,
+    hints: &[&crate::instructions::Item],
+) {
+    if hints.is_empty() {
+        return;
+    }
+    if let rmcp::model::CallToolResponse::Complete(result) = response {
+        let meta = result.meta.get_or_insert_with(rmcp::model::MetaObject::new);
+        meta.0
+            .insert("briareus.guidance.hints".into(), json!(hints));
+    }
+}
+
+/// Best-effort advisory metadata on completed MCP tool responses.
+/// Never turn an already executed tool call into an error due to guidance I/O.
+#[macro_export]
+macro_rules! apply_call_hints {
+    ($guidance:expr, $context:expr, $tool:expr, $arguments:expr, $response:expr $(,)?) => {
+        let _ = $crate::help::attach_call_hints($guidance, $context, $tool, $arguments, $response)
+            .await;
+    };
+}
+
+#[macro_export]
+macro_rules! apply_owner_hints {
+    ($owner:expr, $context:expr, $tool:expr, $arguments:expr, $response:expr $(,)?) => {
+        $crate::apply_call_hints!(
+            $owner
+                .user_guidance
+                .as_ref()
+                .map(|(repo, authority)| (repo, authority)),
+            $context,
+            $tool,
+            $arguments,
+            $response,
+        );
+    };
+}
+
+#[macro_export]
+macro_rules! apply_separate_hints {
+    ($owner:expr, $context:expr, $tool:expr, $arguments:expr, $response:expr $(,)?) => {
+        $crate::apply_call_hints!(
+            $owner.guidance.as_ref().zip($owner.authority.as_ref()),
+            $context,
+            $tool,
+            $arguments,
+            $response,
+        );
+    };
+}
+
+/// Attach matching enabled hints as advisory MCP metadata without changing the
+/// tool result body, structured payload, execution policy or authorization.
+/// Root hints apply to every tool; tool and operation hints are mapped from
+/// the actual published invocation, never from a caller-selected target.
+#[cfg(feature = "postgres")]
+pub async fn attach_call_hints(
+    guidance: Option<(&crate::storage::GuidanceRepository, &crate::Authority)>,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    tool: &str,
+    arguments: &Map<String, Value>,
+    response: &mut rmcp::model::CallToolResponse,
+) -> Result<(), ErrorData> {
+    let Some((repository, authority)) = guidance else {
+        return Ok(());
+    };
+    let mut args = Map::new();
+    args.insert("tool".into(), json!(tool));
+    if let Some(operation) = arguments.get("operation").and_then(Value::as_str) {
+        args.insert("operation".into(), json!(operation));
+    }
+    let (base, user) = read_effective_entries(repository, authority, context, &args).await?;
+    let hints: Vec<_> = base
+        .iter()
+        .chain(user.iter())
+        .filter(|item| matches!(item.kind, crate::instructions::Kind::Hint))
+        .collect();
+    insert_hint_metadata(response, &hints);
+    Ok(())
 }
 
 pub async fn resolve_with_user(
@@ -434,4 +524,59 @@ pub async fn resolve_with_user(
         result = attach_guidance(repository, authority, context, &args, result).await?;
     }
     Ok(result)
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod hint_mapping_tests {
+    use super::*;
+    use crate::instructions::{Item, Kind};
+
+    fn item(kind: Kind, text: &str) -> Item {
+        Item {
+            name: text.into(),
+            kind,
+            text: text.into(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn help_keeps_hints_out_of_executable_instruction_text() {
+        let base = [
+            item(Kind::Hint, "tool hint"),
+            item(Kind::Prompt, "base instruction"),
+        ];
+        let user = [item(Kind::Hint, "user hint")];
+        let text = combine_effective_entries(&base, &user, 100).unwrap();
+        assert_eq!(text, "base instruction");
+    }
+
+    #[test]
+    fn tool_hints_preserve_structured_tool_payload() {
+        let hint = item(Kind::Hint, "use read-only mode");
+        let mut response = rmcp::model::CallToolResponse::Complete(
+            rmcp::model::CallToolResult::structured(json!({"result": 42})),
+        );
+        insert_hint_metadata(&mut response, &[&hint]);
+        let rmcp::model::CallToolResponse::Complete(result) = response else {
+            panic!("expected result")
+        };
+        assert_eq!(result.structured_content, Some(json!({"result":42})));
+        assert_eq!(
+            result.meta.unwrap().0["briareus.guidance.hints"][0]["text"],
+            "use read-only mode"
+        );
+    }
+
+    #[test]
+    fn mapping_uses_root_then_exact_tool_and_operation() {
+        let mut args = Map::new();
+        args.insert("tool".into(), json!("inspect"));
+        args.insert("operation".into(), json!("status"));
+        assert_eq!(
+            guidance_targets(&args),
+            vec!["", "tool:inspect", "operation:inspect/status"]
+        );
+        assert_eq!(guidance_targets(&Map::new()), vec![""]);
+    }
 }

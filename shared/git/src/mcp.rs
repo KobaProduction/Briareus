@@ -475,7 +475,11 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             )));
         }
 
-        git_dispatch(self, request).await
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = git_dispatch(self, request).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

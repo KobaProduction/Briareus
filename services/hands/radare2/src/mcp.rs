@@ -206,8 +206,11 @@ impl ServerHandler for Radare2 {
             )));
         }
 
+        let arguments = request.arguments.clone().unwrap_or_default();
         let started = Instant::now();
         let (tool, result) = self.forward(request).await;
-        Ok(self.complete_response(&tool, started, result, context))
+        let mut response = self.complete_response(&tool, started, result, context.clone());
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }

@@ -622,10 +622,14 @@ impl ServerHandler for Hand {
             )));
         }
 
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
         let hand = self.clone();
-        tokio::spawn(async move { hand.execute(request).await })
+        let mut response = tokio::spawn(async move { hand.execute(request).await })
             .await
-            .map_err(|_| ErrorData::internal_error("Serena operation failed", None))?
+            .map_err(|_| ErrorData::internal_error("Serena operation failed", None))??;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {

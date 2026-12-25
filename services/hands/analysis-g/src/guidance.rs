@@ -7,7 +7,7 @@ pub(crate) use storage::prepare;
 use crate::{catalog::Catalog, settings::Store};
 use briareus_guidance::{
     Actor, Authority, HEADER,
-    instructions::{Item, Snapshot, valid},
+    instructions::{Item, Kind, Snapshot, valid},
 };
 use rmcp::{
     ErrorData,
@@ -113,10 +113,32 @@ fn joined_text(rows: &std::collections::BTreeMap<String, Snapshot>, targets: &[S
     targets
         .iter()
         .filter_map(|key| rows.get(key))
-        .flat_map(|snapshot| snapshot.entries.iter().filter(|item| item.enabled))
+        .flat_map(|snapshot| {
+            snapshot
+                .entries
+                .iter()
+                .filter(|item| item.enabled && matches!(item.kind, Kind::Prompt))
+        })
         .map(|item| item.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+pub struct CallHintRequest<'a> {
+    pub catalog: &'a Catalog,
+    pub tool: &'a str,
+    pub args: &'a Args,
+    pub context: &'a RequestContext<RoleServer>,
+}
+
+fn hints_for(rows: &std::collections::BTreeMap<String, Snapshot>, targets: &[String]) -> Vec<Item> {
+    targets
+        .iter()
+        .filter_map(|target| rows.get(target))
+        .flat_map(|snapshot| snapshot.entries.iter())
+        .filter(|item| item.enabled && matches!(item.kind, Kind::Hint))
+        .cloned()
+        .collect()
 }
 
 impl Guidance {
@@ -204,8 +226,55 @@ impl Guidance {
         result["instructions"] = json!(format!(
             "Базовая инструкция:\n{base_text}\n\nПользовательская инструкция:\n{user_text}"
         ));
+        result["hints"] = self.help_hints(actor, &query.targets).await?;
         result["max_chars"] = json!(self.repository.limit().await?);
         Ok(result)
+    }
+
+    async fn help_hints(
+        &self,
+        actor: Option<&Actor>,
+        targets: &[String],
+    ) -> Result<Value, ErrorData> {
+        let (base, user) = self.read_combined_rows(actor, targets).await?;
+        let base_targets: Vec<String> = targets
+            .iter()
+            .map(|target| format!("base:{target}"))
+            .collect();
+        Ok(json!({"base": hints_for(&base, &base_targets), "user": hints_for(&user, targets)}))
+    }
+
+    async fn call_hints(&self, request: CallHintRequest<'_>) -> Result<Vec<Item>, ErrorData> {
+        let operation = request.args.get("operation").and_then(Value::as_str);
+        let targets = request
+            .catalog
+            .guidance_targets(Some(request.tool), operation)?;
+        let actor = self.actor(request.context)?;
+        let (base, user) = self.read_combined_rows(actor.as_ref(), &targets).await?;
+        let base_targets: Vec<String> = targets
+            .iter()
+            .map(|target| format!("base:{target}"))
+            .collect();
+        Ok(hints_for(&base, &base_targets)
+            .into_iter()
+            .chain(hints_for(&user, &targets))
+            .collect())
+    }
+
+    pub async fn attach_call_hints(
+        &self,
+        request: CallHintRequest<'_>,
+        response: &mut rmcp::model::CallToolResult,
+    ) -> Result<(), ErrorData> {
+        let hints = self.call_hints(request).await?;
+        if !hints.is_empty() {
+            let meta = response
+                .meta
+                .get_or_insert_with(rmcp::model::MetaObject::new);
+            meta.0
+                .insert("briareus.guidance.hints".into(), json!(hints));
+        }
+        Ok(())
     }
 
     pub fn actor(&self, ctx: &RequestContext<RoleServer>) -> Result<Option<Actor>, ErrorData> {

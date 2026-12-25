@@ -221,6 +221,7 @@ impl ServerHandler for Analyzer {
             )));
         }
 
+        let arguments = request.arguments.clone().unwrap_or_default();
         let started = Instant::now();
         let (tool, result) = self.forward(request).await;
         let local_rejected = Self::local_rejection(&result);
@@ -228,7 +229,9 @@ impl ServerHandler for Analyzer {
             Ok(result) => result,
             Err(error) => error.into_tool_result(),
         };
-        Ok(self.complete_response(&tool, started, result, local_rejected))
+        let mut response = self.complete_response(&tool, started, result, local_rejected);
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

@@ -675,3 +675,15 @@ access; personal prompts and hints are account-bound and saved through the
 owner-specific authenticated API. Both consume one shared character budget, stored in PostgreSQL and editable
 from the same panel without changing deployment variables. Unsaved changes must
 be confirmed before switching Hands.
+
+Guidance entries have distinct semantics: `prompt` contributes to the text
+returned by `get_help`, while `hint` is attached to matching tools. The
+selection uses the published tool name and optional `operation` variant;
+entries scoped to the whole Hand apply to all its tools. `get_help` returns
+hints separately from instruction text. Tool-call responses include matching
+hints in MCP `_meta["briareus.guidance.hints"]`, leaving the actual tool
+content and structured result unchanged. Clients that discard MCP `_meta`
+will not display these call hints; `get_help` remains available for them.
+Hints are advisory data, never a permission, policy or tool execution rule.
+A guidance lookup failure must not turn a completed tool operation into an
+error; call-side hint delivery is best-effort.

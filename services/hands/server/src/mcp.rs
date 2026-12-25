@@ -573,7 +573,11 @@ impl ServerHandler for Hand {
             )));
         }
 
-        dispatch_server_tool(self, request).await
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = dispatch_server_tool(self, request).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

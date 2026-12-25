@@ -1354,15 +1354,15 @@ impl ServerHandler for Ghidra {
             )));
         }
 
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
         let (mut response, classification) = self
-            .recorded_tool(
-                request.name.as_ref(),
-                request.arguments.unwrap_or_default(),
-                Instant::now(),
-            )
+            .recorded_tool(&tool, arguments.clone(), Instant::now())
             .await;
         annotate_ghidra(self, &mut response, &classification, &context);
-        Ok(CallToolResponse::Complete(response))
+        let mut result = CallToolResponse::Complete(response);
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut result);
+        Ok(result)
     }
 }
 

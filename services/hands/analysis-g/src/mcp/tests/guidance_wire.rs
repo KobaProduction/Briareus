@@ -155,7 +155,17 @@ async fn assert_private_admin(url: &str) {
 async fn assert_guidance_writes(url: &str) {
     assert_eq!(save(url, "?tool=unknown", json!([])).await, 422);
     assert_eq!(save(url, "", json!([entry(" ")])).await, 422);
-    assert_eq!(save(url, "", json!([entry(&"x".repeat(4097))])).await, 422);
+    assert_eq!(
+        save(
+            url,
+            "",
+            json!([entry(
+                &"x".repeat(briareus_guidance::budget::DEFAULT_LIMIT + 1)
+            )])
+        )
+        .await,
+        422
+    );
     assert_eq!(save(url, "", json!([entry("personal")])).await, 200);
     assert_eq!(save(url, "", json!([])).await, 200);
     assert_eq!(save(url, "", json!([entry("personal")])).await, 200);

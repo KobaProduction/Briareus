@@ -379,6 +379,54 @@ fn remove_internal_outcome_metadata(result: &mut CallToolResult) {
     }
 }
 
+impl Analyzer {
+    async fn annotate_hints(
+        &self,
+        name: &str,
+        arguments: &serde_json::Map<String, Value>,
+        context: &RequestContext<RoleServer>,
+        result: &mut CallToolResult,
+    ) {
+        if let Ok(catalog) = self.backend.catalog().await {
+            let _ = self
+                .guidance
+                .attach_call_hints(
+                    crate::guidance::CallHintRequest {
+                        catalog: &catalog,
+                        tool: name,
+                        args: arguments,
+                        context,
+                    },
+                    result,
+                )
+                .await;
+        }
+    }
+
+    async fn dispatch_with_hints(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        let name = request.name.to_string();
+        let known = self
+            .backend
+            .catalog()
+            .await
+            .is_ok_and(|c| c.get(&name).is_some());
+        let metric = if known { name.as_str() } else { "unknown_tool" };
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
+        self.record_invocation(metric, started, &mut result, outcome);
+        if known && name != help::TOOL {
+            self.annotate_hints(&name, &arguments, &_context, &mut result)
+                .await;
+        }
+        Ok(CallToolResponse::Complete(result))
+    }
+}
+
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -420,17 +468,7 @@ impl ServerHandler for Analyzer {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let started = Instant::now();
-        let name = request.name.to_string();
-        let known = self
-            .backend
-            .catalog()
-            .await
-            .is_ok_and(|c| c.get(&name).is_some());
-        let metric = if known { name.as_str() } else { "unknown_tool" };
-        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
-        self.record_invocation(metric, started, &mut result, outcome);
-        Ok(CallToolResponse::Complete(result))
+        self.dispatch_with_hints(request, _context).await
     }
 }
 

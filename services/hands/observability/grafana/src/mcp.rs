@@ -4070,7 +4070,11 @@ impl ServerHandler for GrafanaHand {
         if request.name.as_ref() == crate::consent::APPROVAL_TOOL {
             return self.finish_approval(request, context).await;
         }
-        grafana_dispatch(self, request, context).await
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = grafana_dispatch(self, request, context.clone()).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 
     async fn list_tools(
