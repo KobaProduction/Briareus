@@ -687,3 +687,12 @@ will not display these call hints; `get_help` remains available for them.
 Hints are advisory data, never a permission, policy or tool execution rule.
 A guidance lookup failure must not turn a completed tool operation into an
 error; call-side hint delivery is best-effort.
+
+The nested Tools view uses a single authenticated `GET /api/guidance/{hand}/tools`
+request to retrieve the current published tool catalog with base and caller-owned
+personal snapshots. The owner reads both layers in batches; the Control Panel
+only forwards the authenticated request and never assembles cross-Hand data.
+Desktop displays an expanded three-column preview table, while narrow screens
+use per-tool cards. Cells show a short plain-text Markdown excerpt or an em dash
+for empty prompts; the pencil opens the existing Markdown modal. Saved changes
+update the corresponding table row without refetching every tool.
