@@ -191,9 +191,9 @@ onMounted(() => { void load() })
   <div class="min-w-0 space-y-5">
     <header class="flex items-center justify-between gap-3">
       <h2 class="flex items-center gap-2 text-sm font-semibold"><FileText class="size-4 text-muted-foreground" />{{ label('heading') }}</h2>
-      <span v-if="profile" class="text-xs tabular-nums text-muted-foreground">{{ remaining }} {{ label('remaining') }}</span>
+      <span v-if="profile && scope === 'service'" class="text-xs tabular-nums text-muted-foreground">{{ remaining }} {{ label('remaining') }}</span>
     </header>
-    <section v-if="profile" class="rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section v-if="profile && scope === 'service'" class="rounded-xl border border-border bg-card p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2"><SlidersHorizontal class="size-4 text-muted-foreground" /><div><h3 class="text-sm font-semibold">{{ label('sharedLimit') }}</h3><p class="text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p></div></div>
         <div class="flex items-center gap-2"><NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /><Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>

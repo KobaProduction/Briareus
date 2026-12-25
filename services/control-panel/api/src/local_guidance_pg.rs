@@ -100,7 +100,7 @@ async fn profile_data(repo: &GuidanceRepository, key: &str) -> Result<Value, sql
 }
 
 async fn tool_table_data(repo: &GuidanceRepository) -> Result<Value, sqlx::Error> {
-    let names = ["get_help", "project_session"];
+    let names = ["project_session"];
     let targets: Vec<_> = names.iter().map(|name| format!("tool:{name}")).collect();
     let base_targets: Vec<_> = targets
         .iter()

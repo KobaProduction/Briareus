@@ -267,6 +267,7 @@ fn assemble_tool_table(
     ToolGuidanceTable {
         tools: tools
             .into_iter()
+            .filter(|tool| tool.name != crate::help::TOOL)
             .map(|tool| {
                 let key = format!("tool:{}", tool.name);
                 ToolGuidanceRow {

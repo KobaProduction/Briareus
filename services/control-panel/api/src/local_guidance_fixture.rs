@@ -60,7 +60,7 @@ fn profile(state: &FixtureGuidance, key: &str) -> Value {
 }
 
 fn tool_table(state: &FixtureGuidance, hand: &str) -> Value {
-    let names = ["get_help", "project_session", "terminal_exec"];
+    let names = ["project_session", "terminal_exec"];
     json!({"tools": names.iter().map(|name| {
         let key = format!("{hand}:{name}/");
         json!({"name":name,
