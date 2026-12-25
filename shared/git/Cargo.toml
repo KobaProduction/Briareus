@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+briareus-guidance = { path = "../contracts/guidance", features = ["mcp", "admin"] }
 base64 = "0.22"
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }

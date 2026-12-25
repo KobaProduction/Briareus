@@ -44,7 +44,6 @@ pub fn valid(entries: &[Item]) -> bool {
 }
 
 pub const OWNER_HEADER: &str = "x-briareus-guidance-owner";
-pub const ADMIN_PATH: &str = "/internal/analysis-g/v1/guidance";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

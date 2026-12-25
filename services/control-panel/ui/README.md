@@ -665,3 +665,10 @@ mutations made through this workbench only; it is not an authoritative
 cross-client dirty-state indicator. Native write policy and durable save
 remain with Ghidra. Browser/real-provider round-trip acceptance is required
 before treating this editor as production-ready.
+
+### MCP Hand guidance editor
+
+Settings → Interface includes one Hand selector and a shared Developer/User
+guidance editor. Developer instructions are read-only; User prompts and hints
+are saved through the owner-specific authenticated API. Unsaved changes must
+be confirmed before switching Hands.

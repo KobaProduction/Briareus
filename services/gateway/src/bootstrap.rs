@@ -464,28 +464,27 @@ async fn prepare_gateway_security(
     Ok(SecurityServices { auth, identity })
 }
 
+fn gateway_guidance_credentials(config: &GatewayConfig) -> Option<(String, String)> {
+    config.private_identity.as_ref().map(|private| {
+        (
+            private.service_token.clone(),
+            config.directory.environment.clone(),
+        )
+    })
+}
+
 async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<GatewayServices> {
+    let guidance = gateway_guidance_credentials(&config);
     let runtime = config.runtime;
     let proxies = panel_proxies(&runtime)?;
     let telemetry = start_telemetry(config.telemetry).await?;
     let shutdown_guard = StartupTelemetryGuard(Some(telemetry.clone()));
     let auth = prepare_gateway_auth(runtime.mode, config.identity, &telemetry)?;
-    let guidance = config.private_identity.as_ref().and_then(|private| {
-        briareus_guidance::Authority::new(
-            &private.service_token,
-            &config.directory.environment,
-            "analysis-g",
-        )
-    });
     let directory = build_gateway_directory(config.directory)?;
-    let security = prepare_gateway_security(
-        &runtime,
-        auth,
-        config.private_identity.as_ref(),
-        config.provisioning_token.as_deref(),
-        &telemetry,
-    )
-    .await?;
+    let private = config.private_identity.as_ref();
+    let provisioning = config.provisioning_token.as_deref();
+    let security =
+        prepare_gateway_security(&runtime, auth, private, provisioning, &telemetry).await?;
     let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_capture)?
         .with_guidance(guidance);
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());

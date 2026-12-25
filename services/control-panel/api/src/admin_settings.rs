@@ -1,5 +1,5 @@
-mod analysis_guidance;
 mod analysis_vocabulary;
+mod hand_guidance;
 
 use crate::{
     admin::{AdminState, ApiError},
@@ -192,8 +192,8 @@ struct Payload {
 pub fn routes() -> Router<AdminState> {
     Router::new()
         .route(
-            "/admin/api/guidance/analysis-g",
-            get(analysis_guidance::read).put(analysis_guidance::update),
+            "/admin/api/guidance/{hand}",
+            get(hand_guidance::read).put(hand_guidance::update),
         )
         .route("/admin/api/settings", get(settings).put(update))
         .route(

@@ -125,28 +125,75 @@ impl OwnerRuntime {
         })
     }
 
-    fn router(&self) -> Result<axum::Router> {
-        let management = administration::router(
-            self.sessions.clone(),
-            self.browser.settings().clone(),
+    async fn playwright_guidance(
+        &self,
+    ) -> Result<(
+        Option<briareus_guidance::admin::GuidanceAdmin>,
+        Option<(
+            briareus_guidance::storage::GuidanceRepository,
+            briareus_guidance::Authority,
+        )>,
+    )> {
+        let tools = briareus_playwright::mcp::catalog()
+            .into_iter()
+            .map(|tool| briareus_guidance::help::choice(&tool))
+            .collect();
+        let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+            "playwright_hand",
             &self.token,
-        )?;
-        Ok(private_mcp_router(
+            "Call get_help for Playwright guidance.",
+            include_str!("../README.md"),
+            tools,
+        )
+        .await?;
+        let user_guidance = guidance.as_ref().and_then(|admin| {
+            briareus_guidance::Authority::new(&self.token, &self.environment, "playwright")
+                .map(|authority| (admin.repository.clone(), authority))
+        });
+        Ok((guidance, user_guidance))
+    }
+
+    fn base_router(
+        &self,
+        management: axum::Router,
+        user_guidance: Option<(
+            briareus_guidance::storage::GuidanceRepository,
+            briareus_guidance::Authority,
+        )>,
+    ) -> axum::Router {
+        let app = private_mcp_router(
             Hand {
                 browser: self.browser.clone(),
                 sessions: Some(self.sessions.clone()),
                 telemetry: self.telemetry.clone(),
+                user_guidance,
             },
             self.identity.clone(),
             self.environment.clone(),
             private_settings(),
         )
         .merge(operator::router(self.browser.clone(), self.token.clone()))
-        .merge(management))
+        .merge(management);
+        app
+    }
+
+    async fn router(&self) -> Result<axum::Router> {
+        let management = administration::router(
+            self.sessions.clone(),
+            self.browser.settings().clone(),
+            &self.token,
+        )?;
+        let (guidance, user_guidance) = self.playwright_guidance().await?;
+        let app = self.base_router(management, user_guidance);
+        Ok(if let Some(admin) = guidance {
+            app.merge(admin.router("/internal/playwright/v1/guidance"))
+        } else {
+            app
+        })
     }
 
     async fn serve(self) -> Result<()> {
-        let app = self.router()?;
+        let app = self.router().await?;
         let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
         let (stop, receiver) = watch::channel(false);
         let registration = start_registration(self.discovery, receiver).await?;

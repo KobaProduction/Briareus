@@ -8,7 +8,7 @@ import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
 
-const props = defineProps<{ vocabulary?: string }>()
+const props = defineProps<{ hand: string }>()
 const { t } = useI18n()
 const label = (name: string) => t("analyzerG.guidance." + name)
 const tab = ref("developer")
@@ -20,7 +20,7 @@ const saving = ref(false)
 const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
-const tabs = computed(() => [{ id: "developer", label: "Developer" }, { id: "user", label: "User", badge: draft.value.length }])
+const tabs = computed(() => [{ id: "developer", label: label("developer") }, { id: "user", label: label("user"), badge: draft.value.length }])
 const tools = computed(() => [{ value: "*", label: label("all") }, ...(profile.value?.tools ?? []).map(item => ({ value: item.name, label: item.name }))])
 const operations = computed(() => [{ value: "*", label: label("allOps") },
   ...(profile.value?.tools.find(item => item.name === tool.value)?.operations ?? []).map(value => ({ value, label: value }))])
@@ -51,7 +51,7 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
   error.value = ""
   saved.value = false
   try {
-    const data = await settingsApi.analysisGuidance({ tool: nextTool, operation: nextOperation })
+    const data = await settingsApi.handGuidance(props.hand, { tool: nextTool, operation: nextOperation })
     if (generation !== current) return
     profile.value = data
     tool.value = nextTool
@@ -78,7 +78,7 @@ async function save() {
   saving.value = true
   error.value = ""
   try {
-    const result = await settingsApi.saveAnalysisGuidance(selection(), draft.value)
+    const result = await settingsApi.saveHandGuidance(props.hand, selection(), draft.value)
     current.user = result
     reset(result)
     saved.value = true
@@ -88,9 +88,10 @@ async function save() {
     saving.value = false
   }
 }
-watch(() => props.vocabulary, (next, previous) => {
-  if (!previous || previous === next) return
-  if (!dirty.value && !saving.value) void load("", "")
+defineExpose({ hasUnsavedChanges: () => dirty.value })
+watch(() => props.hand, () => {
+  profile.value = undefined
+  void load("", "")
 })
 watch(dirty, value => { if (value) saved.value = false })
 onMounted(() => { void load() })

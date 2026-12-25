@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use briareus_hand_core::{DiagnosticPolicy, HandError, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
@@ -26,7 +27,7 @@ const SKILL_URI: &str = "skill://server-project-workflow/SKILL.md";
 const MANIFEST_URI: &str = "skill://server-project-workflow/_manifest";
 const PROMPT_DESCRIPTION: &str =
     "Load the locally packaged Briareus workflow, independent of external Git.";
-const INSTRUCTIONS: &str = "Use skill://server-project-workflow/SKILL.md before opening or creating a Server project. Inspect existing workspaces, remotes, Git state, branches and worktrees first. Reuse /workspace/projects/<repo>; never create dated/task-suffixed clones.";
+const INSTRUCTIONS: &str = "Call get_help({}) before opening or creating a Server project; it returns the bundled workflow. Inspect existing workspaces, remotes, Git state, branches and worktrees first. Reuse /workspace/projects/<repo>; never create dated/task-suffixed clones.";
 fn typed<T: DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("static Server wire contract")
 }
@@ -127,6 +128,7 @@ pub struct Hand {
     pub guidance: GitGuidance,
     pub telemetry: Telemetry,
     pub version: String,
+    pub user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 impl Hand {
     async fn terminal_exec(&self, args: Args) -> Result<Value> {
@@ -403,6 +405,44 @@ impl Hand {
     }
 }
 
+async fn dispatch_server_tool(
+    hand: &Hand,
+    request: CallToolRequestParams,
+) -> std::result::Result<CallToolResponse, ErrorData> {
+    let started = Instant::now();
+    let name = request.name.to_string();
+    let invalid = request.input_responses.is_some() || request.request_state.is_some();
+    let arguments = Value::Object(request.arguments.unwrap_or_default());
+    let result = if invalid {
+        Err(RequestRejected("invalid tool request".into()).into())
+    } else {
+        hand.dispatch(&name, arguments).await
+    };
+    hand.record_tool_result(&name, started, &result);
+    Ok(Hand::tool_reply(&name, result))
+}
+
+async fn server_help(
+    hand: &Hand,
+    args: serde_json::Map<String, Value>,
+    context: &RequestContext<RoleServer>,
+) -> std::result::Result<Value, ErrorData> {
+    let response = unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: SKILL_URI,
+            markdown: SKILL,
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        catalog(),
+    )
+    .await?;
+    Ok(response)
+}
+
 impl ServerHandler for Hand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -421,7 +461,13 @@ impl ServerHandler for Hand {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(catalog().to_vec()))
+        Ok(ListToolsResult::with_all_items(
+            catalog()
+                .iter()
+                .cloned()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
+        ))
     }
     async fn list_resources(
         &self,
@@ -517,19 +563,17 @@ impl ServerHandler for Hand {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let started = Instant::now();
-        let name = request.name.to_string();
-        let invalid = request.input_responses.is_some() || request.request_state.is_some();
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let result = if invalid {
-            Err(RequestRejected("invalid tool request".into()).into())
-        } else {
-            self.dispatch(&name, arguments).await
-        };
-        self.record_tool_result(&name, started, &result);
-        Ok(Self::tool_reply(&name, result))
+        if request.name.as_ref() == unified_help::TOOL {
+            let response =
+                server_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
+        dispatch_server_tool(self, request).await
     }
 }
 

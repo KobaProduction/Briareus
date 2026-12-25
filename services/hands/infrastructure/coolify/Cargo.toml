@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+briareus-guidance = { path = "../../../../shared/contracts/guidance", features = ["mcp", "admin"] }
 regex = "1"
 sha2 = "0.11"
 briareus-hand-core = { path = "../../../../shared/hand-required/hand-core" }

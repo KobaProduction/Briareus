@@ -6,9 +6,15 @@ rust-version = "1.88"
 publish = false
 
 [features]
-mcp = ["dep:rmcp", "dep:serde_json"]
+mcp = ["dep:rmcp", "dep:serde_json", "dep:axum"]
+postgres = ["dep:sqlx", "dep:serde_json"]
+admin = ["postgres", "dep:axum", "dep:subtle", "dep:zeroize"]
 
 [dependencies]
+axum = { version = "0.8", optional = true }
+subtle = { version = "2.6", optional = true }
+zeroize = { version = "1", optional = true }
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres"], optional = true }
 rmcp = { version = "=3.10.0", default-features = false, features = ["server"], optional = true }
 serde_json = { version = "1", optional = true }
 hex = "0.4"

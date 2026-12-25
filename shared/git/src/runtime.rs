@@ -322,6 +322,50 @@ struct GitHandSession {
     identity: ServiceIdentity,
 }
 
+async fn attach_git_guidance<P: SourceControlProvider + 'static>(
+    mut handler: SourceControlMcp<AccountSource, P>,
+    id: &str,
+    environment: &str,
+) -> RuntimeResult<(
+    SourceControlMcp<AccountSource, P>,
+    Option<briareus_guidance::admin::GuidanceAdmin>,
+)> {
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        &format!("{}_hand", id),
+        &token,
+        "Call get_help for source-control guidance.",
+        "Use get_help for the provider's source-control workflow and published tool schemas.",
+        handler.guidance_tools(),
+    )
+    .await?;
+    if let Some(admin) = &guidance {
+        let authority = briareus_guidance::Authority::new(&token, &environment, &id)
+            .ok_or(HandError::Configuration)?;
+        handler = handler.with_guidance(admin.repository.clone(), authority);
+    }
+    Ok((handler, guidance))
+}
+
+fn attach_git_routes(
+    router: axum::Router,
+    management: Option<axum::Router>,
+    guidance: Option<briareus_guidance::admin::GuidanceAdmin>,
+    id: &str,
+) -> axum::Router {
+    let router = if let Some(admin) = management {
+        router.merge(admin)
+    } else {
+        router
+    };
+    let router = if let Some(admin) = guidance {
+        router.merge(admin.router(&format!("/internal/{}/v1/guidance", id)))
+    } else {
+        router
+    };
+    router
+}
+
 impl GitHandSession {
     async fn for_provider(id: &str, mode: Mode) -> RuntimeResult<Self> {
         let settings = GitHandRuntimeSettings::load(mode)?;
@@ -361,11 +405,11 @@ impl GitHandSession {
         let (listener, registry) = self.bind_private_listener().await?;
         let config = self.settings.telemetry_config(&self.id)?;
         let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-        let (router, id) = self.into_router(provider, &telemetry)?;
+        let (router, id) = self.into_router(provider, &telemetry).await?;
         serve_git_hand(listener, router, registry, telemetry, &id).await
     }
 
-    fn into_router<P: SourceControlProvider + 'static>(
+    async fn into_router<P: SourceControlProvider + 'static>(
         self,
         provider: P,
         telemetry: &Telemetry,
@@ -373,17 +417,15 @@ impl GitHandSession {
         let application = SourceControl::new(self.accounts, provider)?;
         let handler =
             SourceControlMcp::new(application, telemetry.clone()).with_policy(self.policy);
+        let (handler, guidance) =
+            attach_git_guidance(handler, &self.id, &self.settings.environment).await?;
         let router = private_mcp_router(
             handler,
             self.identity,
             self.settings.environment.clone(),
             self.settings.mcp_settings(&self.id),
         );
-        let router = if let Some(admin) = self.management {
-            router.merge(admin)
-        } else {
-            router
-        };
+        let router = attach_git_routes(router, self.management, guidance, &self.id);
         Ok((router, self.id))
     }
 }

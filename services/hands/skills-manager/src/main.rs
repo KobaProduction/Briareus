@@ -175,7 +175,34 @@ struct OwnerApps {
     polling_task: JoinHandle<()>,
 }
 
-fn build_owner_apps(
+async fn skills_guidance(
+    config: &Config,
+    mut handler: SkillsManager,
+) -> anyhow::Result<(
+    SkillsManager,
+    Option<briareus_guidance::admin::GuidanceAdmin>,
+)> {
+    let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "skills_manager",
+        &config.service_token,
+        "Call get_help for Skills Manager guidance.",
+        include_str!("../README.md"),
+        handler.guidance_tools(),
+    )
+    .await?;
+    if let Some(admin) = &guidance {
+        let authority = briareus_guidance::Authority::new(
+            &config.service_token,
+            &config.discovery.environment,
+            "skills-manager",
+        )
+        .ok_or_else(|| anyhow::anyhow!("Skills Manager guidance authority unavailable"))?;
+        handler = handler.with_guidance(admin.repository.clone(), authority);
+    }
+    Ok((handler, guidance))
+}
+
+async fn build_owner_apps(
     config: &Config,
     db: &Database,
     telemetry: &Telemetry,
@@ -183,11 +210,16 @@ fn build_owner_apps(
     let sync_telemetry = SyncTelemetry::new(telemetry);
     let store = SkillStore::new(db.clone()).with_sync_observer(Arc::new(sync_telemetry.clone()));
     let handler = SkillsManager::new(store.clone(), telemetry.clone());
+    let (handler, guidance) = skills_guidance(config, handler).await?;
     let webhook_app =
         webhook::router(store.clone(), &config.service_token, sync_telemetry.clone())?;
     let polling_task = tokio::spawn(polling::worker(store.clone(), sync_telemetry));
     let options = hand_router_options(config, telemetry);
     let app = hand_router(handler, store, options)?;
+    let app = match guidance {
+        Some(admin) => app.merge(admin.router("/internal/skills-manager/v1/guidance")),
+        None => app,
+    };
     Ok(OwnerApps {
         app,
         webhook_app,
@@ -200,7 +232,7 @@ async fn build_runtime(
     db: Database,
     telemetry: Telemetry,
 ) -> anyhow::Result<Runtime> {
-    let apps = build_owner_apps(&config, &db, &telemetry)?;
+    let apps = build_owner_apps(&config, &db, &telemetry).await?;
     let (stop, registration) = announce_discovery(&config).await?;
     Ok(Runtime {
         address: config.listen,

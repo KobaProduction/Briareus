@@ -9,6 +9,11 @@ services:
       context: ../../..
       dockerfile: services/hands/ghidra/Dockerfile
     environment:
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       OTEL_SERVICE_NAME: briareus-ghidra
       GHIDRA_MCP_WORKER_URLS: ${GHIDRA_MCP_WORKER_URLS:?}

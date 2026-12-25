@@ -1,5 +1,6 @@
 //! MCP transport surface. Keep SigNoz semantics in signoz.rs and the
 //! reusable Hand contracts in shared/hand-required/hand-core.
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use std::{
     env,
     net::{IpAddr, SocketAddr},
@@ -235,6 +236,7 @@ pub struct SigNozHand<D: AccountDirectory> {
     api: Arc<SigNozApi<D>>,
     telemetry: Telemetry,
     tool_router: ToolRouter<Self>,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 impl<D: AccountDirectory> Clone for SigNozHand<D> {
@@ -243,12 +245,67 @@ impl<D: AccountDirectory> Clone for SigNozHand<D> {
             api: Arc::clone(&self.api),
             telemetry: self.telemetry.clone(),
             tool_router: self.tool_router.clone(),
+            user_guidance: self.user_guidance.clone(),
         }
     }
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HelpRequest {
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    operation: Option<String>,
+}
+
+fn resolve_signoz_help<D: AccountDirectory + 'static>(
+    hand: &SigNozHand<D>,
+    args: serde_json::Map<String, Value>,
+) -> Result<Json<Value>, String> {
+    let guide = unified_help::Guide {
+        uri: "skill://signoz/SKILL.md",
+        markdown: include_str!("../README.md"),
+    };
+    guide
+        .resolve(&args, |name, operation| {
+            let tool = hand
+                .tool_router
+                .list_all()
+                .into_iter()
+                .find(|t| t.name.as_ref() == name)
+                .ok_or_else(|| rmcp::ErrorData::invalid_params("Unknown published tool", None))?;
+            unified_help::describe_tool(&tool, operation)
+        })
+        .map(Json)
+        .map_err(|error| error.message.to_string())
+}
+
 #[tool_router(router = tool_router)]
 impl<D: AccountDirectory + 'static> SigNozHand<D> {
+    #[tool(
+        name = "get_help",
+        description = "Read the built-in Hand guide or inspect a published tool. Never executes the selected tool.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn get_help(
+        &self,
+        Parameters(request): Parameters<HelpRequest>,
+    ) -> Result<Json<Value>, String> {
+        let mut args = serde_json::Map::new();
+        if let Some(name) = request.tool {
+            args.insert("tool".into(), json!(name));
+        }
+        if let Some(op) = request.operation {
+            args.insert("operation".into(), json!(op));
+        }
+        resolve_signoz_help(self, args)
+    }
+
     fn assign_output_schema(
         tools: &mut ToolRouter<Self>,
         names: &[&str],
@@ -279,6 +336,13 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
         Self::assign_output_schema(tools, WRAPPED_SIGNOZ_TOOLS, wrapped);
     }
 
+    fn guidance_tools(&self) -> Vec<briareus_guidance::instructions::ToolChoice> {
+        self.tool_router
+            .list_all()
+            .into_iter()
+            .map(|tool| briareus_guidance::help::choice(&tool))
+            .collect()
+    }
     fn new(api: SigNozApi<D>, telemetry: Telemetry) -> Self {
         let mut tool_router = Self::tool_router();
         // Preserve the FastMCP result-wrapper distinction for existing clients.
@@ -287,6 +351,7 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
             api: Arc::new(api),
             telemetry,
             tool_router,
+            user_guidance: None,
         }
     }
 
@@ -731,12 +796,72 @@ impl<D: AccountDirectory + 'static> SigNozHand<D> {
     }
 }
 
+async fn signoz_help<D: AccountDirectory + 'static>(
+    hand: &SigNozHand<D>,
+    args: serde_json::Map<String, Value>,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<Value, rmcp::ErrorData> {
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://signoz/SKILL.md",
+            markdown: include_str!("../README.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &hand.tool_router.list_all(),
+    )
+    .await
+}
+
 #[tool_handler(router = self.tool_router)]
 impl<D: AccountDirectory + 'static> ServerHandler for SigNozHand<D> {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://signoz/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            guide.resource(),
+        ]))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://signoz/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response =
+                signoz_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                rmcp::model::CallToolResult::structured(response),
+            ));
+        }
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("signoz", env!("CARGO_PKG_VERSION")))
-            .with_instructions("SigNoz Hand; select an explicit account_id. Alert mutations require owner-managed permission and confirmation; delivery tests send real notifications.")
+            .with_instructions("Call get_help({}) for SigNoz guidance. Select an explicit account_id. Alert mutations require owner-managed permission and confirmation; delivery tests send real notifications.")
     }
 }
 
@@ -791,21 +916,59 @@ async fn owner_api() -> anyhow::Result<(SigNozApi<ProviderAccountStore>, Router)
     Ok((api, management))
 }
 
-async fn owner_router() -> anyhow::Result<(Router, Telemetry)> {
-    let (api, management) = owner_api().await?;
-    // The blocking OTLP exporter owns a nested runtime, not a Tokio worker.
-    let config = telemetry_config()?;
-    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
-    let server = SigNozHand::new(api, telemetry.clone());
+async fn attach_signoz_guidance(
+    server: &mut SigNozHand<ProviderAccountStore>,
+    token: &str,
+) -> anyhow::Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "signoz_hand",
+        &token,
+        "Call get_help for SigNoz guidance.",
+        include_str!("../README.md"),
+        server.guidance_tools(),
+    )
+    .await?;
+    if let Some(admin) = &guidance {
+        let authority = Authority::new(
+            &token,
+            &env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+            "signoz",
+        )
+        .ok_or_else(|| anyhow::anyhow!("SigNoz guidance authority unavailable"))?;
+        server.user_guidance = Some((admin.repository.clone(), authority));
+    }
+    Ok(guidance)
+}
+
+fn signoz_router(
+    server: SigNozHand<ProviderAccountStore>,
+    management: Router,
+    guidance: Option<briareus_guidance::admin::GuidanceAdmin>,
+) -> Router {
     let settings = PrivateMcpSettings::from_csv(
         env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
         env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
     );
     let environment = env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default();
-    Ok((
-        router(server, settings, environment).merge(management),
-        telemetry,
-    ))
+    {
+        let app = router(server, settings, environment).merge(management);
+        if let Some(admin) = guidance {
+            app.merge(admin.router("/internal/signoz/v1/guidance"))
+        } else {
+            app
+        }
+    }
+}
+
+async fn owner_router() -> anyhow::Result<(Router, Telemetry)> {
+    let (api, management) = owner_api().await?;
+    // The blocking OTLP exporter owns a nested runtime, not a Tokio worker.
+    let config = telemetry_config()?;
+    let telemetry = tokio::task::spawn_blocking(move || Telemetry::start(config)).await??;
+    let mut server = SigNozHand::new(api, telemetry.clone());
+    let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let guidance = attach_signoz_guidance(&mut server, &token).await?;
+    Ok((signoz_router(server, management, guidance), telemetry))
 }
 
 fn listen_address() -> anyhow::Result<SocketAddr> {

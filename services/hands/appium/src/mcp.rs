@@ -6,6 +6,7 @@ use crate::{
     profiles::{FindStrategy, Operation},
     sessions::{Factory, Sessions},
 };
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
@@ -20,21 +21,54 @@ use std::sync::Arc;
 
 pub struct Mobile<F: Factory> {
     sessions: Arc<Sessions<F>>,
+    guidance: Option<GuidanceRepository>,
+    authority: Option<Authority>,
 }
 impl<F: Factory> Clone for Mobile<F> {
     fn clone(&self) -> Self {
         Self {
             sessions: self.sessions.clone(),
+            guidance: self.guidance.clone(),
+            authority: self.authority.clone(),
         }
     }
 }
 impl<F: Factory> Mobile<F> {
+    async fn help(
+        &self,
+        args: serde_json::Map<String, Value>,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        let response = unified_help::resolve_with_user(
+            unified_help::Guide {
+                uri: "skill://appium/SKILL.md",
+                markdown: include_str!("../README.md"),
+            },
+            args,
+            context,
+            self.guidance.as_ref().zip(self.authority.as_ref()),
+            &mobile_tool_catalog(),
+        )
+        .await?;
+        Ok(response)
+    }
     pub fn from_shared(sessions: Arc<Sessions<F>>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            guidance: None,
+            authority: None,
+        }
+    }
+    pub fn with_guidance(mut self, repository: GuidanceRepository, authority: Authority) -> Self {
+        self.guidance = Some(repository);
+        self.authority = Some(authority);
+        self
     }
     pub fn new(sessions: Sessions<F>) -> Self {
         Self {
             sessions: Arc::new(sessions),
+            guidance: None,
+            authority: None,
         }
     }
 }
@@ -157,7 +191,7 @@ fn interaction_tool_definitions() -> Vec<Tool> {
     ]
 }
 
-fn mobile_tool_catalog() -> Vec<Tool> {
+pub fn mobile_tool_catalog() -> Vec<Tool> {
     let mut tools = ownership_tool_definitions();
     tools.extend(inspection_tool_definitions());
     tools.extend(interaction_tool_definitions());
@@ -253,22 +287,62 @@ impl<F: Factory + 'static> Mobile<F> {
     }
 }
 impl<F: Factory + 'static> ServerHandler for Mobile<F> {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://appium/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            guide.resource(),
+        ]))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://appium/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("appium", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Call get_help without arguments for the bundled Hand guide; use get_help with a published tool name for its schema. Developer guidance is read-only. User guidance is available only to verified callers when supported.")
     }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(mobile_tool_catalog()))
+        Ok(ListToolsResult::with_all_items(
+            mobile_tool_catalog()
+                .into_iter()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
+        ))
     }
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response = self
+                .help(request.arguments.unwrap_or_default(), &context)
+                .await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
         let args = Value::Object(request.arguments.unwrap_or_default());
         let result = self.dispatch_tool(request.name.as_ref(), args).await;
         Ok(CallToolResponse::Complete(match result {

@@ -168,31 +168,87 @@ impl ServerRoutes {
             guidance: self.guidance.clone(),
             telemetry: telemetry.clone(),
             version: version(),
+            user_guidance: None,
         }
     }
 
-    fn mount(
+    async fn mount(
         self,
         runtime: &ProcessRuntime,
         jobs: &Jobs,
         telemetry: &Telemetry,
-    ) -> (Router, Option<DiscoveryRegistry>) {
-        let handler = self.handler(jobs, telemetry);
-        let OwnerControls {
-            token,
-            policy,
-            management,
-        } = self.owner;
-        let app = private_mcp_router(
+    ) -> Result<(Router, Option<DiscoveryRegistry>)> {
+        let mut handler = self.handler(jobs, telemetry);
+        let guidance_router =
+            mount_guidance(&mut handler, &self.owner.token, &self.environment).await?;
+        let app = compose_server_app(
             handler,
             self.identity,
             self.environment,
-            configured_private_http(),
-        )
+            self.owner,
+            (runtime, guidance_router),
+        );
+        Ok((app, self.discovery))
+    }
+}
+
+fn compose_server_app(
+    handler: briareus_server::mcp::Hand,
+    identity: ServiceIdentity,
+    environment: String,
+    owner: OwnerControls,
+    runtime: (&ProcessRuntime, Option<Router>),
+) -> Router {
+    let (runtime, guidance_router) = runtime;
+    let OwnerControls {
+        token,
+        policy,
+        management,
+    } = owner;
+    let app = private_mcp_router(handler, identity, environment, configured_private_http())
         .merge(git_push::router(runtime.clone(), policy, &token))
         .merge(management);
-        (app, self.discovery)
+    let app = if let Some(admin) = guidance_router {
+        app.merge(admin)
+    } else {
+        app
+    };
+    app
+}
+
+async fn server_guidance_admin(
+    token: &str,
+) -> Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let guide_tools = briareus_server::mcp::catalog()
+        .iter()
+        .map(|tool| briareus_guidance::help::choice(&tool))
+        .collect();
+    let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "server_hand",
+        token,
+        "Call get_help for Server workflow guidance.",
+        include_str!("skills/server-project-workflow/SKILL.md"),
+        guide_tools,
+    )
+    .await?;
+    Ok(guidance)
+}
+
+async fn mount_guidance(
+    handler: &mut briareus_server::mcp::Hand,
+    token: &str,
+    environment: &str,
+) -> Result<Option<Router>> {
+    let guidance = server_guidance_admin(token).await?;
+    let guidance_router = guidance
+        .as_ref()
+        .map(|admin| admin.clone().router("/internal/server/v1/guidance"));
+    if let Some(admin) = &guidance {
+        let authority = briareus_guidance::Authority::new(token, environment, "server")
+            .ok_or_else(|| anyhow::anyhow!("Server guidance authority unavailable"))?;
+        handler.user_guidance = Some((admin.repository.clone(), authority));
     }
+    Ok(guidance_router)
 }
 
 struct ReadyServer {
@@ -213,7 +269,7 @@ impl ReadyServer {
         let owner = OwnerControls::open(token).await?;
         let telemetry = start_telemetry(&environment).await?;
         let routes = ServerRoutes::open(environment, owner)?;
-        let (app, discovery) = routes.mount(&runtime, &jobs, &telemetry);
+        let (app, discovery) = routes.mount(&runtime, &jobs, &telemetry).await?;
         Ok(Self {
             runtime,
             jobs,

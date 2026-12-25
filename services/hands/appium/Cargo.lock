@@ -166,6 +166,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "briareus-guidance",
  "briareus-mcp-runtime",
  "briareus-service-discovery-rs",
  "libc",
@@ -180,6 +181,22 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "briareus-guidance"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hex",
+ "hmac",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
  "zeroize",
 ]
 

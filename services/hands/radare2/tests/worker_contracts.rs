@@ -91,6 +91,7 @@ fn wire_router(backend: Backend) -> Router {
         Radare2 {
             backend,
             telemetry: fixture_telemetry(),
+            user_guidance: None,
         },
         ServiceIdentity::new("radare2", "radare2", "analysis").unwrap(),
         "test".into(),

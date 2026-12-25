@@ -70,7 +70,7 @@ const projectColumns = computed(() => [
   { title: t("common.actions"), key: "actions", width: 270 },
 ])
 async function closeProject(): Promise<void> {
-  const close = () => { ++detailGeneration; detail.value = null; coverage.value = null }
+  const close = async (): Promise<void> => { ++detailGeneration; detail.value = null; coverage.value = null }
   if (workbench.value?.hasUnsavedChanges()) {
     await confirmAction(t("analysis.discardWorkbenchChanges"), close)
   } else close()

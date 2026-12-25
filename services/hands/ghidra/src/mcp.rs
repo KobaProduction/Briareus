@@ -1,5 +1,6 @@
 //! Native public MCP facade. The Gateway remains the authorization boundary.
 use axum::http::request::Parts;
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use std::time::Instant;
 
 use briareus_hand_core::{HandError, Telemetry};
@@ -33,6 +34,7 @@ pub struct Ghidra {
     pub supervisor: Option<crate::supervisor::Supervisor>,
     pub session_settings: Option<crate::session_settings::SessionSettings>,
     pub jobs: Option<crate::jobs::Jobs>,
+    pub user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 fn string_arg<'a>(args: &'a Arguments, name: &str, required: bool) -> Result<&'a str, EngineError> {
@@ -321,6 +323,42 @@ fn managed_schema_has(catalog: &Catalog, field: &str) -> bool {
 
 // Only the managed, digest-checked firmware scope opts into defaults. Keep
 // serde defaults unchanged for ordinary sweeps and historical journal records.
+fn firmware_enabled(
+    field: &str,
+    prior: fn(&ProjectAnalysisJob) -> bool,
+    prerequisite: bool,
+    source: (
+        &Arguments,
+        Option<&ProjectAnalysisJob>,
+        &dyn Fn(&str) -> bool,
+    ),
+) -> bool {
+    let (args, saved, available) = source;
+    args.get(field)
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| saved.map_or_else(|| prerequisite && available(field), prior))
+}
+
+fn firmware_guid_links(
+    job: &mut ProjectAnalysisJob,
+    args: &Arguments,
+    saved: Option<&ProjectAnalysisJob>,
+    available: &impl Fn(&str) -> bool,
+) {
+    job.link_guid_candidates = firmware_enabled(
+        "link_guid_candidates",
+        |s| s.link_guid_candidates,
+        true,
+        (args, saved, available),
+    );
+    job.link_service_evidence = firmware_enabled(
+        "link_service_evidence",
+        |s| s.link_service_evidence,
+        job.link_guid_candidates,
+        (args, saved, available),
+    );
+}
+
 fn firmware_defaults(
     job: &mut ProjectAnalysisJob,
     args: &Arguments,
@@ -330,10 +368,8 @@ fn firmware_defaults(
     if job.firmware_workspace_path.is_none() || job.firmware_sha256.is_none() {
         return;
     }
-    let enabled = |field: &str, prior: fn(&ProjectAnalysisJob) -> bool, prerequisite: bool| {
-        args.get(field)
-            .and_then(Value::as_bool)
-            .unwrap_or_else(|| saved.map_or_else(|| prerequisite && available(field), prior))
+    let enabled = |field, prior, prerequisite| {
+        firmware_enabled(field, prior, prerequisite, (args, saved, &available))
     };
     job.apply_uefi_types = enabled("apply_uefi_types", |s| s.apply_uefi_types, true);
     job.propagate_uefi_tables = enabled(
@@ -346,12 +382,7 @@ fn firmware_defaults(
         |s| s.discover_uefi_guids,
         job.apply_uefi_types,
     );
-    job.link_guid_candidates = enabled("link_guid_candidates", |s| s.link_guid_candidates, true);
-    job.link_service_evidence = enabled(
-        "link_service_evidence",
-        |s| s.link_service_evidence,
-        job.link_guid_candidates,
-    );
+    firmware_guid_links(job, args, saved, &available);
 }
 
 fn verify_managed_options(catalog: &Catalog, args: &Arguments) -> Result<(), EngineError> {
@@ -824,30 +855,34 @@ impl Ghidra {
             .await
     }
 
+    async fn create_owned_project(&self, args: &Arguments) -> Result<Value, EngineError> {
+        local_args(args, &["name", "parent_dir"])?;
+        self.projects
+            .create_project(
+                string_arg(args, "name", true)?,
+                string_arg(args, "parent_dir", false)?,
+            )
+            .await
+    }
+
+    async fn rename_owned_project(&self, args: &Arguments) -> Result<Value, EngineError> {
+        local_args(args, &["project_id", "new_name"])?;
+        self.projects
+            .rename_project(
+                string_arg(args, "project_id", true)?,
+                string_arg(args, "new_name", true)?,
+            )
+            .await
+    }
+
     async fn project_mutation_misc(
         &self,
         kind: LocalTool,
         args: &Arguments,
     ) -> Result<Value, EngineError> {
         match kind {
-            LocalTool::CreateProject => {
-                local_args(args, &["name", "parent_dir"])?;
-                self.projects
-                    .create_project(
-                        string_arg(args, "name", true)?,
-                        string_arg(args, "parent_dir", false)?,
-                    )
-                    .await
-            }
-            LocalTool::RenameProject => {
-                local_args(args, &["project_id", "new_name"])?;
-                self.projects
-                    .rename_project(
-                        string_arg(args, "project_id", true)?,
-                        string_arg(args, "new_name", true)?,
-                    )
-                    .await
-            }
+            LocalTool::CreateProject => self.create_owned_project(args).await,
+            LocalTool::RenameProject => self.rename_owned_project(args).await,
             LocalTool::DeleteProject => {
                 local_args(args, &["project_id"])?;
                 self.projects
@@ -1209,10 +1244,84 @@ impl Ghidra {
         (tool_response(result), classification)
     }
 }
+async fn help_tools(hand: &Ghidra, empty: bool) -> Result<Vec<rmcp::model::Tool>, ErrorData> {
+    let tools = if empty {
+        Vec::new()
+    } else {
+        hand.catalog
+            .refresh(&hand.projects)
+            .await
+            .map_err(|_| ErrorData::internal_error("Native catalog unavailable", None))?
+            .tools()
+    };
+    Ok(tools)
+}
+
+async fn get_help(
+    hand: &Ghidra,
+    args: serde_json::Map<String, serde_json::Value>,
+    context: &RequestContext<RoleServer>,
+) -> Result<serde_json::Value, ErrorData> {
+    let tools = help_tools(hand, args.is_empty()).await?;
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://ghidra/SKILL.md",
+            markdown: include_str!("../README.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &tools,
+    )
+    .await
+}
+
+fn annotate_ghidra(
+    hand: &Ghidra,
+    response: &mut CallToolResult,
+    classification: &Result<(), HandError>,
+    context: &RequestContext<RoleServer>,
+) {
+    annotate_proxy_outcome(
+        response,
+        classification,
+        analysis_g_proxy(context),
+        &hand.telemetry,
+    );
+}
+
 impl ServerHandler for Ghidra {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://ghidra/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            guide.resource(),
+        ]))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://ghidra/SKILL.md",
+            markdown: include_str!("../README.md"),
+        };
+        Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("ghidra", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Call get_help without arguments for the bundled Hand guide; use get_help with a published tool name for its schema. Developer guidance is read-only. User guidance is available only to verified callers when supported.")
     }
 
     async fn list_tools(
@@ -1224,7 +1333,13 @@ impl ServerHandler for Ghidra {
             self.catalog.refresh(&self.projects).await.map_err(|_| {
                 ErrorData::internal_error("Native catalog refresh unavailable", None)
             })?;
-        Ok(ListToolsResult::with_all_items(catalog.tools()))
+        Ok(ListToolsResult::with_all_items(
+            catalog
+                .tools()
+                .into_iter()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
+        ))
     }
 
     async fn call_tool(
@@ -1232,6 +1347,13 @@ impl ServerHandler for Ghidra {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response = get_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
         let (mut response, classification) = self
             .recorded_tool(
                 request.name.as_ref(),
@@ -1239,12 +1361,7 @@ impl ServerHandler for Ghidra {
                 Instant::now(),
             )
             .await;
-        annotate_proxy_outcome(
-            &mut response,
-            &classification,
-            analysis_g_proxy(&context),
-            &self.telemetry,
-        );
+        annotate_ghidra(self, &mut response, &classification, &context);
         Ok(CallToolResponse::Complete(response))
     }
 }
@@ -1272,6 +1389,17 @@ mod firmware_defaults_tests {
         json!({"firmware_workspace_path":"image.fv","firmware_sha256":"a".repeat(64)})
     }
 
+    fn assert_managed_defaults(job: &ProjectAnalysisJob) {
+        assert!(job.apply_uefi_types && job.propagate_uefi_tables && job.discover_uefi_guids);
+        assert!(job.link_guid_candidates && job.link_service_evidence);
+        assert!(!job.export_c && !job.reanalyze && !job.repair_compact_pe_mappings);
+    }
+
+    fn assert_unmanaged_defaults(job: &ProjectAnalysisJob) {
+        assert!(!job.apply_uefi_types && !job.propagate_uefi_tables && !job.discover_uefi_guids);
+        assert!(!job.link_guid_candidates && !job.link_service_evidence);
+    }
+
     #[test]
     fn only_a_managed_firmware_source_enables_the_supported_pipeline() {
         let mut existing = firmware();
@@ -1279,9 +1407,7 @@ mod firmware_defaults_tests {
         for fields in [firmware(), existing] {
             let job = plan(fields, None, &[]);
             job.validate().unwrap();
-            assert!(job.apply_uefi_types && job.propagate_uefi_tables && job.discover_uefi_guids);
-            assert!(job.link_guid_candidates && job.link_service_evidence);
-            assert!(!job.export_c && !job.reanalyze && !job.repair_compact_pe_mappings);
+            assert_managed_defaults(&job);
         }
         for fields in [
             json!({}),
@@ -1290,10 +1416,7 @@ mod firmware_defaults_tests {
             json!({"firmware_workspace_path":"x.fv"}),
         ] {
             let job = plan(fields, None, &[]);
-            assert!(
-                !job.apply_uefi_types && !job.propagate_uefi_tables && !job.discover_uefi_guids
-            );
-            assert!(!job.link_guid_candidates && !job.link_service_evidence);
+            assert_unmanaged_defaults(&job);
         }
     }
 

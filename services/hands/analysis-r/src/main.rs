@@ -61,12 +61,76 @@ async fn stop(
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
 }
 
-async fn serve(config: Config, backend: Backend, telemetry: Telemetry) -> anyhow::Result<()> {
-    let handler = Analyzer {
+fn catalog_provider(backend: Backend) -> briareus_guidance::admin::CatalogProvider {
+    let backend = backend.clone();
+    Arc::new(move || {
+        let backend = backend.clone();
+        Box::pin(async move {
+            let tools = backend
+                .tools()
+                .await
+                .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+            Ok(tools
+                .iter()
+                .map(|tool| briareus_guidance::help::choice(tool))
+                .collect())
+        })
+    })
+}
+
+async fn prepare_guidance(
+    config: &Config,
+    backend: &Backend,
+) -> anyhow::Result<(
+    Option<briareus_guidance::admin::GuidanceAdmin>,
+    Option<(
+        briareus_guidance::storage::GuidanceRepository,
+        briareus_guidance::Authority,
+    )>,
+)> {
+    let mut user_guidance = None;
+    let token = std::env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "analysis-r",
+        &token,
+        "Call get_help for Analyzer-R guidance.",
+        include_str!("../README.md"),
+        Vec::new(),
+    )
+    .await?;
+    if let Some(admin) = &mut guidance {
+        admin.catalog = Some(catalog_provider(backend.clone()));
+        let authority =
+            briareus_guidance::Authority::new(&token, &config.discovery.environment, "analysis-r")
+                .ok_or_else(|| anyhow::anyhow!("Analyzer-R guidance authority unavailable"))?;
+        user_guidance = Some((admin.repository.clone(), authority));
+    }
+    Ok((guidance, user_guidance))
+}
+
+async fn build_hand_app(
+    config: &Config,
+    backend: &Backend,
+    telemetry: &Telemetry,
+) -> anyhow::Result<axum::Router> {
+    let mut handler = Analyzer {
         backend: backend.clone(),
         telemetry: telemetry.clone(),
+        user_guidance: None,
     };
-    let app = app(&config, handler, telemetry.enabled());
+    let (guidance, user_guidance) = prepare_guidance(config, backend).await?;
+    handler.user_guidance = user_guidance;
+    let app = app(config, handler, telemetry.enabled());
+    let app = if let Some(admin) = guidance {
+        app.merge(admin.router("/internal/analysis-r/v1/guidance"))
+    } else {
+        app
+    };
+    Ok(app)
+}
+
+async fn serve(config: Config, backend: Backend, telemetry: Telemetry) -> anyhow::Result<()> {
+    let app = build_hand_app(&config, &backend, &telemetry).await?;
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let (sender, receiver) = watch::channel(false);
     let registration = register(&config, receiver).await?;

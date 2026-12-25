@@ -65,8 +65,11 @@ async fn setup(store: &Store) -> (String, Backend, JoinHandle<()>, JoinHandle<()
 }
 
 fn panel(url: &str, method: reqwest::Method, who: &str, query: &str) -> reqwest::RequestBuilder {
-    use briareus_guidance::instructions::{ADMIN_PATH, OWNER_HEADER};
-    let path = reqwest::Url::parse(url).unwrap().join(ADMIN_PATH).unwrap();
+    use briareus_guidance::instructions::OWNER_HEADER;
+    let path = reqwest::Url::parse(url)
+        .unwrap()
+        .join("/internal/analysis-g/v1/guidance")
+        .unwrap();
     reqwest::Client::new()
         .request(method, format!("{path}{query}"))
         .header(OWNER_HEADER, briareus_guidance::owner_key(who))
@@ -138,7 +141,7 @@ async fn assert_forbidden_guidance_fields(url: &str) {
 async fn assert_private_admin(url: &str) {
     let unauth = reqwest::Url::parse(url)
         .unwrap()
-        .join(briareus_guidance::instructions::ADMIN_PATH)
+        .join("/internal/analysis-g/v1/guidance")
         .unwrap();
     assert_eq!(reqwest::get(unauth).await.unwrap().status(), 401);
     let read = |query| panel(url, reqwest::Method::GET, "bob", query);
@@ -294,7 +297,7 @@ async fn guidance_postgres_roundtrip() {
     let Store::Postgres(pool) = &reopened else {
         panic!()
     };
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.guidance_audit")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.agent_guidance_events")
         .fetch_one(pool)
         .await
         .unwrap();

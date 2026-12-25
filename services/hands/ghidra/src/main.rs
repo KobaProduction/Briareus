@@ -266,7 +266,17 @@ impl OwnerServices {
             session_settings: self.settings,
             jobs: self.jobs,
             telemetry,
+            user_guidance: None,
         }
+    }
+
+    fn lifecycle(&self, projects: &ProjectPool, telemetry: &Telemetry) -> IdleLifecycle {
+        IdleLifecycle::new(
+            projects.clone(),
+            telemetry.clone(),
+            self.settings.as_ref(),
+            self.jobs.clone(),
+        )
     }
 
     async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
@@ -276,15 +286,59 @@ impl OwnerServices {
         let projects =
             ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
         let telemetry = start_telemetry(&config).await?;
-        let lifecycle = IdleLifecycle::new(
-            projects.clone(),
-            telemetry.clone(),
-            self.settings.as_ref(),
-            self.jobs.clone(),
-        );
-        let handler = self.into_handler(projects, catalog, telemetry);
-        Ok(ReadyService::new(config, handler, lifecycle))
+        let lifecycle = self.lifecycle(&projects, &telemetry);
+        let mut handler = self.into_handler(projects, catalog, telemetry);
+        let guidance = configure_guidance(&mut handler, &config.discovery.environment).await?;
+        let mut ready = ReadyService::new(config, handler, lifecycle);
+        if let Some(admin) = guidance {
+            ready.app = ready
+                .app
+                .merge(admin.router("/internal/ghidra/v1/guidance"));
+        }
+        Ok(ready)
     }
+}
+
+fn guidance_catalog(handler: &Ghidra) -> briareus_guidance::admin::CatalogProvider {
+    let catalog = handler.catalog.clone();
+    let projects = handler.projects.clone();
+    std::sync::Arc::new(move || {
+        let catalog = catalog.clone();
+        let projects = projects.clone();
+        Box::pin(async move {
+            let tools = catalog
+                .refresh(&projects)
+                .await
+                .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?
+                .tools();
+            Ok(tools
+                .iter()
+                .map(|tool| briareus_guidance::help::choice(tool))
+                .collect())
+        })
+    })
+}
+
+async fn configure_guidance(
+    handler: &mut Ghidra,
+    environment: &str,
+) -> anyhow::Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let token = std::env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
+    let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "ghidra",
+        &token,
+        "Call get_help for Ghidra guidance.",
+        include_str!("../README.md"),
+        Vec::new(),
+    )
+    .await?;
+    if let Some(admin) = &mut guidance {
+        admin.catalog = Some(guidance_catalog(handler));
+        let authority = briareus_guidance::Authority::new(&token, environment, "ghidra")
+            .ok_or_else(|| anyhow::anyhow!("Ghidra guidance authority unavailable"))?;
+        handler.user_guidance = Some((admin.repository.clone(), authority));
+    }
+    Ok(guidance)
 }
 
 async fn start_telemetry(config: &config::Config) -> anyhow::Result<Telemetry> {

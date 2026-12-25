@@ -285,7 +285,7 @@ const LEGACY_GUIDANCE_SCHEMA: &str = "CREATE SCHEMA analysis_g;
                VALUES('fixture-owner','*',4,0);";
 
 async fn seed_legacy_schema(pool: &PgPool) {
-    // Recreate the prior schema to prove an in-place, data-preserving upgrade.
+    // Recreate retired tables to verify that the upgrade removes them.
     sqlx::raw_sql(LEGACY_GUIDANCE_SCHEMA)
         .execute(pool)
         .await
@@ -293,7 +293,7 @@ async fn seed_legacy_schema(pool: &PgPool) {
 }
 
 async fn assert_no_revision_columns(pool: &PgPool) {
-    for table in ["public_vocabulary", "guidance", "guidance_audit"] {
+    for table in ["public_vocabulary"] {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM information_schema.columns
              WHERE table_schema='analysis_g' AND table_name=$1 AND column_name='revision'",
@@ -307,22 +307,20 @@ async fn assert_no_revision_columns(pool: &PgPool) {
 }
 
 async fn assert_migrated_guidance(pool: &PgPool, phase: &str) {
-    let persisted: String = sqlx::query_scalar(
-        "SELECT entries FROM analysis_g.guidance WHERE owner_key='fixture-owner' AND target='*'",
+    let retired: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_tables WHERE schemaname='analysis_g'
+         AND tablename IN ('guidance','guidance_audit')",
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    if phase == "save" {
-        assert_eq!(persisted, "[]");
-    } else {
-        assert!(persisted.contains("second"));
-    }
-    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.guidance_audit")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(audit_count, if phase == "save" { 1 } else { 3 });
+    assert_eq!(retired, 0);
+    let audit_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis_g.agent_guidance_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(audit_count, if phase == "save" { 0 } else { 2 });
 }
 
 async fn assert_migrated_schema(pool: &PgPool, phase: &str) {
@@ -337,11 +335,12 @@ async fn assert_migrated_schema(pool: &PgPool, phase: &str) {
 
 async fn assert_migrated_writes(pool: &PgPool, store: &Store) {
     crate::guidance::verify_migrated_postgres_guidance(store).await;
-    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis_g.guidance_audit")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(audit_count, 3);
+    let audit_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis_g.agent_guidance_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(audit_count, 2);
 }
 
 async fn run_postgres_phase(phase: &str) {

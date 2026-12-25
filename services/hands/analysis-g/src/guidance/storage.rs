@@ -1,21 +1,17 @@
 use super::*;
+use briareus_guidance::storage::GuidanceRepository;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 
-pub(crate) async fn prepare(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS analysis_g.guidance (
-        owner_key TEXT NOT NULL CHECK (owner_key <> ''), target TEXT NOT NULL,
-        entries TEXT NOT NULL, PRIMARY KEY(owner_key, target));
-        CREATE TABLE IF NOT EXISTS analysis_g.guidance_audit (
-        changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        owner_key TEXT NOT NULL CHECK (owner_key <> ''), target TEXT NOT NULL,
-        entry_count INTEGER NOT NULL,
-        event_id BIGSERIAL PRIMARY KEY);",
-    )
-    .execute(&mut **tx)
-    .await?;
+pub(crate) async fn prepare(
+    tx: &mut Transaction<'_, Postgres>,
+    pool: &PgPool,
+) -> anyhow::Result<()> {
+    GuidanceRepository::new(pool.clone(), "analysis_g")
+        .map_err(|error| anyhow::anyhow!(error))?
+        .prepare(tx)
+        .await?;
     Ok(())
 }
 
@@ -28,78 +24,6 @@ pub(super) struct Repository {
 fn unavailable() -> ErrorData {
     ErrorData::internal_error("Guidance unavailable", None)
 }
-async fn read_rows(
-    pool: &PgPool,
-    actor: &Actor,
-    targets: &[String],
-) -> Result<Vec<(String, String)>, ErrorData> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target,entries FROM analysis_g.guidance
-             WHERE owner_key=$1 AND target=ANY($2::text[])",
-    )
-    .bind(&actor.key)
-    .bind(targets)
-    .fetch_all(pool)
-    .await
-    .map_err(|_| unavailable())?;
-    Ok(rows)
-}
-
-async fn insert_audit(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    target: &str,
-    count: usize,
-) -> Result<(), ErrorData> {
-    sqlx::query(
-        "INSERT INTO analysis_g.guidance_audit
-            (owner_key,target,entry_count) VALUES($1,$2,$3)",
-    )
-    .bind(&actor.key)
-    .bind(target)
-    .bind(count as i32)
-    .execute(&mut **tx)
-    .await
-    .map_err(|_| unavailable())?;
-    Ok(())
-}
-
-async fn write_rows(
-    pool: &PgPool,
-    actor: &Actor,
-    target: &str,
-    entries: &[Item],
-) -> Result<(), ErrorData> {
-    let raw = serde_json::to_string(&entries).map_err(|_| invalid())?;
-    let mut tx = pool.begin().await.map_err(|_| unavailable())?;
-    sqlx::query(
-        "INSERT INTO analysis_g.guidance(owner_key,target,entries)
-             VALUES ($1,$2,$3) ON CONFLICT (owner_key,target) DO UPDATE
-             SET entries=EXCLUDED.entries",
-    )
-    .bind(&actor.key)
-    .bind(target)
-    .bind(raw)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| unavailable())?;
-    insert_audit(&mut tx, actor, target, entries.len()).await?;
-    tx.commit().await.map_err(|_| unavailable())?;
-    Ok(())
-}
-
-fn decode_rows(rows: Vec<(String, String)>) -> Result<BTreeMap<String, Snapshot>, ErrorData> {
-    let mut result = BTreeMap::new();
-    for (target, raw) in rows {
-        let entries: Vec<Item> = serde_json::from_str(&raw).map_err(|_| unavailable())?;
-        if !valid(&entries) {
-            return Err(unavailable());
-        }
-        result.insert(target, Snapshot { entries });
-    }
-    Ok(result)
-}
-
 impl Repository {
     pub fn from_store(store: &Store) -> Self {
         let pool = match store {
@@ -127,8 +51,11 @@ impl Repository {
                 })
                 .collect());
         };
-        let rows = read_rows(pool, actor, targets).await?;
-        decode_rows(rows)
+        GuidanceRepository::new(pool.clone(), "analysis_g")
+            .map_err(|_| unavailable())?
+            .read(&actor.key, targets)
+            .await
+            .map_err(|_| unavailable())
     }
 
     pub async fn replace(
@@ -146,7 +73,11 @@ impl Repository {
             rows.insert(key, Snapshot { entries });
             return Ok(());
         };
-        write_rows(pool, actor, target, &entries).await?;
+        GuidanceRepository::new(pool.clone(), "analysis_g")
+            .map_err(|_| unavailable())?
+            .replace(&actor.key, target, &entries)
+            .await
+            .map_err(|_| unavailable())?;
         Ok(())
     }
 }

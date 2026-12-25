@@ -79,18 +79,17 @@ export interface GuidanceProfile {
   tools: Array<{ name: string; operations: string[] }>
 }
 export interface GuidanceSelection { tool?: string; operation?: string }
-function guidancePath(selection: GuidanceSelection): string {
+function guidancePath(hand: string, selection: GuidanceSelection): string {
   const params = new URLSearchParams()
   if (selection.tool) params.set("tool", selection.tool)
   if (selection.operation) params.set("operation", selection.operation)
-  return "/api/guidance/analysis-g" + (params.size ? "?" + params.toString() : "")
+  return "/api/guidance/" + encodeURIComponent(hand) + (params.size ? "?" + params.toString() : "")
 }
-
 export const settingsApi = {
-  analysisGuidance: (selection: GuidanceSelection): Promise<GuidanceProfile> =>
-    request(guidancePath(selection), {}, { notifyErrors: false }),
-  saveAnalysisGuidance: (selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
-    request(guidancePath(selection), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
+  handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>
+    request(guidancePath(hand, selection), {}, { notifyErrors: false }),
+  saveHandGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
+    request(guidancePath(hand, selection), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
   analysisVocabulary: (): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary"),
   updateAnalysisVocabulary: (payload: AnalysisVocabularyUpdate): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary", { method: "PUT", body: jsonBody(payload) }),
   signozPolicy: (): Promise<SignozPolicy> => request("/api/settings/signoz"),

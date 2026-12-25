@@ -87,19 +87,39 @@ async fn prepare_postgres(pool: &PgPool, initial: VocabularyMode) -> anyhow::Res
     sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736592)")
         .execute(&mut *tx)
         .await?;
-    let exists: bool = sqlx::query_scalar("SELECT to_regnamespace('analysis_g') IS NOT NULL")
-        .fetch_one(&mut *tx)
-        .await?;
+    let exists = schema_exists(&mut tx).await?;
     if exists {
         validate_existing(&mut tx).await?;
     } else {
         create_schema(&mut tx, initial).await?;
     }
-    crate::guidance::prepare(&mut tx).await?;
+    crate::guidance::prepare(&mut tx, pool).await?;
     if exists {
         migrate_existing(&mut tx).await?;
     }
+    drop_legacy_guidance(&mut tx).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn schema_exists(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> anyhow::Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT to_regnamespace('analysis_g') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+async fn drop_legacy_guidance(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> anyhow::Result<()> {
+    // Explicit data reset: retired tables are not copied into the shared contract.
+    sqlx::raw_sql(
+        "DROP TABLE IF EXISTS analysis_g.guidance_audit;
+                   DROP TABLE IF EXISTS analysis_g.guidance;",
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -144,8 +164,6 @@ async fn migrate_existing(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> any
     if version == 1 {
         sqlx::raw_sql(
             "ALTER TABLE analysis_g.public_vocabulary DROP COLUMN IF EXISTS revision;
-             ALTER TABLE analysis_g.guidance DROP COLUMN IF EXISTS revision;
-             ALTER TABLE analysis_g.guidance_audit DROP COLUMN IF EXISTS revision;
              UPDATE analysis_g.schema_version SET version=2 WHERE version=1;",
         )
         .execute(&mut **tx)

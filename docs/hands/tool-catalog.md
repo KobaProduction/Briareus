@@ -103,3 +103,35 @@ changes, stale catalogs, dependency denial and recovery. Preserve native
 functionality and [deployment isolation](../operations/build-and-watch-paths.md).
 Do not claim all Hands conform until their inventory and functional
 acceptance establish it.
+
+## Universal agent guidance (`get_help`)
+
+Every V1 Hand publishes the same read-only `get_help` MCP operation. Calling
+`get_help({})` returns the bundled, code-owned Developer guide. Calling it with
+`tool` returns the selected *published* tool schema, and `operation` selects
+only a variant declared by that schema. It does not execute the selected tool,
+expand its visibility, grant permissions or require Control Panel availability.
+The Hand must enforce its own published-catalog policy during lookup.
+
+The shared `briareus-guidance` contract keeps two distinct layers:
+
+- **Developer:** packaged instructions and guide, read-only to operators.
+- **User:** optional, ordered personal prompts and hints selected by Hand,
+  tool and operation. The Gateway supplies a signed caller proof; the Hand
+  verifies it and reads only that caller's rows. Personal text cannot override
+  developer instructions, tool schemas or authorization.
+
+Each Hand stores user guidance and its change journal as `agent_guidance` and
+`agent_guidance_events` in its **own PostgreSQL schema**. The common library
+provides the typed storage and authenticated private API; it does not own a
+central database or an independent service. The Panel exposes one editor under
+Settings → Interface, with a Hand selector, read-only Developer view and
+editable User view. It calls `/api/guidance/{hand}`; the Panel API forwards to
+the authenticated owner endpoint `/internal/{hand}/v1/guidance`. Neither Panel
+component is on the MCP execution path.
+
+The former `analysis_g.guidance` and `analysis_g.guidance_audit` tables are
+retired and dropped by the Analyzer-G owner migration without copying rows.
+This is an intentional data reset, not a transparent migration. Production
+rollout must coordinate owner schema permissions and the Panel/Gateway/Hand
+contract changes before enabling the new editor.

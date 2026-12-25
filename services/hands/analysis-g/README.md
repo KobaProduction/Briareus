@@ -151,8 +151,10 @@ The private `GET|PUT /internal/analysis-g/v1/vocabulary` API requires
 Production uses the existing node PostgreSQL service, with
 `ANALYZER_G_SETTINGS_BACKEND=postgresql` and owner-managed
 `analysis_g` schema. On startup the owner transactionally upgrades schema
-version 1 to 2, removing obsolete revision columns from vocabulary, personal
-guidance and its audit journal while retaining their contents and audit events.
+version 1 to 2, removing the obsolete vocabulary revision column. The legacy
+`analysis_g.guidance` and `analysis_g.guidance_audit` tables are dropped without
+copying their contents. The universal `briareus-guidance` repository now owns
+`agent_guidance` and `agent_guidance_events` in each Hand-owned schema.
 New installations create version 2 directly. This is a breaking schema/API
 change: deploy the Analyzer-G Hand and its Control Panel API/UI consumers as
 one coordinated release; an older Hand cannot safely run against the migrated
@@ -176,7 +178,8 @@ refresh the inventory and never dispatches the operation being described.
 
 ### Personal guidance
 
-In Control Panel, open Analyzer-G and select the whole service, a tool or a
+In Control Panel, open Settings → Interface, select Analyzer-G, then select
+the whole service, a tool or a
 specific operation. **Developer** displays the startup instructions, the
 bundled guide and any matching description. These come from code and are
 read-only. **User** lets the signed-in user add, reorder, disable or delete

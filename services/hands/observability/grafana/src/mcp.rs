@@ -1,5 +1,6 @@
 //! MCP transport surface. Keep Grafana semantics in grafana.rs and the
 //! reusable Hand contracts in shared/hand-required/hand-core.
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use std::{
     env,
     net::{IpAddr, SocketAddr},
@@ -102,6 +103,7 @@ pub struct GrafanaHand {
     tool_router: ToolRouter<Self>,
     policy: crate::policy_store::PolicyStore,
     consent: crate::consent::ConsentChallenges,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -229,6 +231,7 @@ impl GrafanaHand {
             tool_router,
             policy,
             consent: Default::default(),
+            user_guidance: None,
         })
     }
 
@@ -4007,6 +4010,48 @@ impl GrafanaHand {
     }
 }
 
+async fn grafana_help(
+    hand: &GrafanaHand,
+    args: serde_json::Map<String, Value>,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<Value, rmcp::ErrorData> {
+    let policy = hand.policy.read().await.map_err(|_| policy_unavailable())?;
+    let apps = crate::consent::ConsentChallenges::supports_apps(context);
+    let published = catalog_projection(hand.tool_router.list_all(), &policy, apps);
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://grafana/SKILL.md",
+            markdown: include_str!("../README.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &published.tools,
+    )
+    .await
+}
+
+async fn grafana_dispatch(
+    hand: &GrafanaHand,
+    request: rmcp::model::CallToolRequestParams,
+    context: rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+    let tool = hand
+        .tool_router
+        .get(&request.name)
+        .ok_or_else(|| rmcp::ErrorData::invalid_params("tool not found", None))?;
+    let started = Instant::now();
+    match hand.policy_admission(&request, &context, tool).await {
+        Ok(Some(pending)) => return Ok(pending),
+        Ok(None) => {}
+        Err(message) => return Ok(hand.denied_tool_result(&request, tool, started, message)),
+    }
+    let call = rmcp::handler::server::tool::ToolCallContext::new(hand, request, context);
+    hand.tool_router.call(call).await
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for GrafanaHand {
     async fn call_tool(
@@ -4014,21 +4059,18 @@ impl ServerHandler for GrafanaHand {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response =
+                grafana_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(rmcp::model::CallToolResponse::Complete(
+                rmcp::model::CallToolResult::structured(response),
+            ));
+        }
+
         if request.name.as_ref() == crate::consent::APPROVAL_TOOL {
             return self.finish_approval(request, context).await;
         }
-        let tool = self
-            .tool_router
-            .get(&request.name)
-            .ok_or_else(|| rmcp::ErrorData::invalid_params("tool not found", None))?;
-        let started = Instant::now();
-        match self.policy_admission(&request, &context, tool).await {
-            Ok(Some(pending)) => return Ok(pending),
-            Ok(None) => {}
-            Err(message) => return Ok(self.denied_tool_result(&request, tool, started, message)),
-        }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        grafana_dispatch(self, request, context).await
     }
 
     async fn list_tools(
@@ -4040,6 +4082,7 @@ impl ServerHandler for GrafanaHand {
         let policy = self.policy.read().await.map_err(|_| policy_unavailable())?;
         let apps = crate::consent::ConsentChallenges::supports_apps(&context);
         let mut result = catalog_projection(self.tool_router.list_all(), &policy, apps);
+        result.tools.push(unified_help::tool());
         if context
             .protocol_version()
             .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28)
@@ -4086,7 +4129,7 @@ impl ServerHandler for GrafanaHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("grafana", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Grafana Hand; use an explicit account_id. Mutations require explicit confirmation and provider permissions; Enabled modules expose all their read/write tools in the MCP catalog. Disabled modules are omitted. Write permissions and per-tool execution denies are enforced on calls, not discovery. One-time approvals use MCP form Elicitation or an MCP Apps confirmation card when advertised; unsupported clients fail closed with a normal tool denial. A ChatGPT-native tool approval is not a verified Grafana consent. Provider permissions and confirmation remain mandatory.")
+            .with_instructions("Call get_help({}) for Grafana guidance. Use an explicit account_id. Mutations require explicit confirmation and provider permissions; Enabled modules expose all their read/write tools in the MCP catalog. Disabled modules are omitted. Write permissions and per-tool execution denies are enforced on calls, not discovery. One-time approvals use MCP form Elicitation or an MCP Apps confirmation card when advertised; unsupported clients fail closed with a normal tool denial. A ChatGPT-native tool approval is not a verified Grafana consent. Provider permissions and confirmation remain mandatory.")
     }
 }
 
@@ -4145,6 +4188,71 @@ async fn prepare_provider_services(
     Ok((GrafanaApi::new(directory, cache_entries), owner_management))
 }
 
+fn grafana_catalog_provider(server: &GrafanaHand) -> briareus_guidance::admin::CatalogProvider {
+    let policy = server.policy.clone();
+    let tools = server.tool_router.list_all();
+    Arc::new(move || {
+        let policy = policy.clone();
+        let tools = tools.clone();
+        Box::pin(async move {
+            let current = policy
+                .read()
+                .await
+                .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+            let visible = catalog_projection(tools, &current, false);
+            Ok(visible
+                .tools
+                .iter()
+                .map(|tool| briareus_guidance::help::choice(&tool))
+                .collect())
+        })
+    })
+}
+
+fn grafana_guidance_authority(token: &str) -> anyhow::Result<Authority> {
+    Authority::new(
+        token,
+        &env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+        "grafana",
+    )
+    .ok_or_else(|| anyhow::anyhow!("Grafana guidance authority unavailable"))
+}
+
+async fn configure_grafana_guidance(
+    server: &mut GrafanaHand,
+    token: &str,
+) -> anyhow::Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "grafana_hand",
+        token,
+        "Call get_help for Grafana guidance.",
+        include_str!("../README.md"),
+        Vec::new(),
+    )
+    .await?;
+    if let Some(admin) = &mut guidance {
+        admin.catalog = Some(grafana_catalog_provider(server));
+        let authority = grafana_guidance_authority(token)?;
+        server.user_guidance = Some((admin.repository.clone(), authority));
+    }
+    Ok(guidance)
+}
+
+fn grafana_router(server: GrafanaHand, management: Router, owner_management: Router) -> Router {
+    let settings = PrivateMcpSettings::from_csv(
+        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
+        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
+    );
+    let app = router(
+        server,
+        settings,
+        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    )
+    .merge(management)
+    .merge(owner_management);
+    app
+}
+
 async fn prepare_application(
     api: GrafanaApi<ProviderAccountStore>,
     owner_management: Router,
@@ -4153,18 +4261,14 @@ async fn prepare_application(
 ) -> anyhow::Result<Router> {
     let policy = crate::policy_store::PolicyStore::from_env().await?;
     let management = policy.router(token)?;
-    let server = GrafanaHand::new(api, telemetry, policy)?;
-    let settings = PrivateMcpSettings::from_csv(
-        env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
-        env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
-    );
-    Ok(router(
-        server,
-        settings,
-        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    )
-    .merge(management)
-    .merge(owner_management))
+    let mut server = GrafanaHand::new(api, telemetry, policy)?;
+    let guidance = configure_grafana_guidance(&mut server, token).await?;
+    let app = grafana_router(server, management, owner_management);
+    Ok(if let Some(admin) = guidance {
+        app.merge(admin.router("/internal/grafana/v1/guidance"))
+    } else {
+        app
+    })
 }
 
 fn listen_address() -> anyhow::Result<SocketAddr> {

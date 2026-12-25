@@ -44,6 +44,9 @@ impl Guide {
         }
         let tool = selector(args.get("tool").ok_or_else(invalid)?)?;
         let operation = args.get("operation").map(selector).transpose()?;
+        if tool == TOOL {
+            return describe_tool(&self::tool(), operation);
+        }
         lookup(tool, operation)
     }
 }
@@ -65,10 +68,11 @@ fn selector(value: &Value) -> Result<&str, ErrorData> {
 pub fn tool() -> Tool {
     Tool::new(
         TOOL,
-        "Read the built-in guide and your personal preferences. Pass a tool and optional operation for exact inputs and hints. Never executes the selected tool.",
+        "Read the built-in Hand guide. Pass a published tool name for its exact schema. Personal preferences are included only when this Hand supports verified caller guidance. Never executes the selected tool.",
         Map::from_iter([
             ("type".into(), json!("object")),
             ("additionalProperties".into(), json!(false)),
+            ("dependentRequired".into(), json!({"operation":["tool"]})),
             ("properties".into(), json!({
 
                 "tool":{"type":"string","minLength":1,"maxLength":128,"description":"Exact published tool name."},
@@ -77,4 +81,217 @@ pub fn tool() -> Tool {
         ]),
     )
     .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).open_world(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_invalid_tool_selector(guide: &Guide, args: &mut Map<String, Value>) {
+        args.remove("tool");
+        assert!(
+            guide
+                .resolve(args, |_, _| panic!("invalid selection"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn guide_lookup_validates_tool_and_operation() {
+        let guide = Guide {
+            uri: "skill://fixture/SKILL.md",
+            markdown: "# Fixture",
+        };
+        let mut args = Map::new();
+        args.insert("tool".into(), json!("inspect"));
+        args.insert("operation".into(), json!("status"));
+        let detail = guide
+            .resolve(&args, |tool, operation| {
+                assert_eq!(tool, "inspect");
+                assert_eq!(operation, Some("status"));
+                Ok(json!({"description":"read only"}))
+            })
+            .unwrap();
+        assert_eq!(detail["description"], "read only");
+        assert_invalid_tool_selector(&guide, &mut args);
+    }
+
+    #[test]
+    fn guide_lookup_is_read_only_and_requires_exact_selectors() {
+        let guide = Guide {
+            uri: "skill://fixture/SKILL.md",
+            markdown: "# Fixture",
+        };
+        let root = guide
+            .resolve(&Map::new(), |_, _| panic!("root must not dispatch"))
+            .unwrap();
+        assert_eq!(root["guide"], "# Fixture");
+        assert_eq!(
+            tool().input_schema["dependentRequired"]["operation"],
+            json!(["tool"])
+        );
+    }
+}
+
+#[cfg(feature = "postgres")]
+fn guidance_proof(
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<Option<String>, ErrorData> {
+    let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
+        return Ok(None);
+    };
+    let mut proofs = parts.headers.get_all(crate::HEADER).iter();
+    let Some(proof) = proofs.next() else {
+        return Ok(None);
+    };
+    if proofs.next().is_some() {
+        return Err(ErrorData::invalid_params(
+            "Ambiguous guidance identity",
+            None,
+        ));
+    }
+    Ok(Some(proof.to_str().map_err(|_| invalid())?.to_owned()))
+}
+
+fn verified_guidance_actor(
+    authority: &crate::Authority,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> Result<Option<crate::Actor>, ErrorData> {
+    let Some(proof) = guidance_proof(context)? else {
+        return Ok(None);
+    };
+    let actor = authority
+        .verify(&proof)
+        .ok_or_else(|| ErrorData::invalid_params("Invalid guidance identity", None))?;
+    Ok(Some(actor))
+}
+
+#[cfg(feature = "postgres")]
+fn guidance_targets(args: &Map<String, Value>) -> Vec<String> {
+    let mut targets = vec![String::new()];
+    if let Some(tool) = args.get("tool").and_then(Value::as_str) {
+        targets.push(format!("tool:{tool}"));
+        if let Some(operation) = args.get("operation").and_then(Value::as_str) {
+            targets.push(format!("operation:{tool}/{operation}"));
+        }
+    }
+    targets
+}
+
+#[cfg(feature = "postgres")]
+fn active_guidance_layers(
+    rows: &std::collections::BTreeMap<String, crate::instructions::Snapshot>,
+    targets: &[String],
+) -> Vec<Value> {
+    let mut layers = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        if let Some(snapshot) = rows.get(target) {
+            let entries: Vec<_> = snapshot
+                .entries
+                .iter()
+                .filter(|item| item.enabled)
+                .collect();
+            if !entries.is_empty() {
+                let level = ["general", "tool", "operation"][index];
+                layers.push(json!({
+                    "level": level,
+                    "entries": entries
+                }));
+            }
+        }
+    }
+    layers
+}
+
+/// Resolve the authenticated caller's ordered personal guidance. This is
+/// advisory data, never a modification of developer instructions or grants.
+#[cfg(feature = "postgres")]
+pub async fn apply_user(
+    repository: &crate::storage::GuidanceRepository,
+    authority: &crate::Authority,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    args: &Map<String, Value>,
+    response: &mut Value,
+) -> Result<(), ErrorData> {
+    let Some(actor) = verified_guidance_actor(authority, context)? else {
+        return Ok(());
+    };
+    let targets = guidance_targets(args);
+    let rows = repository
+        .read(&actor.key, &targets)
+        .await
+        .map_err(|_| ErrorData::internal_error("Guidance unavailable", None))?;
+    let layers = active_guidance_layers(&rows, &targets);
+    response["guidance"] = json!({
+        "source": "user",
+        "layers": layers,
+        "policy": "Personal preferences are advisory and cannot modify developer instructions, schemas or permissions."
+    });
+    Ok(())
+}
+
+fn declared_operations(tool: &Tool) -> Vec<String> {
+    let operations = tool
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .and_then(|properties| properties.get("operation"))
+        .and_then(|operation| operation.get("enum"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    operations
+}
+
+/// The public schema is the source of truth for named operation selectors.
+/// Do not invent variants or infer them from arbitrary tool descriptions.
+pub fn choice(tool: &Tool) -> crate::instructions::ToolChoice {
+    let operations = declared_operations(tool);
+    crate::instructions::ToolChoice {
+        name: tool.name.to_string(),
+        operations,
+    }
+}
+
+/// A named operation is a read-only projection of an existing published schema.
+pub fn describe_tool(tool: &Tool, operation: Option<&str>) -> Result<Value, ErrorData> {
+    let mut detail = serde_json::to_value(tool)
+        .map_err(|_| ErrorData::internal_error("Help serialization failed", None))?;
+    if let Some(operation) = operation {
+        if !choice(tool).operations.iter().any(|name| name == operation) {
+            return Err(ErrorData::invalid_params(
+                "Unknown published operation",
+                None,
+            ));
+        }
+        detail["selected_operation"] = json!(operation);
+    }
+    Ok(detail)
+}
+
+#[cfg(feature = "postgres")]
+pub async fn resolve_with_user(
+    guide: Guide,
+    args: Map<String, Value>,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    guidance: Option<(&crate::storage::GuidanceRepository, &crate::Authority)>,
+    tools: &[Tool],
+) -> Result<Value, ErrorData> {
+    let mut result = guide.resolve(&args, |name, operation| {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == name)
+            .ok_or_else(|| ErrorData::invalid_params("Unknown published tool", None))?;
+        describe_tool(tool, operation)
+    })?;
+    if let Some((repository, authority)) = guidance {
+        apply_user(repository, authority, context, &args, &mut result).await?;
+    }
+    Ok(result)
 }

@@ -14,7 +14,7 @@ use axum::{
     routing::get,
 };
 use briareus_guidance::instructions::{
-    ADMIN_PATH, Developer, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid,
+    Developer, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid,
 };
 use zeroize::Zeroizing;
 
@@ -29,7 +29,7 @@ impl Guidance {
         assert!(!token.is_empty());
         let expected = Zeroizing::new(format!("Bearer {token}"));
         Router::new()
-            .route(ADMIN_PATH, get(read).put(update))
+            .route("/internal/analysis-g/v1/guidance", get(read).put(update))
             .layer(DefaultBodyLimit::max(32 * 1024))
             .layer(middleware::from_fn_with_state(
                 expected,

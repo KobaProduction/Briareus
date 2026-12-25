@@ -11,6 +11,7 @@ name = "briareus-toolchain"
 path = "src/toolchain.rs"
 
 [dependencies]
+briareus-guidance = { path = "../../../shared/contracts/guidance", features = ["mcp", "admin"] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 base64 = "0.22"
