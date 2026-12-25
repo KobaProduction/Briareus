@@ -131,7 +131,7 @@ fn parse_route(uri: &axum::http::Uri) -> Option<(String, String)> {
     let mut parts = path.split('/');
     let hand = parts.next()?;
     let action = parts.next().unwrap_or("");
-    if !["analysis-g", "grafana", "server"].contains(&hand) || parts.next().is_some() {
+    if !["analysis-g", "grafana", "server", "github", "gitlab"].contains(&hand) || parts.next().is_some() {
         return None;
     }
     Some((format!("{hand}:{}", selection(uri)), action.to_owned()))

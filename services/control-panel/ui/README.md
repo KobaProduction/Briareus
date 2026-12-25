@@ -668,8 +668,9 @@ before treating this editor as production-ready.
 
 ### MCP Hand guidance editor
 
-Settings → Interface includes one Hand selector and shared Base/User
-prompt editors. Base prompts are editable by users with authenticated server
+Each MCP Hand page has a shared Instructions tab alongside its owner tabs
+(e.g. GitHub/GitLab Accounts and Parameters). The shared slot renders the
+Base/User prompt editor in the selected Hand context, never in global Settings. Base prompts are editable by users with authenticated server
 access; personal prompts and hints are account-bound and saved through the
 owner-specific authenticated API. Both consume one shared character budget, stored in PostgreSQL and editable
 from the same panel without changing deployment variables. Unsaved changes must

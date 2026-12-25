@@ -43,6 +43,8 @@ pub(super) async fn connect() -> anyhow::Result<Option<Arc<PgGuidance>>> {
         ("analysis-g", "analysis_g"),
         ("grafana", "grafana"),
         ("server", "server"),
+        ("github", "github_hand"),
+        ("gitlab", "gitlab_hand"),
     ] {
         repositories.insert(hand.into(), prepare_repository(&pool, schema).await?);
     }
