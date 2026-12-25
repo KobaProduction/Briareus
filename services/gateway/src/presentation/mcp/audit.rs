@@ -280,6 +280,15 @@ mod tests {
         assert!(observer.request.is_empty());
     }
 
+    #[test]
+    fn oversized_request_remains_visible_without_retaining_arguments() {
+        let mut probe = Observer::default();
+        probe.request_chunk(&vec![b'x'; MAX_REQUEST_BYTES + 1]);
+        probe.request_complete();
+        assert_eq!(probe.tool_name().as_deref(), Some("oversized_request"));
+        assert!(probe.request.is_empty());
+    }
+
     async fn assert_result_contract(result: &str, expected: Option<ResultKind>) {
         let mut probe = Observer::default();
         request(&mut probe);
