@@ -13,6 +13,7 @@ export default {
       promptDescription: "Instructions appear in get_help guidance; they do not change tool permissions or execution behavior.",
       serviceScope: "Entire service",
       toolScope: "Tools",
+      toolTableDescription: "Select the base or user instructions for a tool. The Markdown editor opens in a dialog.",
       toolList: "Tool list",
       noTools: "No tools available",
       serviceDescription: "Base and user prompts apply to the entire MCP service. The user prompt is applied after the base prompt.",
