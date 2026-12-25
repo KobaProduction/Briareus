@@ -78,9 +78,9 @@ treated as a disposable download cache.
 
 ## Browser resource ownership
 
-Dependencies owns the running Chromium container, Xvfb/Supervisor and memory cgroup. Playwright owns CDP session/click/reconnect behavior and Browser Operator interaction. A Playwright redeploy does not imply Chromium restart. Changing a `CHROMIUM_MEMORY_LIMIT` deployment variable may require container recreation or a separate live cgroup update; verify the actual memory limit and `oom_kill` counter before claiming an effect.
+The independent `Provider / Chromium` deployment owns the running Chromium container, Xvfb/Supervisor and memory cgroup. Playwright owns CDP session/click/reconnect behavior and Browser Operator interaction. A Playwright redeploy does not imply Chromium restart. Changing a `CHROMIUM_MEMORY_LIMIT` deployment variable may require container recreation or a separate live cgroup update; verify the actual memory limit and `oom_kill` counter before claiming an effect.
 
-A browser click blocked by an overlay is an actionable caller-state warning; a CDP/Chromium OOM or transport timeout is a real runtime failure. Use source [Playwright settings](../../services/hands/web/playwright/README.md) and [Chromium source](https://github.com/KobaProduction/Briareus/blob/v1/services/dependencies/chromium/README.md).
+A browser click blocked by an overlay is an actionable caller-state warning; a CDP/Chromium OOM or transport timeout is a real runtime failure. Use source [Playwright settings](../../services/hands/web/playwright/README.md) and [Chromium provider](../../services/providers/chromium/README.md).
 
 ## Data recovery
 
