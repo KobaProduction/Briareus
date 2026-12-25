@@ -120,10 +120,12 @@ inspect_memory_content program_memory_read
 install_analysis_script script_install
 inventory_workspace_firmware firmware_read
 job_cancel job_control
+job_capacity_settings job_query
 job_discard_output job_control
 job_list job_query
 job_read job_query
 job_status job_query
+set_job_capacity job_control
 link_firmware_guid_candidates firmware_link
 link_firmware_service_dependencies firmware_link
 list_analyzers program_read

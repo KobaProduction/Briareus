@@ -11,6 +11,40 @@ const ghidraWorkers = ref<Array<Record<string, unknown>>>([])
 const ghidraHeaps = reactive<Record<number, number | null>>({})
 const ghidraBusy = ref<number | null>(null)
 const ghidraError = ref("")
+const jobCapacity = ref<{ retained_record_limit: number | null; identity_limit: number; retained_output_budget_limit_bytes: number; retained_record_count: number; identity_count: number; retained_output_budget_reserved_bytes: number } | null>(null)
+const jobCapacityBusy = ref(false)
+const unlimitedJobs = ref(false)
+const jobRetained = ref<number | null>(256)
+const jobIdentities = ref<number | null>(16384)
+const jobBudgetMiB = ref<number | null>(512)
+async function loadJobCapacity(): Promise<void> {
+  const result = await controlPanelApi.analysisJobCapacity()
+  jobCapacity.value = result
+  unlimitedJobs.value = result.retained_record_limit === null
+  jobRetained.value = result.retained_record_limit
+  jobIdentities.value = result.identity_limit
+  jobBudgetMiB.value = Math.ceil(result.retained_output_budget_limit_bytes / (1024 * 1024))
+}
+async function saveJobCapacity(): Promise<void> {
+  if (jobCapacityBusy.value) return
+  const retained = unlimitedJobs.value ? null : jobRetained.value
+  if ((!unlimitedJobs.value && (!Number.isSafeInteger(retained) || retained === null || retained < 1))
+    || !Number.isSafeInteger(jobIdentities.value) || jobIdentities.value === null || jobIdentities.value < 1 || jobIdentities.value > 16384
+    || !Number.isSafeInteger(jobBudgetMiB.value) || jobBudgetMiB.value === null || jobBudgetMiB.value < 32 || jobBudgetMiB.value > 1048576) {
+    ghidraError.value = String(t("services.ghidraJobInvalid"))
+    return
+  }
+  jobCapacityBusy.value = true
+  try {
+    await controlPanelApi.setAnalysisJobCapacity({ retained_record_limit: retained,
+      identity_limit: jobIdentities.value, retained_output_budget_limit_bytes: jobBudgetMiB.value * 1024 * 1024 })
+    await loadJobCapacity()
+    notifications.success(String(t("notifications.saved")))
+  } catch (caught) {
+    ghidraError.value = caught instanceof Error ? caught.message : String(caught)
+  } finally { jobCapacityBusy.value = false }
+}
+
 function updateGhidraHeap(index: number, value: unknown): void {
   ghidraHeaps[index] = typeof value === "number" ? value : null
 }
@@ -18,6 +52,7 @@ async function loadGhidra(): Promise<void> {
   ghidraError.value = ""
   try {
     const result = await controlPanelApi.analysisWorkers()
+    void loadJobCapacity().catch(() => { jobCapacity.value = null })
     ghidraWorkers.value = result.workers
     await Promise.all(
       result.workers.map(async (worker) => {
@@ -89,6 +124,27 @@ onMounted(() => {
     <p v-if="ghidraError" role="alert" class="text-sm text-destructive">
       {{ ghidraError }}
     </p>
+    <div class="border-b border-border py-3 text-sm">
+      <h3 class="font-semibold">{{ t("services.ghidraWorkers") }} · {{ t("services.ghidraJobRetention") }}</h3>
+      <p v-if="jobCapacity" class="text-xs text-muted-foreground">
+        {{ jobCapacity.retained_record_count }} retained / {{ jobCapacity.identity_count }} identities ·
+        {{ Math.ceil(jobCapacity.retained_output_budget_reserved_bytes / (1024 * 1024)) }} MiB reserved
+      </p>
+      <div class="mt-2 flex flex-wrap items-end gap-3">
+        <label class="text-xs">{{ t("services.ghidraRetainedJobs") }}
+          <NumberInput :value="jobRetained ?? undefined" :min="1" :step="1" :disabled="unlimitedJobs" class="w-28" @update:value="v => jobRetained = typeof v === 'number' ? v : null" />
+        </label>
+        <label class="flex items-center gap-2 text-xs"><input v-model="unlimitedJobs" type="checkbox" /> {{ t("services.ghidraUnlimitedCount") }}</label>
+        <label class="text-xs">{{ t("services.ghidraIdentityLimit") }}
+          <NumberInput :value="jobIdentities ?? undefined" :min="1" :max="16384" :step="1" class="w-28" @update:value="v => jobIdentities = typeof v === 'number' ? v : null" />
+        </label>
+        <label class="text-xs">{{ t("services.ghidraOutputBudget") }}
+          <NumberInput :value="jobBudgetMiB ?? undefined" :min="32" :max="1048576" :step="32" class="w-32" @update:value="v => jobBudgetMiB = typeof v === 'number' ? v : null" />
+        </label>
+        <Button size="sm" :disabled="jobCapacityBusy || !jobCapacity" @click="saveJobCapacity">{{ t("common.save") }}</Button>
+      </div>
+      <p class="mt-2 text-xs text-muted-foreground">{{ t("services.ghidraJobSafety") }}</p>
+    </div>
     <div class="py-3">
       <Button variant="outline" size="sm" @click="loadGhidra">{{
         t("common.refresh")

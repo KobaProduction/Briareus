@@ -29,8 +29,6 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const MAX_JOBS: usize = 256;
-const MAX_IDENTITIES: usize = 16384;
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
 // One-shot RPC results retain their existing contract. Project jobs keep
 // structured evidence for up to 512 programs and need a larger checkpoint
@@ -42,7 +40,6 @@ const MAX_PROJECT_OUTPUT: usize = 6 * 1024 * 1024;
 const MAX_LINK_OUTPUT: usize = 32 * 1024 * 1024;
 // The NDJSON output is escaped once more in the outer JSON record.
 const MAX_LINK_RECORD: u64 = MAX_RECORD + 2 * (MAX_LINK_OUTPUT - MAX_PROJECT_OUTPUT) as u64;
-const MAX_RETAINED_OUTPUT_BUDGET: usize = MAX_JOBS * MAX_OUTPUT;
 const MAX_INPUT: usize = 256 * 1024;
 const MAX_READ: usize = 64 * 1024;
 
@@ -136,18 +133,7 @@ impl Record {
     }
 
     fn append_project_event(&mut self, event: &Value) -> Result<(), EngineError> {
-        let rows = event
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_else(|| std::slice::from_ref(event));
-        if rows.is_empty() || rows.iter().any(|r| !r.is_object()) {
-            return Err(EngineError::InvalidResponse);
-        }
-        let mut text = String::new();
-        for row in rows {
-            text.push_str(&serde_json::to_string(row).map_err(|_| storage())?);
-            text.push('\n');
-        }
+        let text = serialize_project_event(event)?;
         if self.output.len().saturating_add(text.len()) > output_limit(self.project_spec.as_ref()) {
             return Err(EngineError::CallerRejected(
                 "Project checkpoint output capacity reached; prior records retained".into(),
@@ -237,6 +223,7 @@ struct Journal {
     // Keep an exclusive OS lock for the lifetime of the router.
     _lock: std::fs::File,
     records: HashMap<Uuid, Record>,
+    limits: crate::job_capacity::Limits,
     cancellations: HashMap<Uuid, watch::Sender<bool>>,
     stopping: bool,
     failed: bool,
@@ -299,7 +286,11 @@ fn journal_record_options() -> OpenOptions {
 }
 
 fn journal_record_name(name: &str) -> Result<Option<Uuid>, EngineError> {
-    if name == ".lock" || (name.starts_with(".job-") && name.ends_with(".tmp")) {
+    if name == ".lock"
+        || name == "job_capacity.json"
+        || (name.starts_with(".job-capacity-") && name.ends_with(".tmp"))
+        || (name.starts_with(".job-") && name.ends_with(".tmp"))
+    {
         return Ok(None);
     }
     Ok(Some(job_id(
@@ -340,6 +331,22 @@ fn record_dependency_valid(record: &Record) -> bool {
     }
 }
 
+fn serialize_project_event(event: &Value) -> Result<String, EngineError> {
+    let rows = event
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(event));
+    if rows.is_empty() || rows.iter().any(|r| !r.is_object()) {
+        return Err(EngineError::InvalidResponse);
+    }
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&serde_json::to_string(row).map_err(|_| storage())?);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 fn read_journal_records(dir: &Dir) -> Result<HashMap<Uuid, Record>, EngineError> {
     let mut records = HashMap::new();
     for entry in dir.entries().map_err(|_| storage())? {
@@ -349,16 +356,30 @@ fn read_journal_records(dir: &Dir) -> Result<HashMap<Uuid, Record>, EngineError>
         let Some(id) = journal_record_name(name)? else {
             continue;
         };
-        let meta = entry.metadata().map_err(|_| storage())?;
-        if !meta.is_file() || meta.len() > MAX_LINK_RECORD || records.len() >= MAX_IDENTITIES {
-            return Err(storage());
-        }
-        let record = read_journal_record(dir, name, id)?;
-        if !record_dependency_valid(&record) || records.insert(id, record).is_some() {
+        let record = read_checked_record(dir, &entry, name, id, records.len())?;
+        if records.insert(id, record).is_some() {
             return Err(storage());
         }
     }
     Ok(records)
+}
+
+fn read_checked_record(
+    dir: &Dir,
+    entry: &cap_std::fs::DirEntry,
+    name: &str,
+    id: Uuid,
+    count: usize,
+) -> Result<Record, EngineError> {
+    let meta = entry.metadata().map_err(|_| storage())?;
+    if !meta.is_file() || meta.len() > MAX_LINK_RECORD || count >= 16384 {
+        return Err(storage());
+    }
+    let record = read_journal_record(dir, name, id)?;
+    if !record_dependency_valid(&record) {
+        return Err(storage());
+    }
+    Ok(record)
 }
 
 fn interrupted_record(mut record: Record) -> Record {
@@ -433,6 +454,7 @@ impl Journal {
         let dir = journal_directory(root)?;
         let lock = locked_journal(&dir)?;
         let records = read_journal_records(&dir)?;
+        let limits = crate::job_capacity::load(&dir)?;
         for record in records.values().filter(|r| r.state.terminal()) {
             linked_log::cleanup(&dir, record)?;
         }
@@ -440,6 +462,7 @@ impl Journal {
             dir,
             _lock: lock,
             records,
+            limits,
             cancellations: HashMap::new(),
             stopping: false,
             failed: false,
@@ -1505,9 +1528,12 @@ fn capacity_reserved(journal: &Journal, work: &Work) -> bool {
         .map(Record::output_budget)
         .sum::<usize>()
         .saturating_add(output_limit(work.project_analysis.as_ref()));
-    journal.records.len() >= MAX_IDENTITIES
-        || retained >= MAX_JOBS
-        || budget > MAX_RETAINED_OUTPUT_BUDGET
+    journal.records.len() >= 16384
+        || journal
+            .limits
+            .retained
+            .is_some_and(|limit| retained >= limit)
+        || budget > journal.limits.output_bytes
 }
 
 fn admit_job_capacity(journal: &Journal, work: &Work) -> Result<(), EngineError> {
@@ -1630,52 +1656,71 @@ fn partial_analysis(progress: &Progress, export_c: bool) -> bool {
     progress.stage == "finished"
         && progress.total > 0
         && progress.verified == progress.total
-        && progress.failed == 0
-        && progress.skipped == 0
-        && progress.firmware_failed == 0
-        && progress.firmware_mapping_unavailable == 0
-        && progress.export_incomplete == 0
-        && (!export_c || progress.export_complete == progress.total)
-        && progress.functions_unknown == 0
-        && progress.functions_failed == 0
-        && progress.functions_not_attempted == 0
-        && (progress.recovery_incomplete > 0
-            || progress.uefi_typing_incomplete > 0
-            || progress.uefi_table_incomplete > 0
-            || progress.guid_discovery_incomplete > 0
-            || progress.guid_candidate_incomplete
-            || progress.dispatch_incomplete
-            || progress.service_evidence_incomplete)
+        && no_primary_failures(progress, export_c)
+        && incomplete_secondary_evidence(progress)
+}
+
+fn no_primary_failures(p: &Progress, export_c: bool) -> bool {
+    p.failed == 0
+        && p.skipped == 0
+        && p.firmware_failed == 0
+        && p.firmware_mapping_unavailable == 0
+        && p.export_incomplete == 0
+        && (!export_c || p.export_complete == p.total)
+        && p.functions_unknown == 0
+        && p.functions_failed == 0
+        && p.functions_not_attempted == 0
+}
+
+fn incomplete_secondary_evidence(p: &Progress) -> bool {
+    p.recovery_incomplete > 0
+        || p.uefi_typing_incomplete > 0
+        || p.uefi_table_incomplete > 0
+        || p.guid_discovery_incomplete > 0
+        || p.guid_candidate_incomplete
+        || p.dispatch_incomplete
+        || p.service_evidence_incomplete
 }
 
 fn complete_success(record: &mut Record, work: &Work, value: Value) {
-    let failed = value.get("success") == Some(&Value::Bool(false))
-        || value.get("error").is_some()
-        || (work.script && value.get("success") != Some(&Value::Bool(true)));
     let project_job = work.project_analysis.is_some();
-    let state = if project_job && value["cancelled"] == true {
-        State::Cancelled
-    } else if value["event"] == "summary"
-        && value["success"] == false
-        && value.get("error").is_none()
-        && let (Some(spec), Some(progress)) = (&work.project_analysis, &record.project_progress)
-        && (partial_analysis(progress, spec.export_c)
-            || (spec.export_c
-                && progress.functions_succeeded > 0
-                && review::finished_with_missing_functions(progress)))
-    {
-        State::Partial
-    } else if failed {
-        State::Failed
-    } else {
-        State::Succeeded
-    };
+    let state = completion_state(record, work, &value);
     record.finish(
         state,
         if project_job { None } else { Some(value) },
         None,
         true,
     );
+}
+
+fn completion_state(record: &Record, work: &Work, value: &Value) -> State {
+    if work.project_analysis.is_some() && value["cancelled"] == true {
+        return State::Cancelled;
+    }
+    if summary_is_partial(record, work, value) {
+        return State::Partial;
+    }
+    let failed = value.get("success") == Some(&Value::Bool(false))
+        || value.get("error").is_some()
+        || (work.script && value.get("success") != Some(&Value::Bool(true)));
+    if failed {
+        State::Failed
+    } else {
+        State::Succeeded
+    }
+}
+
+fn summary_is_partial(record: &Record, work: &Work, value: &Value) -> bool {
+    if value["event"] != "summary" || value["success"] != false || value.get("error").is_some() {
+        return false;
+    }
+    let (Some(spec), Some(progress)) = (&work.project_analysis, &record.project_progress) else {
+        return false;
+    };
+    partial_analysis(progress, spec.export_c)
+        || (spec.export_c
+            && progress.functions_succeeded > 0
+            && review::finished_with_missing_functions(progress))
 }
 
 fn complete_failure(record: &mut Record, error: EngineError, cancelled: bool) {
@@ -1857,6 +1902,20 @@ fn confirmed_closure_paths(
     closure: &Value,
     spec: &ProjectAnalysisJob,
 ) -> Result<Vec<String>, EngineError> {
+    require_complete_graph(closure, spec)?;
+    closure[closure_field(spec)]
+        .as_array()
+        .ok_or(EngineError::InvalidResponse)?
+        .iter()
+        .map(|row| {
+            row.as_str()
+                .map(str::to_owned)
+                .ok_or(EngineError::InvalidResponse)
+        })
+        .collect()
+}
+
+fn require_complete_graph(closure: &Value, spec: &ProjectAnalysisJob) -> Result<(), EngineError> {
     if closure["read_only_partial_graph"] != false || closure["complete_for_recorded_graph"] != true
     {
         return Err(EngineError::Invalid(
@@ -1868,16 +1927,7 @@ fn confirmed_closure_paths(
             "Selected relation job lacks conditional service evidence",
         ));
     }
-    let rows = closure[closure_field(spec)]
-        .as_array()
-        .ok_or(EngineError::InvalidResponse)?;
-    rows.iter()
-        .map(|row| {
-            row.as_str()
-                .map(str::to_owned)
-                .ok_or(EngineError::InvalidResponse)
-        })
-        .collect()
+    Ok(())
 }
 
 fn validate_closure_paths(paths: &[String], spec: &ProjectAnalysisJob) -> Result<(), EngineError> {
@@ -2133,11 +2183,11 @@ fn journal_usage(journal: &Journal) -> Value {
     json!({
         "retained_record_count":journal.records.values().filter(|record|
             !record.output_discarded).count(),
-        "retained_record_limit":MAX_JOBS,
-        "identity_count":journal.records.len(),"identity_limit":MAX_IDENTITIES,
+        "retained_record_limit":journal.limits.retained,
+        "identity_count":journal.records.len(),"identity_limit":journal.limits.identities,
         "retained_output_budget_reserved_bytes":journal.records.values()
             .map(Record::output_budget).sum::<usize>(),
-        "retained_output_budget_limit_bytes":MAX_RETAINED_OUTPUT_BUDGET,
+        "retained_output_budget_limit_bytes":journal.limits.output_bytes,
         "project_output_limit_bytes":MAX_PROJECT_OUTPUT,
         "linked_project_output_limit_bytes":MAX_LINK_OUTPUT,
     })
@@ -2398,6 +2448,26 @@ impl Jobs {
             scripts,
             script_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+    pub fn capacity_settings(&self) -> Result<Value, EngineError> {
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let mut usage = journal_usage(&journal);
+        usage["unlimited_retained_records"] = json!(journal.limits.retained.is_none());
+        Ok(usage)
+    }
+    pub(crate) fn set_capacity_settings(
+        &self,
+        limits: crate::job_capacity::Limits,
+    ) -> Result<Value, EngineError> {
+        limits.validate()?;
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        if journal.failed {
+            return Err(storage());
+        }
+        crate::job_capacity::persist(&journal.dir, limits)?;
+        journal.limits = limits;
+        drop(journal);
+        self.capacity_settings()
     }
     pub fn scripts_enabled(&self) -> bool {
         self.scripts
@@ -3159,8 +3229,7 @@ mod corpus_journal_tests {
         record
     }
 
-    #[test]
-    fn warning_view_preserves_partial_state_and_blocks_job_selection() {
+    fn warning_record() -> Record {
         let mut r = linked_record(Uuid::new_v4());
         r.state = State::Partial;
         r.project_progress = Some(Progress {
@@ -3178,6 +3247,12 @@ mod corpus_journal_tests {
             "guid_discovery":{"complete":false,"blocked_count":3,"samples":[
                 {"state":"blocked","reason":"conflict","address":"1000"}]}}))
             .unwrap();
+        r
+    }
+
+    #[test]
+    fn warning_view_preserves_partial_state_and_blocks_job_selection() {
+        let mut r = warning_record();
         let mut view = r.public();
         review::attach(&r, &mut view).unwrap();
         assert_eq!(view["analysis_outcome"], "completed_with_warnings");
@@ -3190,12 +3265,11 @@ mod corpus_journal_tests {
         assert!(!review::warning_only(&r));
     }
 
-    #[test]
-    fn confirmed_missing_functions_are_partial_only_with_usable_output() {
+    fn missing_functions_fixture() -> (Record, Work, Progress, Value) {
         let id = Uuid::new_v4();
         let mut r = corpus_record(id);
         let work = analysis_work(r.project_spec.as_ref().unwrap(), id, None);
-        let mut p = Progress {
+        let p = Progress {
             stage: "finished".into(),
             total: 1,
             verified: 1,
@@ -3204,17 +3278,34 @@ mod corpus_journal_tests {
             functions_succeeded: 3,
             ..Default::default()
         };
-        r.append_project_event(&json!({"event":"program_verified","path":"/module",
-            "export":{"artifact":{"workspace_path":"a.ndjson","coverage":{"failed":1}}}}))
-            .unwrap();
+        r.append_project_event(&missing_function_event()).unwrap();
         let summary = json!({"event":"summary","success":false,"cancelled":false});
         r.project_progress = Some(p.clone());
         complete_success(&mut r, &work, summary.clone());
+        (r, work, p, summary)
+    }
+
+    fn missing_function_event() -> Value {
+        json!({"event":"program_verified","path":"/module",
+            "export":{"artifact":{"workspace_path":"a.ndjson","coverage":{"failed":1}}}})
+    }
+
+    #[test]
+    fn confirmed_missing_functions_are_partial_only_with_usable_output() {
+        let (mut r, work, mut p, summary) = missing_functions_fixture();
         let mut view = r.public();
         review::attach(&r, &mut view).unwrap();
         assert_eq!(view["state"], "partial");
         assert_eq!(view["analysis_outcome"], "incomplete_c_export");
         assert_eq!(view["manual_review"]["items"][0]["reference"], "a.ndjson");
+        verify_primary_failure_fields(&mut r, &work, &p, &summary);
+        p.functions_succeeded = 0;
+        r.project_progress = Some(p);
+        complete_success(&mut r, &work, summary);
+        assert_eq!(r.state, State::Failed);
+    }
+
+    fn verify_primary_failure_fields(r: &mut Record, work: &Work, p: &Progress, summary: &Value) {
         for key in [
             "functions_unknown",
             "functions_not_attempted",
@@ -3227,17 +3318,12 @@ mod corpus_journal_tests {
             let mut invalid = json!(p);
             invalid[key] = json!(1);
             r.project_progress = Some(serde_json::from_value(invalid).unwrap());
-            complete_success(&mut r, &work, summary.clone());
+            complete_success(r, work, summary.clone());
             assert_eq!(r.state, State::Failed, "{key}");
         }
-        p.functions_succeeded = 0;
-        r.project_progress = Some(p);
-        complete_success(&mut r, &work, summary);
-        assert_eq!(r.state, State::Failed);
     }
 
-    #[test]
-    fn incomplete_export_permits_only_a_verified_read_only_graph() {
+    fn incomplete_relation_record() -> Record {
         let mut r = linked_record(Uuid::new_v4());
         r.state = State::Failed;
         r.project_progress = Some(Progress {
@@ -3251,6 +3337,11 @@ mod corpus_journal_tests {
             native_import_bindings: 1,
             ..Default::default()
         });
+        append_incomplete_relation_record_events(&mut r);
+        r
+    }
+
+    fn append_incomplete_relation_record_events(r: &mut Record) {
         let hash = "a".repeat(64);
         for event in [
             json!({"event":"inventory","scope_sha256":hash,"inventory_sha256":null,"programs":[{"path":"/a"},{"path":"/b"}]}),
@@ -3263,6 +3354,11 @@ mod corpus_journal_tests {
         ] {
             r.append_project_event(&event).unwrap();
         }
+    }
+
+    #[test]
+    fn incomplete_export_permits_only_a_verified_read_only_graph() {
+        let mut r = incomplete_relation_record();
         let spec = confirmed_relation_job(&r, "corpus-fixture").unwrap();
         let closure = relation_result(&r, "corpus-fixture", "id", &["/a".into()], false).unwrap();
         assert_eq!(closure["source_job_state"], "failed");
@@ -3276,8 +3372,7 @@ mod corpus_journal_tests {
         assert_incomplete_export_rejects_lost_proofs(r);
     }
 
-    #[test]
-    fn service_only_warning_allows_readback_without_job_selection() {
+    fn service_warning_record() -> Record {
         let mut r = linked_record(Uuid::new_v4());
         r.state = State::Partial;
         let spec = r.project_spec.as_mut().unwrap();
@@ -3291,6 +3386,11 @@ mod corpus_journal_tests {
             service_evidence_incomplete: true,
             ..Default::default()
         });
+        append_service_warning_record_events(&mut r);
+        r
+    }
+
+    fn append_service_warning_record_events(r: &mut Record) {
         let hash = "b".repeat(64);
         for event in [
             json!({"event":"inventory","scope_sha256":hash,"inventory_sha256":null,"programs":[{"path":"/a"},{"path":"/b"}]}),
@@ -3304,6 +3404,11 @@ mod corpus_journal_tests {
         ] {
             r.append_project_event(&event).unwrap();
         }
+    }
+
+    #[test]
+    fn service_only_warning_allows_readback_without_job_selection() {
+        let r = service_warning_record();
         let spec = confirmed_relation_job(&r, "corpus-fixture").unwrap();
         let closure = relation_result(&r, "corpus-fixture", "id", &["/a".into()], true).unwrap();
         assert_eq!(closure["source_job_state"], "partial");
@@ -3343,32 +3448,45 @@ mod corpus_journal_tests {
         let event = json!({"event":"guid_candidate_pair_verified","target":"α".repeat(4096)});
         r.append_project_event(&event).unwrap();
         journal.put(r.clone()).unwrap();
-        let name = format!(".job-events-{id}.tmp");
-        let path = dir.path().join("analyzer-jobs").join(name);
+        let path = dir
+            .path()
+            .join("analyzer-jobs")
+            .join(format!(".job-events-{id}.tmp"));
         let file = std::fs::File::open(&path).unwrap();
         let batch = json!([{"event":"service_dependency_pair_verified"},event]);
         checkpoint_record(&mut r, &Progress::default(), batch).unwrap();
         journal.put(r.clone()).unwrap();
+        verify_linked_log_prefix(&file, &r, &journal, id, &path);
+        verify_linked_log_reopen(dir.path(), id, &r, journal, &path);
+    }
+
+    fn verify_linked_log_prefix(
+        file: &std::fs::File,
+        r: &Record,
+        journal: &Journal,
+        id: Uuid,
+        path: &Path,
+    ) {
         assert_eq!(file.metadata().unwrap().len(), r.output.len() as u64);
         assert_eq!(r.output.lines().count(), 3);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), r.output);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), r.output);
         assert!(journal.dir.metadata(format!("{id}.json")).unwrap().len() < r.output_bytes as u64);
+    }
+
+    fn verify_linked_log_reopen(dir: &Path, id: Uuid, r: &Record, journal: Journal, path: &Path) {
         drop(journal);
         std::fs::OpenOptions::new()
             .append(true)
-            .open(&path)
+            .open(path)
             .unwrap()
             .write_all(b"uncommitted")
             .unwrap();
-        let reopened = Journal::open(dir.path()).unwrap();
+        let reopened = Journal::open(dir).unwrap();
         assert_eq!(reopened.records[&id].state, State::OutcomeUnknown);
         assert_eq!(reopened.records[&id].output, r.output);
         assert!(!path.exists());
         drop(reopened);
-        assert_eq!(
-            Journal::open(dir.path()).unwrap().records[&id].output,
-            r.output
-        );
+        assert_eq!(Journal::open(dir).unwrap().records[&id].output, r.output);
     }
 
     #[test]
@@ -3387,17 +3505,23 @@ mod corpus_journal_tests {
         assert!(Journal::open(dir.path()).is_err());
     }
 
-    #[test]
-    fn linked_checkpoints_outgrow_plain_records_and_survive_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = Uuid::new_v4();
-        let mut record = linked_record(id);
+    fn linked_large_checkpoint() -> Record {
+        let mut record = linked_record(Uuid::new_v4());
         let pair = json!({"event":"guid_candidate_pair_verified",
             "source":"/module/path".repeat(12), "target":"/another/path".repeat(12),
             "relation_sha256":"a".repeat(64),"relation_count":1});
         let line = format!("{pair}\n");
         record.output = line.repeat(MAX_RECORD as usize / line.len());
         record.append_project_event(&pair).unwrap();
+        record
+    }
+
+    #[test]
+    fn linked_checkpoints_outgrow_plain_records_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut record = linked_large_checkpoint();
+        record.job_id = id;
         let expected = record.output.clone();
         assert!(expected.len() > MAX_RECORD as usize);
         assert_eq!(record.output_budget(), expected.len());
@@ -3416,12 +3540,11 @@ mod corpus_journal_tests {
     fn only_running_link_jobs_reserve_extra_capacity_and_never_exceed_global_budget() {
         let dir = tempfile::tempdir().unwrap();
         let mut journal = Journal::open(dir.path()).unwrap();
-        let id = Uuid::new_v4();
-        let linked = linked_record(id);
+        let linked = linked_record(Uuid::new_v4());
         assert_eq!(linked.output_budget(), MAX_PROJECT_OUTPUT);
         assert_eq!(output_limit(None), MAX_OUTPUT);
-        let work = analysis_work(linked.project_spec.as_ref().unwrap(), id, None);
-        for _ in 0..MAX_RETAINED_OUTPUT_BUDGET / MAX_LINK_OUTPUT {
+        let work = analysis_work(linked.project_spec.as_ref().unwrap(), linked.job_id, None);
+        for _ in 0..journal.limits.output_bytes / MAX_LINK_OUTPUT {
             assert!(!capacity_reserved(&journal, &work));
             let mut active = linked_record(Uuid::new_v4());
             active.state = State::Running;
@@ -3429,8 +3552,8 @@ mod corpus_journal_tests {
             journal.records.insert(active.job_id, active);
         }
         assert!(capacity_reserved(&journal, &work));
-        let plain = corpus_record(id);
-        let work = analysis_work(plain.project_spec.as_ref().unwrap(), id, None);
+        let plain = corpus_record(Uuid::new_v4());
+        let work = analysis_work(plain.project_spec.as_ref().unwrap(), plain.job_id, None);
         journal.records.values_mut().next().unwrap().state = State::Succeeded;
         assert!(!capacity_reserved(&journal, &work));
     }
