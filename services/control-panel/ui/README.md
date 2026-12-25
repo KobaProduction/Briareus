@@ -716,3 +716,9 @@ operators must raise their target override before updating them. The MCP
 response `_meta["briareus.guidance.hints"]` has explicit `base` and `user`
 arrays. The UI shows the default and root override on Help, and an override
 control for the selected Tool help target, not on Hints.
+
+MCP hint metadata also includes `effective`: the ordered hints after applying
+case-insensitive name overrides from the personal layer to the base layer.
+The original `base` and `user` arrays remain available for provenance.
+The effective hints are advisory; they never override Hand authorization or
+execution policies.
