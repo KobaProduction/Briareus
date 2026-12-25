@@ -135,3 +135,16 @@ retired and dropped by the Analyzer-G owner migration without copying rows.
 This is an intentional data reset, not a transparent migration. Production
 rollout must coordinate owner schema permissions and the Panel/Gateway/Hand
 contract changes before enabling the new editor.
+
+### Base and user prompt budget
+
+`BRIAREUS_GUIDANCE_MAX_CHARS` is the single deployment-wide guidance setting,
+forwarded by each Hand's Compose environment. Default: **8000 Unicode
+characters**, not model tokens. Both layers share this budget: 5000 characters
+of enabled base prompts leave at most 3000 for enabled personal prompts.
+The base layer is editable by authenticated Control Panel users with server
+access (administrator roles are not yet modeled); the personal layer remains
+bound to the authenticated MCP caller. `get_help` returns the combined effective
+instruction in one structured tool response. Disabled entries do not consume
+the budget. Changing the shared environment setting requires rolling out the
+same value to all Hands; no runtime polling is involved.

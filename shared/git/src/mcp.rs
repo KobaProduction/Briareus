@@ -320,7 +320,7 @@ async fn resolve_git_guidance<D: AccountDirectory + 'static, P: SourceControlPro
     context: &RequestContext<RoleServer>,
     tools: &[Tool],
 ) -> Result<Value, ErrorData> {
-    let mut response = unified_help::resolve_with_user(
+    let response = unified_help::resolve_with_user(
         unified_help::Guide {
             uri,
             markdown: "Source control guidance is provided in the guide field below.",

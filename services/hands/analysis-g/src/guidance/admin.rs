@@ -13,8 +13,11 @@ use axum::{
     middleware,
     routing::get,
 };
-use briareus_guidance::instructions::{
-    Developer, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid,
+use briareus_guidance::{
+    budget,
+    instructions::{
+        Developer, Item, Kind, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid,
+    },
 };
 use zeroize::Zeroizing;
 
@@ -30,6 +33,10 @@ impl Guidance {
         let expected = Zeroizing::new(format!("Bearer {token}"));
         Router::new()
             .route("/internal/analysis-g/v1/guidance", get(read).put(update))
+            .route(
+                "/internal/analysis-g/v1/guidance/base",
+                axum::routing::put(update_base),
+            )
             .layer(DefaultBodyLimit::max(32 * 1024))
             .layer(middleware::from_fn_with_state(
                 expected,
@@ -96,6 +103,32 @@ fn guidance_description(
     Ok(description)
 }
 
+async fn usage_for(app: &Admin, owner: &str, base: bool) -> Result<usize, StatusCode> {
+    Ok(*app
+        .guidance
+        .repository
+        .usage(base)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .get(owner)
+        .unwrap_or(&0))
+}
+
+async fn read_profiles(
+    app: &Admin,
+    actor: &Actor,
+    target: &str,
+) -> Result<(std::collections::BTreeMap<String, Snapshot>, Snapshot), StatusCode> {
+    let rows = app
+        .guidance
+        .repository
+        .read(actor, &[target.to_string()])
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let base = base(&app, &target).await?;
+    Ok((rows, base))
+}
+
 async fn read(
     State(app): State<Admin>,
     headers: HeaderMap,
@@ -104,13 +137,12 @@ async fn read(
     let actor = owner(&headers)?;
     let (catalog, target) = selected(&app, &selection).await?;
     let description = guidance_description(&catalog, &selection)?;
-    let mut rows = app
-        .guidance
-        .repository
-        .read(&actor, std::slice::from_ref(&target))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (mut rows, base) = read_profiles(&app, &actor, &target).await?;
     Ok(Json(Profile {
+        base,
+        max_chars: budget::limit(),
+        base_used: usage_for(&app, "__base__", true).await?,
+        user_used: usage_for(&app, &actor.key, false).await?,
         developer: Developer {
             instructions: INSTRUCTIONS.into(),
             guide: GUIDE.markdown.into(),
@@ -121,6 +153,65 @@ async fn read(
     }))
 }
 
+async fn previous_usage(app: &Admin, owner: &str, target: &str) -> Result<usize, StatusCode> {
+    let previous = app
+        .guidance
+        .repository
+        .read(&Actor { key: owner.into() }, &[target.to_string()])
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(previous
+        .get(target)
+        .map(|row| budget::used(&row.entries))
+        .unwrap_or(0))
+}
+
+async fn highest_user_usage(app: &Admin, owner: &str) -> Result<usize, StatusCode> {
+    let users = app
+        .guidance
+        .repository
+        .usage(false)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(if owner == "__base__" {
+        users.values().copied().max().unwrap_or(0)
+    } else {
+        users.get(owner).copied().unwrap_or(0)
+    })
+}
+
+async fn usage_before(
+    app: &Admin,
+    owner: &str,
+    target: &str,
+) -> Result<(usize, usize, usize), StatusCode> {
+    let base = app
+        .guidance
+        .repository
+        .usage(true)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let user_used = highest_user_usage(app, owner).await?;
+    let before = previous_usage(app, owner, target).await?;
+    Ok((
+        base.get("__base__").copied().unwrap_or(0),
+        user_used,
+        before,
+    ))
+}
+
+async fn fits_update(
+    app: &Admin,
+    owner: &str,
+    target: &str,
+    entries: &[briareus_guidance::instructions::Item],
+) -> Result<bool, StatusCode> {
+    let (base_used, user_used, before) = usage_before(app, owner, target).await?;
+    let delta = budget::used(entries) as i64 - before as i64;
+    let total = base_used as i64 + user_used as i64 + delta;
+    Ok(total >= 0 && total as usize <= budget::limit())
+}
+
 async fn update(
     State(app): State<Admin>,
     headers: HeaderMap,
@@ -128,15 +219,75 @@ async fn update(
     Json(input): Json<UserUpdate>,
 ) -> Result<Json<Snapshot>, StatusCode> {
     let actor = owner(&headers)?;
-    if !valid(&input.entries) {
+    let (_, target) = selected(&app, &selection).await?;
+    if !valid(&input.entries) || !fits_update(&app, &actor.key, &target, &input.entries).await? {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    let (_, target) = selected(&app, &selection).await?;
     app.guidance
         .repository
         .replace(&actor, &target, input.entries.clone())
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(Snapshot {
+        entries: input.entries,
+    }))
+}
+
+fn default_base() -> Snapshot {
+    Snapshot {
+        entries: vec![Item {
+            name: "default".into(),
+            kind: Kind::Prompt,
+            text: INSTRUCTIONS.into(),
+            enabled: true,
+        }],
+    }
+}
+
+async fn base(app: &Admin, target: &str) -> Result<Snapshot, StatusCode> {
+    let key = format!("base:{target}");
+    let actor = Actor {
+        key: "__base__".into(),
+    };
+    let mut rows = app
+        .guidance
+        .repository
+        .read(&actor, &[key.clone()])
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if target != "*" {
+        return Ok(rows.remove(&key).unwrap_or_default());
+    }
+    Ok(rows.remove(&key).unwrap_or_else(default_base))
+}
+
+async fn save_base(app: &Admin, target: &str, entries: Vec<Item>) -> Result<(), StatusCode> {
+    app.guidance
+        .repository
+        .replace(
+            &Actor {
+                key: "__base__".into(),
+            },
+            &format!("base:{target}"),
+            entries,
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(())
+}
+
+async fn update_base(
+    State(app): State<Admin>,
+    Query(selection): Query<Selection>,
+    Json(input): Json<UserUpdate>,
+) -> Result<Json<Snapshot>, StatusCode> {
+    let (_, target) = selected(&app, &selection).await?;
+    if !valid(&input.entries)
+        || !fits_update(&app, "__base__", &format!("base:{target}"), &input.entries).await?
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    save_base(&app, &target, input.entries.clone()).await?;
     Ok(Json(Snapshot {
         entries: input.entries,
     }))

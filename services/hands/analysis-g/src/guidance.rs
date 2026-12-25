@@ -35,6 +35,7 @@ fn denied() -> ErrorData {
     ErrorData::invalid_params("Verified caller required for personal guidance.", None)
 }
 
+#[derive(Clone)]
 pub struct Query {
     pub selectors: Args,
     targets: Vec<String>,
@@ -108,12 +109,105 @@ fn active_layers(
     active
 }
 
+fn joined_text(rows: &std::collections::BTreeMap<String, Snapshot>, targets: &[String]) -> String {
+    targets
+        .iter()
+        .filter_map(|key| rows.get(key))
+        .flat_map(|snapshot| snapshot.entries.iter().filter(|item| item.enabled))
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl Guidance {
     pub fn new(store: &Store, token: &str, environment: &str) -> Self {
         Self {
             authority: Authority::new(token, environment, "analysis-g"),
             repository: Repository::from_store(store),
         }
+    }
+
+    async fn read_base_rows(
+        &self,
+        targets: &[String],
+    ) -> Result<std::collections::BTreeMap<String, Snapshot>, ErrorData> {
+        let base_keys: Vec<String> = targets
+            .iter()
+            .map(|target| format!("base:{target}"))
+            .collect();
+        let base = self
+            .repository
+            .read(
+                &Actor {
+                    key: "__base__".into(),
+                },
+                &base_keys,
+            )
+            .await?;
+        Ok(base)
+    }
+
+    async fn read_combined_rows(
+        &self,
+        actor: Option<&Actor>,
+        targets: &[String],
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, Snapshot>,
+            std::collections::BTreeMap<String, Snapshot>,
+        ),
+        ErrorData,
+    > {
+        let base = self.read_base_rows(targets).await?;
+        let user = if let Some(actor) = actor {
+            self.repository.read(actor, &targets).await?
+        } else {
+            Default::default()
+        };
+        Ok((base, user))
+    }
+
+    async fn combined_text(
+        &self,
+        actor: Option<&Actor>,
+        query: &Query,
+    ) -> Result<(String, String), ErrorData> {
+        let targets = query.targets.clone();
+        let (base, user) = self.read_combined_rows(actor, &targets).await?;
+        let base_keys: Vec<String> = targets
+            .iter()
+            .map(|target| format!("base:{target}"))
+            .collect();
+        let base_text = joined_text(&base, &base_keys);
+        let base_text = if base.contains_key("base:*") || !base_text.is_empty() {
+            base_text
+        } else {
+            crate::mcp::INSTRUCTIONS.to_string()
+        };
+        let user_text = joined_text(&user, &targets);
+        Ok((base_text, user_text))
+    }
+
+    pub async fn combine_help(
+        &self,
+        actor: Option<&Actor>,
+        query: &Query,
+        mut result: Value,
+    ) -> Result<Value, ErrorData> {
+        let (base_text, user_text) = self.combined_text(actor, query).await?;
+        if base_text.chars().count() + user_text.chars().count()
+            > briareus_guidance::budget::limit()
+        {
+            return Err(ErrorData::internal_error(
+                "Combined guidance exceeds limit",
+                None,
+            ));
+        }
+        result["instructions"] = json!(format!(
+            "Базовая инструкция:\n{base_text}\n\nПользовательская инструкция:\n{user_text}"
+        ));
+        result["max_chars"] = json!(briareus_guidance::budget::limit());
+        Ok(result)
     }
 
     pub fn actor(&self, ctx: &RequestContext<RoleServer>) -> Result<Option<Actor>, ErrorData> {

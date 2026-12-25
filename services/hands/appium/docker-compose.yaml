@@ -34,6 +34,7 @@ services:
       # Bearer token authenticates only the private admin interface. The MCP
       # runtime is independent of Control Panel availability.
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
+      BRIAREUS_GUIDANCE_MAX_CHARS: "${BRIAREUS_GUIDANCE_MAX_CHARS:-8000}"
       VALKEY_URL: redis://valkey:6379/0
       VALKEY_NAMESPACE: briareus:v1
       VALKEY_USERNAME: ${VALKEY_USERNAME:-default}

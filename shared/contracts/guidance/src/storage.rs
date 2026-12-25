@@ -114,6 +114,24 @@ impl GuidanceRepository {
         Ok(())
     }
 
+    pub async fn usage_by_owner(&self, base: bool) -> Result<BTreeMap<String, usize>, sqlx::Error> {
+        let sql = format!(
+            "SELECT owner_key, entries FROM {} WHERE (owner_key='__base__')=$1",
+            self.table
+        );
+        let rows: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            .bind(base)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut totals = BTreeMap::new();
+        for (owner, raw) in rows {
+            let entries: Vec<Item> =
+                serde_json::from_str(&raw).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+            *totals.entry(owner).or_insert(0) += crate::budget::used(&entries);
+        }
+        Ok(totals)
+    }
+
     pub async fn replace(
         &self,
         owner: &str,

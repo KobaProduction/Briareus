@@ -36,6 +36,25 @@ impl Repository {
         }
     }
 
+    pub async fn usage(&self, base: bool) -> Result<BTreeMap<String, usize>, ErrorData> {
+        let Some(pool) = &self.pool else {
+            let map = self.fixture.lock().await;
+            let mut usage = BTreeMap::new();
+            for ((owner, _), snapshot) in map.iter() {
+                if (owner == "__base__") == base {
+                    *usage.entry(owner.clone()).or_insert(0) +=
+                        briareus_guidance::budget::used(&snapshot.entries);
+                }
+            }
+            return Ok(usage);
+        };
+        GuidanceRepository::new(pool.clone(), "analysis_g")
+            .map_err(|_| unavailable())?
+            .usage_by_owner(base)
+            .await
+            .map_err(|_| unavailable())
+    }
+
     pub async fn read(
         &self,
         actor: &Actor,

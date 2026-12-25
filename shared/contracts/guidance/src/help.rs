@@ -276,6 +276,122 @@ pub fn describe_tool(tool: &Tool, operation: Option<&str>) -> Result<Value, Erro
 }
 
 #[cfg(feature = "postgres")]
+#[cfg(feature = "postgres")]
+#[cfg(feature = "postgres")]
+async fn read_base_entries(
+    repository: &crate::storage::GuidanceRepository,
+    targets: &[String],
+) -> Result<Vec<crate::instructions::Item>, ErrorData> {
+    let base_targets: Vec<String> = targets
+        .iter()
+        .map(|target| format!("base:{target}"))
+        .collect();
+    let base_rows = repository
+        .read("__base__", &base_targets)
+        .await
+        .map_err(|_| ErrorData::internal_error("Base guidance unavailable", None))?;
+    let base_entries: Vec<_> = base_targets
+        .iter()
+        .filter_map(|target| base_rows.get(target))
+        .flat_map(|snapshot| snapshot.entries.iter().filter(|item| item.enabled).cloned())
+        .collect();
+    Ok(base_entries)
+}
+
+#[cfg(feature = "postgres")]
+async fn read_user_entries(
+    repository: &crate::storage::GuidanceRepository,
+    authority: &crate::Authority,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    targets: &[String],
+) -> Result<Vec<crate::instructions::Item>, ErrorData> {
+    let mut user_entries = Vec::new();
+    if let Some(actor) = verified_guidance_actor(authority, context)? {
+        let rows = repository
+            .read(&actor.key, &targets)
+            .await
+            .map_err(|_| ErrorData::internal_error("User guidance unavailable", None))?;
+        user_entries = targets
+            .iter()
+            .filter_map(|target| rows.get(target))
+            .flat_map(|snapshot| snapshot.entries.iter().filter(|item| item.enabled).cloned())
+            .collect();
+    }
+    Ok(user_entries)
+}
+
+async fn read_effective_entries(
+    repository: &crate::storage::GuidanceRepository,
+    authority: &crate::Authority,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    args: &Map<String, Value>,
+) -> Result<
+    (
+        Vec<crate::instructions::Item>,
+        Vec<crate::instructions::Item>,
+    ),
+    ErrorData,
+> {
+    let targets = guidance_targets(&args);
+    let base_entries = read_base_entries(repository, &targets).await?;
+    let user_entries = read_user_entries(repository, authority, context, &targets).await?;
+    Ok((base_entries, user_entries))
+}
+
+#[cfg(feature = "postgres")]
+#[cfg(feature = "postgres")]
+fn validate_combined_budget(
+    base_entries: &[crate::instructions::Item],
+    user_entries: &[crate::instructions::Item],
+) -> Result<(), ErrorData> {
+    let base_chars: usize = base_entries
+        .iter()
+        .map(|item| item.text.chars().count())
+        .sum();
+    let user_chars: usize = user_entries
+        .iter()
+        .map(|item| item.text.chars().count())
+        .sum();
+    if base_chars.saturating_add(user_chars) > crate::budget::limit() {
+        return Err(ErrorData::internal_error(
+            "Combined guidance exceeds configured limit",
+            None,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+fn format_combined(base: &str, user: &str) -> String {
+    let effective = if user.is_empty() {
+        base.to_owned()
+    } else if base.is_empty() {
+        user.to_owned()
+    } else {
+        format!("Базовая инструкция:\n{base}\n\nПользовательская инструкция:\n{user}")
+    };
+    effective
+}
+
+fn combine_effective_entries(
+    base_entries: &[crate::instructions::Item],
+    user_entries: &[crate::instructions::Item],
+) -> Result<String, ErrorData> {
+    validate_combined_budget(base_entries, user_entries)?;
+    let base = base_entries
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let user = user_entries
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let effective = format_combined(&base, &user);
+    Ok(effective)
+}
+
 pub async fn resolve_with_user(
     guide: Guide,
     args: Map<String, Value>,
@@ -291,7 +407,13 @@ pub async fn resolve_with_user(
         describe_tool(tool, operation)
     })?;
     if let Some((repository, authority)) = guidance {
-        apply_user(repository, authority, context, &args, &mut result).await?;
+        let (base_entries, user_entries) =
+            read_effective_entries(repository, authority, context, &args).await?;
+        let effective = combine_effective_entries(&base_entries, &user_entries)?;
+        result["instructions"] = json!(effective);
+        result["base"] = json!(base_entries);
+        result["user"] = json!(user_entries);
+        result["max_chars"] = json!(crate::budget::limit());
     }
     Ok(result)
 }

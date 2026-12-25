@@ -1,8 +1,10 @@
 //! Owner-hosted private guidance administration. The caller must mount this
 //! behind its existing service-token boundary; the browser never chooses owner_key.
 use crate::{
+    budget,
     instructions::{
-        Developer, OWNER_HEADER, Profile, Selection, Snapshot, ToolChoice, UserUpdate, valid,
+        Developer, Item, Kind, OWNER_HEADER, Profile, Selection, Snapshot, ToolChoice, UserUpdate,
+        valid,
     },
     storage::GuidanceRepository,
 };
@@ -44,6 +46,38 @@ fn authorized(admin: &GuidanceAdmin, headers: &HeaderMap) -> Result<(), StatusCo
 }
 
 impl GuidanceAdmin {
+    async fn read_profiles(
+        &self,
+        owner: &str,
+        target: &str,
+    ) -> Result<(std::collections::BTreeMap<String, Snapshot>, Snapshot), StatusCode> {
+        let rows = self
+            .repository
+            .read(owner, &[target.to_string()])
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let base = self.base(&target).await?;
+        Ok((rows, base))
+    }
+
+    async fn usage_for(&self, owner: &str, base: bool) -> Result<usize, StatusCode> {
+        Ok(*self
+            .repository
+            .usage_by_owner(base)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .get(owner)
+            .unwrap_or(&0))
+    }
+
+    async fn save_base(&self, target: &str, entries: &[Item]) -> Result<(), StatusCode> {
+        self.repository
+            .replace("__base__", &format!("base:{target}"), entries)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok(())
+    }
+
     async fn current_tools(&self) -> Result<Vec<ToolChoice>, StatusCode> {
         let mut tools = if let Some(provider) = &self.catalog {
             provider().await?
@@ -60,6 +94,93 @@ impl GuidanceAdmin {
             tools.push(crate::help::choice(&crate::help::tool()));
         }
         Ok(tools)
+    }
+}
+
+fn default_base(instructions: &str) -> Snapshot {
+    Snapshot {
+        entries: vec![Item {
+            name: "default".into(),
+            kind: Kind::Prompt,
+            text: instructions.to_owned(),
+            enabled: true,
+        }],
+    }
+}
+
+impl GuidanceAdmin {
+    async fn base(&self, target: &str) -> Result<Snapshot, StatusCode> {
+        let key = format!("base:{target}");
+        let mut rows = self
+            .repository
+            .read("__base__", &[key.clone()])
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if target != "" {
+            return Ok(rows.remove(&key).unwrap_or_default());
+        }
+        Ok(rows
+            .remove(&key)
+            .unwrap_or_else(|| default_base(&self.developer_instructions)))
+    }
+}
+
+impl GuidanceAdmin {
+    async fn usage_maps(
+        &self,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, usize>,
+            std::collections::BTreeMap<String, usize>,
+        ),
+        StatusCode,
+    > {
+        let base = self
+            .repository
+            .usage_by_owner(true)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let users = self
+            .repository
+            .usage_by_owner(false)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok((base, users))
+    }
+
+    async fn previous_usage(&self, owner: &str, target: &str) -> Result<usize, StatusCode> {
+        let previous = self
+            .repository
+            .read(owner, &[target.to_string()])
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        previous
+            .get(target)
+            .map(|row| budget::used(&row.entries))
+            .unwrap_or(0);
+        Ok(previous
+            .get(target)
+            .map(|row| budget::used(&row.entries))
+            .unwrap_or(0))
+    }
+
+    async fn fits_update(
+        &self,
+        owner: &str,
+        target: &str,
+        entries: &[Item],
+    ) -> Result<bool, StatusCode> {
+        let (base, users) = self.usage_maps().await?;
+        let before = self.previous_usage(owner, target).await?;
+        let delta = budget::used(entries) as i64 - before as i64;
+        let base_used = *base.get("__base__").unwrap_or(&0) as i64;
+        let highest_user = users.values().copied().max().unwrap_or(0) as i64;
+        let total = if owner == "__base__" {
+            base_used + delta + highest_user
+        } else {
+            base_used + (*users.get(owner).unwrap_or(&0) as i64) + delta
+        };
+        Ok(total >= 0 && total as usize <= budget::limit())
     }
 }
 
@@ -109,12 +230,12 @@ async fn read(
     let owner = owner(&headers)?;
     let tools = admin.current_tools().await?;
     let target = target(&selection, &tools)?;
-    let mut rows = admin
-        .repository
-        .read(owner, std::slice::from_ref(&target))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (mut rows, base) = admin.read_profiles(owner, &target).await?;
     Ok(Json(Profile {
+        base,
+        max_chars: budget::limit(),
+        base_used: admin.usage_for("__base__", true).await?,
+        user_used: admin.usage_for(owner, false).await?,
         developer: Developer {
             instructions: admin.developer_instructions.to_string(),
             guide: admin.developer_guide.to_string(),
@@ -135,7 +256,7 @@ async fn update(
     let owner = owner(&headers)?;
     let tools = admin.current_tools().await?;
     let target = target(&selection, &tools)?;
-    if !valid(&payload.entries) {
+    if !valid(&payload.entries) || !admin.fits_update(owner, &target, &payload.entries).await? {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     admin
@@ -148,11 +269,35 @@ async fn update(
     }))
 }
 
+async fn update_base(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
+    Query(selection): Query<Selection>,
+    Json(payload): Json<UserUpdate>,
+) -> Result<Json<Snapshot>, StatusCode> {
+    authorized(&admin, &headers)?;
+    let target = target(&selection, &admin.current_tools().await?)?;
+    if !valid(&payload.entries) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if !admin
+        .fits_update("__base__", &format!("base:{target}"), &payload.entries)
+        .await?
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    admin.save_base(&target, &payload.entries).await?;
+    Ok(Json(Snapshot {
+        entries: payload.entries,
+    }))
+}
+
 impl GuidanceAdmin {
     /// A private route; mount under the Hand's authenticated internal router.
     pub fn router(self, path: &str) -> Router {
         Router::new()
             .route(path, get(read).put(update))
+            .route(&format!("{path}/base"), axum::routing::put(update_base))
             .layer(DefaultBodyLimit::max(32 * 1024))
             .with_state(self)
     }
@@ -217,6 +362,26 @@ fn guidance_password(
     Ok(Some(password))
 }
 
+async fn seed_base(
+    repository: &GuidanceRepository,
+    developer_instructions: &str,
+) -> Result<(), sqlx::Error> {
+    let root = "base:".to_owned();
+    let existing = repository.read("__base__", &[root.clone()]).await?;
+    if !existing.contains_key(&root) {
+        let defaults = vec![Item {
+            name: "default".into(),
+            kind: Kind::Prompt,
+            text: developer_instructions.to_string(),
+            enabled: true,
+        }];
+        if valid(&defaults) && budget::used(&defaults) <= budget::limit() {
+            repository.replace("__base__", &root, &defaults).await?;
+        }
+    }
+    Ok(())
+}
+
 impl GuidanceAdmin {
     /// Reuse the Hand's node PostgreSQL credentials; no Panel dependency.
     /// A missing password leaves personalized guidance unavailable rather than
@@ -232,6 +397,7 @@ impl GuidanceAdmin {
             return Ok(None);
         };
         let repository = open_guidance_repository(schema, &password).await?;
+        seed_base(&repository, developer_instructions).await?;
         Ok(Some(Self {
             repository,
             service_token: service_token.into(),

@@ -15,29 +15,48 @@ use briareus_guidance::{
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 
-async fn request(
-    state: &AdminState,
-    principal: &Principal,
-    hand: &str,
-    selection: &Selection,
-    method: Method,
-) -> Result<RequestBuilder, ApiError> {
-    let origin = state
-        .hands
-        .guidance_origin(hand)
-        .await
-        .ok_or_else(ApiError::unavailable)?;
-    let mut url = reqwest::Url::parse(&origin)
-        .and_then(|origin| origin.join(&format!("/internal/{hand}/v1/guidance")))
-        .map_err(|_| ApiError::unavailable())?;
+fn append_guidance_selection(url: &mut reqwest::Url, selection: &Selection) {
     if let Some(tool) = &selection.tool {
         url.query_pairs_mut().append_pair("tool", tool);
     }
     if let Some(operation) = &selection.operation {
         url.query_pairs_mut().append_pair("operation", operation);
     }
+}
+
+async fn guidance_url(
+    state: &AdminState,
+    hand: &str,
+    selection: &Selection,
+    base: bool,
+) -> Result<reqwest::Url, ApiError> {
+    let origin = state
+        .hands
+        .guidance_origin(hand)
+        .await
+        .ok_or_else(ApiError::unavailable)?;
+    let mut url = reqwest::Url::parse(&origin)
+        .and_then(|origin| {
+            origin.join(&format!(
+                "/internal/{hand}/v1/guidance{}",
+                if base { "/base" } else { "" }
+            ))
+        })
+        .map_err(|_| ApiError::unavailable())?;
+    append_guidance_selection(&mut url, selection);
+    Ok(url)
+}
+
+async fn request(
+    state: &AdminState,
+    principal: &Principal,
+    hand: &str,
+    selection: &Selection,
+    mode: (Method, bool),
+) -> Result<RequestBuilder, ApiError> {
+    let url = guidance_url(state, hand, selection, mode.1).await?;
     Ok(super::analysis_vocabulary::client(&state.core.token)?
-        .request(method, url)
+        .request(mode.0, url)
         .header(OWNER_HEADER, owner_key(&principal.subject)))
 }
 
@@ -79,7 +98,25 @@ pub(super) async fn read(
     Path(hand): Path<String>,
     Query(selection): Query<Selection>,
 ) -> Result<Json<Profile>, ApiError> {
-    send(request(&state, &principal, &hand, &selection, Method::GET).await?).await
+    send(request(&state, &principal, &hand, &selection, (Method::GET, false)).await?).await
+}
+
+pub(super) async fn update_base(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+    Query(selection): Query<Selection>,
+    Input(payload): Input<UserUpdate>,
+) -> Result<Json<Snapshot>, ApiError> {
+    if !valid(&payload.entries) {
+        return Err(ApiError::validation("Invalid base entries"));
+    }
+    send(
+        request(&state, &principal, &hand, &selection, (Method::PUT, true))
+            .await?
+            .json(&payload),
+    )
+    .await
 }
 
 pub(super) async fn update(
@@ -93,7 +130,7 @@ pub(super) async fn update(
         return Err(ApiError::validation("Invalid guidance entries"));
     }
     send(
-        request(&state, &principal, &hand, &selection, Method::PUT)
+        request(&state, &principal, &hand, &selection, (Method::PUT, false))
             .await?
             .json(&payload),
     )

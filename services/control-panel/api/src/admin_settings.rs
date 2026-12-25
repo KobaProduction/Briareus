@@ -189,12 +189,20 @@ struct Payload {
     gitlab_commit_identity: Option<CommitIdentity>,
     reverse_idle_timeout_seconds: AnalysisIdleSeconds,
 }
-pub fn routes() -> Router<AdminState> {
+fn guidance_routes() -> Router<AdminState> {
     Router::new()
+        .route(
+            "/admin/api/guidance/{hand}/base",
+            axum::routing::put(hand_guidance::update_base),
+        )
         .route(
             "/admin/api/guidance/{hand}",
             get(hand_guidance::read).put(hand_guidance::update),
         )
+}
+
+pub fn routes() -> Router<AdminState> {
+    guidance_routes()
         .route("/admin/api/settings", get(settings).put(update))
         .route(
             "/admin/api/settings/grafana",

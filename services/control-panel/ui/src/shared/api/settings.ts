@@ -75,19 +75,25 @@ export interface GuidanceEntry {
 export interface GuidanceUser { entries: GuidanceEntry[] }
 export interface GuidanceProfile {
   developer: { instructions: string; guide: string; description: string | null }
+  base: GuidanceUser
   user: GuidanceUser
+  max_chars: number
+  base_used: number
+  user_used: number
   tools: Array<{ name: string; operations: string[] }>
 }
 export interface GuidanceSelection { tool?: string; operation?: string }
-function guidancePath(hand: string, selection: GuidanceSelection): string {
+function guidancePath(hand: string, selection: GuidanceSelection, base = false): string {
   const params = new URLSearchParams()
   if (selection.tool) params.set("tool", selection.tool)
   if (selection.operation) params.set("operation", selection.operation)
-  return "/api/guidance/" + encodeURIComponent(hand) + (params.size ? "?" + params.toString() : "")
+  return "/api/guidance/" + encodeURIComponent(hand) + (base ? "/base" : "") + (params.size ? "?" + params.toString() : "")
 }
 export const settingsApi = {
   handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>
     request(guidancePath(hand, selection), {}, { notifyErrors: false }),
+  saveBaseGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
+    request(guidancePath(hand, selection, true), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
   saveHandGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
     request(guidancePath(hand, selection), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
   analysisVocabulary: (): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary"),

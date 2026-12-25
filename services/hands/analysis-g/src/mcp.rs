@@ -171,10 +171,14 @@ impl Analyzer {
         let actor = self.guidance.actor(ctx)?;
         let query = crate::guidance::Query::parse(catalog, name, args.clone())?;
         let result = GUIDE.resolve(&query.selectors, |tool, op| catalog.help_for(tool, op))?;
-        let result = match actor {
-            Some(actor) => self.guidance.apply(&actor, query, result).await?,
+        let result = match actor.as_ref() {
+            Some(actor) => self.guidance.apply(actor, query.clone(), result).await?,
             None => result,
         };
+        let result = self
+            .guidance
+            .combine_help(actor.as_ref(), &query, result)
+            .await?;
         Ok(Some(CallToolResult::structured(result)))
     }
 

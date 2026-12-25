@@ -12,6 +12,7 @@ services:
       context: ../../..
       dockerfile: services/hands/server/Dockerfile
     environment:
+      BRIAREUS_GUIDANCE_MAX_CHARS: "${BRIAREUS_GUIDANCE_MAX_CHARS:-8000}"
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       TERMINAL_CACHE_ROOT: ${SERVER_MOUNT_PATH:-/workspace}/caches/server/data
       SOURCE_COMMIT: ${SOURCE_COMMIT:-}

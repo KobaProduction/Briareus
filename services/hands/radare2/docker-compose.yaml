@@ -10,6 +10,7 @@ services:
     init: true
     environment:
       BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
+      BRIAREUS_GUIDANCE_MAX_CHARS: "${BRIAREUS_GUIDANCE_MAX_CHARS:-8000}"
       POSTGRES_HOST: "postgres"
       POSTGRES_PORT: "5432"
       POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"

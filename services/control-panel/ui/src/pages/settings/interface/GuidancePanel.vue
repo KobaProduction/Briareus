@@ -11,7 +11,7 @@ import Switch from "@/shared/ui/Switch.vue"
 const props = defineProps<{ hand: string }>()
 const { t } = useI18n()
 const label = (name: string) => t("analyzerG.guidance." + name)
-const tab = ref("developer")
+const tab = ref("base")
 const profile = ref<GuidanceProfile>()
 const tool = ref("")
 const operation = ref("")
@@ -20,22 +20,26 @@ const saving = ref(false)
 const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
-const tabs = computed(() => [{ id: "developer", label: label("developer") }, { id: "user", label: label("user"), badge: draft.value.length }])
+const tabs = computed(() => [{ id: "base", label: label("base") }, { id: "user", label: label("user") }])
 const tools = computed(() => [{ value: "*", label: label("all") }, ...(profile.value?.tools ?? []).map(item => ({ value: item.name, label: item.name }))])
 const operations = computed(() => [{ value: "*", label: label("allOps") },
   ...(profile.value?.tools.find(item => item.name === tool.value)?.operations ?? []).map(value => ({ value, label: value }))])
 const kinds = computed(() => ["prompt", "hint"].map(value => ({ value, label: label(value) })))
-const dirty = computed(() => !!profile.value && JSON.stringify(draft.value) !== JSON.stringify(profile.value.user.entries))
+const active = computed(() => tab.value === "base" ? profile.value?.base : profile.value?.user)
+const dirty = computed(() => !!active.value && JSON.stringify(draft.value) !== JSON.stringify(active.value.entries))
+const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled).reduce((n,e) => n + [...e.text].length,0)
+const baseUsed = computed(() => (profile.value?.base_used ?? 0) + (tab.value === "base" ? selectedChars(draft.value) - selectedChars(profile.value?.base.entries ?? []) : 0))
+const userUsed = computed(() => (profile.value?.user_used ?? 0) + (tab.value === "user" ? selectedChars(draft.value) - selectedChars(profile.value?.user.entries ?? []) : 0))
 const busy = computed(() => loading.value || saving.value)
 const bytes = (text: string) => new TextEncoder().encode(text).length
 const size = computed(() => draft.value.reduce((sum, item) => sum + bytes(item.text), 0))
 const valid = computed(() => {
   const names = new Set<string>()
-  return size.value <= 8192 && draft.value.every(item => {
+  return baseUsed.value + userUsed.value <= (profile.value?.max_chars ?? 8000) && draft.value.every(item => {
     const name = item.name.toLowerCase()
     if (!name.trim() || name.trim() !== name || names.has(name) || bytes(item.name) > 96 || /\p{Cc}/u.test(name)) return false
     names.add(name)
-    return !!item.text.trim() && bytes(item.text) <= 4096 && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
+    return !!item.text.trim() && [...item.text].length <= (profile.value?.max_chars ?? 8000) && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
   })
 })
 const selection = () => ({ tool: tool.value, operation: operation.value })
@@ -56,7 +60,7 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
     profile.value = data
     tool.value = nextTool
     operation.value = nextOperation
-    reset(data.user)
+    reset(tab.value === "base" ? data.base : data.user)
   } catch {
     if (generation === current) error.value = "failure"
   } finally {
@@ -78,8 +82,11 @@ async function save() {
   saving.value = true
   error.value = ""
   try {
-    const result = await settingsApi.saveHandGuidance(props.hand, selection(), draft.value)
-    current.user = result
+    const result = tab.value === "base"
+      ? await settingsApi.saveBaseGuidance(props.hand, selection(), draft.value)
+      : await settingsApi.saveHandGuidance(props.hand, selection(), draft.value)
+    if (tab.value === "base") { current.base_used = baseUsed.value; current.base = result }
+    else { current.user_used = userUsed.value; current.user = result }
     reset(result)
     saved.value = true
   } catch {
@@ -92,6 +99,15 @@ defineExpose({ hasUnsavedChanges: () => dirty.value })
 watch(() => props.hand, () => {
   profile.value = undefined
   void load("", "")
+})
+watch(tab, (next, previous) => {
+  const previousEntries = previous === "base" ? profile.value?.base.entries : profile.value?.user.entries
+  if (previousEntries && JSON.stringify(draft.value) !== JSON.stringify(previousEntries)) {
+    tab.value = previous
+    return
+  }
+  const nextEntries = next === "base" ? profile.value?.base : profile.value?.user
+  if (nextEntries) reset(nextEntries)
 })
 watch(dirty, value => { if (value) saved.value = false })
 onMounted(() => { void load() })
@@ -118,22 +134,10 @@ onMounted(() => { void load() })
       <Button v-if="error === 'failure'" variant="outline" :disabled="busy" @click="load()">{{ label("reload") }}</Button>
     </div>
     <SectionTabs v-if="profile && !loading" v-model="tab" :items="tabs" :label="label('heading')">
-      <div v-if="tab === 'developer'" class="min-w-0 space-y-3 text-sm">
-        <p class="flex items-center gap-2 text-muted-foreground"><LockKeyhole class="size-4 shrink-0" />{{ label("readonly") }}</p>
-        <div v-if="profile.developer.description">
-          <h3 class="font-medium">{{ label("detail") }}</h3>
-          <p class="mt-1 whitespace-pre-wrap break-words">{{ profile.developer.description }}</p>
-        </div>
-        <div>
-          <h3 class="font-medium">{{ label("startup") }}</h3>
-          <p class="mt-1 whitespace-pre-wrap break-words text-muted-foreground">{{ profile.developer.instructions }}</p>
-        </div>
-        <details :open="!tool">
-          <summary class="cursor-pointer font-medium">{{ label("guide") }} · SKILL.md</summary>
-          <pre tabindex="0" class="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">{{ profile.developer.guide }}</pre>
-        </details>
-      </div>
-      <div v-else class="space-y-3 text-sm">
+      <div class="space-y-3 text-sm">
+        <p class="text-muted-foreground">{{ tab === 'base' ? 'Общая базовая инструкция Hand (редактируется пользователями с доступом к серверу)' : label('personal') }}</p>
+        <p class="text-xs text-muted-foreground">{{ baseUsed }} + {{ userUsed }} = {{ baseUsed + userUsed }} / {{ profile.max_chars }} символов</p>
+
         <p class="text-muted-foreground">{{ label("personal") }}</p>
         <p v-if="!draft.length" class="rounded-md border border-dashed p-4 text-muted-foreground">{{ label("empty") }}</p>
         <fieldset v-for="(entry, index) in draft" :key="index" :disabled="busy" class="min-w-0 space-y-3 rounded-lg border p-3">
@@ -157,19 +161,19 @@ onMounted(() => { void load() })
             </div>
           </div>
           <label class="block space-y-1">{{ label("text") }}
-            <textarea v-model="entry.text" rows="3" maxlength="4096" class="block w-full resize-y rounded-md border border-input bg-background p-3 focus-visible:ring-2 focus-visible:ring-ring" />
+            <textarea v-model="entry.text" rows="3" :maxlength="profile.max_chars" class="block w-full resize-y rounded-md border border-input bg-background p-3 focus-visible:ring-2 focus-visible:ring-ring" />
           </label>
         </fieldset>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <Button size="sm" variant="outline" :disabled="busy || draft.length >= 8" @click="draft.push({ name: '', kind: 'prompt', text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label("add") }}</Button>
-          <span class="text-xs text-muted-foreground">{{ t("analyzerG.guidance.limits", { count: draft.length, bytes: size }) }}</span>
+          <span class="text-xs text-muted-foreground">{{ draft.length }} / 8</span>
         </div>
         <p v-if="!valid" role="alert" class="text-xs text-destructive">{{ label("invalid") }}</p>
         <p v-else-if="dirty" class="text-xs text-muted-foreground">{{ label("dirty") }}</p>
         <p v-if="saved" role="status">{{ label("saved") }}</p>
         <div class="flex flex-wrap items-center gap-2 border-t pt-3">
           <Button :disabled="busy || !valid || !dirty" @click="save">{{ saving ? t("analyzerG.saving") : label("save") }}</Button>
-          <Button v-if="dirty" variant="outline" :disabled="busy" @click="reset(profile.user)">{{ label("reset") }}</Button>
+          <Button v-if="dirty" variant="outline" :disabled="busy" @click="reset(active!)">{{ label("reset") }}</Button>
         </div>
       </div>
     </SectionTabs>

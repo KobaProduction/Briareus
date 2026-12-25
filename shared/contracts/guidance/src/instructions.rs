@@ -35,12 +35,10 @@ pub fn valid(entries: &[Item]) -> bool {
                 && !name.chars().any(char::is_control)
                 && names.insert(name.to_lowercase())
                 && !text.trim().is_empty()
-                && text.len() <= 4096
                 && !text
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
         })
-        && entries.iter().map(|x| x.text.len()).sum::<usize>() <= 8192
 }
 
 pub const OWNER_HEADER: &str = "x-briareus-guidance-owner";
@@ -68,7 +66,11 @@ pub struct Developer {
 #[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub developer: Developer,
+    pub base: Snapshot,
     pub user: Snapshot,
+    pub max_chars: usize,
+    pub base_used: usize,
+    pub user_used: usize,
     pub tools: Vec<ToolChoice>,
 }
 
