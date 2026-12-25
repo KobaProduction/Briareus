@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-vue-next"
+import { ArrowDown, ArrowUp, Plus, Trash2, SlidersHorizontal, FileText } from "lucide-vue-next"
 import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser } from "@/shared/api/settings"
 import AppSelect from "@/shared/ui/AppSelect.vue"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
+import NumberInput from "@/shared/ui/NumberInput.vue"
+import TextInput from "@/shared/ui/TextInput.vue"
+import Textarea from "@/shared/ui/Textarea.vue"
 
 const props = defineProps<{ hand: string; embedded?: boolean }>()
 const { t } = useI18n()
@@ -33,6 +36,7 @@ const kinds = computed(() => ["prompt", "hint"].map(value => ({ value, label: la
 const active = computed(() => tab.value === "base" ? profile.value?.base : profile.value?.user)
 const dirty = computed(() => !!active.value && JSON.stringify(draft.value) !== JSON.stringify(active.value.entries))
 const hasUnsavedChanges = computed(() => dirty.value || limitDraft.value !== limitPersisted.value)
+const remaining = computed(() => Math.max(0, (profile.value?.max_chars ?? 8000) - baseUsed.value - userUsed.value))
 const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled).reduce((n,e) => n + [...e.text].length,0)
 const baseUsed = computed(() => (profile.value?.base_used ?? 0) + (tab.value === "base" ? selectedChars(draft.value) - selectedChars(profile.value?.base.entries ?? []) : 0))
 const userUsed = computed(() => (profile.value?.user_used ?? 0) + (tab.value === "user" ? selectedChars(draft.value) - selectedChars(profile.value?.user.entries ?? []) : 0))
@@ -131,77 +135,94 @@ onMounted(() => { void load() })
 </script>
 
 <template>
-  <section :class="embedded ? 'min-w-0' : 'rounded-xl border border-border bg-card p-5 shadow-sm min-w-0'" aria-labelledby="guidance-heading">
-    <h2 id="guidance-heading">{{ label("heading") }}</h2>
-    <div v-if="profile" class="mb-4 flex flex-wrap items-end gap-3 border-b pb-4">
-      <label class="space-y-1 text-sm">
-        <span>{{ label('sharedLimit') }}</span>
-        <input v-model.number="limitDraft" type="number" min="1" max="1000000" step="1" class="block h-9 w-36 rounded-md border border-input bg-background px-3" />
-      </label>
-      <Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button>
-      <p v-if="limitDraft < baseUsed + userUsed" role="alert" class="text-sm text-destructive">{{ label('limitBelowUsage') }}</p>
-      <p v-else-if="limitError" role="alert" class="text-sm text-destructive">{{ label('limitSaveFailure') }}</p>
-      <p class="w-full text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p>
-    </div>
-    <div v-if="profile" class="mb-4 grid min-w-0 gap-3 sm:grid-cols-2">
-      <div class="min-w-0 space-y-1">
-        <label for="guidance-tool" class="text-xs text-muted-foreground">{{ label("tool") }}</label>
-        <AppSelect id="guidance-tool" :model-value="tool || '*'" :ariaLabel="label('tool')" :options="tools"
-          :disabled="busy || hasUnsavedChanges" @update:model-value="select($event)" />
+  <div class="min-w-0 space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <FileText class="size-4 text-muted-foreground" aria-hidden="true" />
+        <h2 class="text-sm font-semibold">{{ label("heading") }}</h2>
       </div>
-      <div v-if="operations.length > 1" class="min-w-0 space-y-1">
-        <label for="guidance-operation" class="text-xs text-muted-foreground">{{ label("operation") }}</label>
-        <AppSelect id="guidance-operation" :model-value="operation || '*'" :ariaLabel="label('operation')" :options="operations"
-          :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
-      </div>
-    </div>
-    <p v-if="loading" role="status" class="text-sm">{{ t("analyzerG.loading") }}</p>
-    <div v-if="error" class="mb-3 space-y-2">
-      <p role="alert" class="text-sm text-destructive">{{ label(error) }}</p>
-      <Button v-if="error === 'failure'" variant="outline" :disabled="busy" @click="load()">{{ label("reload") }}</Button>
-    </div>
-    <SectionTabs v-if="profile && !loading" :model-value="tab" @update:model-value="changeTab" :items="tabs" :label="label('heading')">
-      <div class="space-y-3 text-sm">
-        <p class="text-muted-foreground">{{ tab === 'base' ? label('baseDescription') : label('personal') }}</p>
-        <p class="text-xs text-muted-foreground">{{ baseUsed }} + {{ userUsed }} = {{ baseUsed + userUsed }} / {{ profile.max_chars }} символов</p>
+      <span v-if="profile" class="text-xs tabular-nums text-muted-foreground">{{ remaining }} {{ label("remaining") }}</span>
+    </header>
 
-        <p v-if="!draft.length" class="rounded-md border border-dashed p-4 text-muted-foreground">{{ label("empty") }}</p>
-        <fieldset v-for="(entry, index) in draft" :key="index" :disabled="busy" class="min-w-0 space-y-3 rounded-lg border p-3">
-          <div class="flex flex-wrap items-center gap-1">
-            <Switch v-model="entry.enabled" :disabled="busy" :aria-label="label('enabled') + ' ' + (index + 1)" />
-            <span class="mr-auto px-1 text-xs tabular-nums text-muted-foreground">#{{ index + 1 }}</span>
-            <Button v-for="delta in [-1, 1]" :key="delta" size="icon" variant="ghost" :aria-label="label(delta < 0 ? 'up' : 'down')"
-              :disabled="busy || index + delta < 0 || index + delta >= draft.length" @click="move(index, delta)">
-              <component :is="delta < 0 ? ArrowUp : ArrowDown" class="size-4" />
-            </Button>
-            <Button size="icon" variant="ghost" class="text-destructive" :aria-label="label('remove')" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button>
+    <section v-if="profile" class="rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5" :aria-label="label('sharedLimit')">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="flex items-start gap-3">
+          <span class="rounded-lg bg-muted p-2 text-muted-foreground"><SlidersHorizontal class="size-4" aria-hidden="true" /></span>
+          <div class="space-y-1">
+            <h3 class="text-sm font-semibold">{{ label('sharedLimit') }}</h3>
+            <p class="max-w-xl text-xs leading-5 text-muted-foreground">{{ label('sharedLimitDescription') }}</p>
           </div>
-          <div class="grid min-w-0 gap-3 sm:grid-cols-[1fr_10rem]">
-            <label class="min-w-0 space-y-1">{{ label("name") }}
-              <input v-model="entry.name" maxlength="96" class="block h-9 w-full rounded-md border border-input bg-background px-3 focus-visible:ring-2 focus-visible:ring-ring" />
-            </label>
-            <div class="space-y-1">
-              <label :for="'guidance-kind-' + index">{{ label("kind") }}</label>
-              <AppSelect :id="'guidance-kind-' + index" :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy"
-                @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" />
-            </div>
-          </div>
-          <label class="block space-y-1">{{ label("text") }}
-            <textarea v-model="entry.text" rows="3" :maxlength="profile.max_chars" class="block w-full resize-y rounded-md border border-input bg-background p-3 focus-visible:ring-2 focus-visible:ring-ring" />
-          </label>
-        </fieldset>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <Button size="sm" variant="outline" :disabled="busy || draft.length >= 8" @click="draft.push({ name: '', kind: 'prompt', text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label("add") }}</Button>
-          <span class="text-xs text-muted-foreground">{{ draft.length }} / 8</span>
         </div>
-        <p v-if="!valid" role="alert" class="text-xs text-destructive">{{ label("invalid") }}</p>
-        <p v-else-if="dirty" class="text-xs text-muted-foreground">{{ label("dirty") }}</p>
-        <p v-if="saved" role="status">{{ label("saved") }}</p>
-        <div class="flex flex-wrap items-center gap-2 border-t pt-3">
-          <Button :disabled="busy || !valid || !dirty" @click="save">{{ saving ? t("analyzerG.saving") : label("save") }}</Button>
-          <Button v-if="dirty" variant="outline" :disabled="busy" @click="reset(active!)">{{ label("reset") }}</Button>
+        <div class="flex items-end gap-2">
+          <label class="space-y-1 text-xs text-muted-foreground">
+            <span class="sr-only">{{ label('sharedLimit') }}</span>
+            <NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" class="w-28" @update:value="limitDraft = $event ?? 0" />
+          </label>
+          <Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button>
         </div>
       </div>
-    </SectionTabs>
-  </section>
+      <div class="mt-4 space-y-2">
+        <div class="flex justify-between gap-3 text-xs tabular-nums text-muted-foreground">
+          <span>{{ label('base') }}: {{ baseUsed }}</span>
+          <span>{{ label('user') }}: {{ userUsed }}</span>
+          <span>{{ baseUsed + userUsed }} / {{ profile.max_chars }}</span>
+        </div>
+        <div class="flex h-2 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-valuenow="baseUsed + userUsed" :aria-valuemin="0" :aria-valuemax="profile.max_chars" :aria-label="label('sharedLimit')">
+          <div class="bg-primary transition-[width]" :style="{ width: `${Math.min(100, 100 * baseUsed / profile.max_chars)}%` }" />
+          <div class="bg-primary/40 transition-[width]" :style="{ width: `${Math.min(100, 100 * userUsed / profile.max_chars)}%` }" />
+        </div>
+      </div>
+      <p v-if="limitDraft < baseUsed + userUsed" role="alert" class="mt-2 text-xs text-destructive">{{ label('limitBelowUsage') }}</p>
+      <p v-else-if="limitError" role="alert" class="mt-2 text-xs text-destructive">{{ label('limitSaveFailure') }}</p>
+    </section>
+
+    <section class="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5" :aria-label="label('heading')">
+      <div v-if="profile" class="mb-5 grid min-w-0 gap-4 sm:grid-cols-2">
+        <div class="min-w-0 space-y-1.5">
+          <label for="guidance-tool" class="text-xs font-medium">{{ label('tool') }}</label>
+          <AppSelect id="guidance-tool" :model-value="tool || '*'" :ariaLabel="label('tool')" :options="tools" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event)" />
+        </div>
+        <div v-if="operations.length > 1" class="min-w-0 space-y-1.5">
+          <label for="guidance-operation" class="text-xs font-medium">{{ label('operation') }}</label>
+          <AppSelect id="guidance-operation" :model-value="operation || '*'" :ariaLabel="label('operation')" :options="operations" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
+        </div>
+      </div>
+      <p v-if="loading" role="status" class="py-6 text-sm text-muted-foreground">{{ t('analyzerG.loading') }}</p>
+      <div v-if="error" class="mb-4 space-y-2">
+        <p role="alert" class="text-sm text-destructive">{{ label(error) }}</p>
+        <Button v-if="error === 'failure'" size="sm" variant="outline" :disabled="busy" @click="load()">{{ label('reload') }}</Button>
+      </div>
+      <SectionTabs v-if="profile && !loading" :model-value="tab" @update:model-value="changeTab" :items="tabs" :label="label('heading')">
+        <div class="space-y-4 pt-1 text-sm">
+          <p class="text-xs leading-5 text-muted-foreground">{{ tab === 'base' ? label('baseDescription') : label('personal') }}</p>
+          <div v-if="!draft.length" class="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-8 text-center text-sm text-muted-foreground">{{ label('empty') }}</div>
+          <fieldset v-for="(entry, index) in draft" :key="index" :disabled="busy" class="min-w-0 space-y-4 rounded-lg border border-border bg-background p-4">
+            <div class="flex items-center gap-3 border-b border-border/70 pb-3">
+              <Switch v-model="entry.enabled" :disabled="busy" :aria-label="label('enabled') + ' ' + (index + 1)" />
+              <span class="mr-auto text-xs font-medium tabular-nums text-muted-foreground">{{ label('entry') }} {{ index + 1 }}</span>
+              <Button v-for="delta in [-1, 1]" :key="delta" size="icon" variant="ghost" :aria-label="label(delta < 0 ? 'up' : 'down')" :disabled="busy || index + delta < 0 || index + delta >= draft.length" @click="move(index, delta)"><component :is="delta < 0 ? ArrowUp : ArrowDown" class="size-4" /></Button>
+              <Button size="icon" variant="ghost" class="text-destructive" :aria-label="label('remove')" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button>
+            </div>
+            <div class="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+              <label class="min-w-0 space-y-1.5"><span class="text-xs font-medium">{{ label('name') }}</span><TextInput v-model="entry.name" :maxlength="96" :disabled="busy" /></label>
+              <div class="min-w-0 space-y-1.5"><label :for="'guidance-kind-' + index" class="text-xs font-medium">{{ label('kind') }}</label><AppSelect :id="'guidance-kind-' + index" :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy" @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" /></div>
+            </div>
+            <label class="block min-w-0 space-y-1.5"><span class="text-xs font-medium">{{ label('text') }}</span><Textarea v-model="entry.text" :maxlength="profile.max_chars" :rows="6" :disabled="busy" /></label>
+            <p class="text-right text-xs tabular-nums text-muted-foreground">{{ [...entry.text].length }} / {{ profile.max_chars }}</p>
+          </fieldset>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <Button size="sm" variant="outline" :disabled="busy || draft.length >= 8" @click="draft.push({ name: '', kind: 'prompt', text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>
+            <span class="text-xs tabular-nums text-muted-foreground">{{ draft.length }} / 8</span>
+          </div>
+          <p v-if="!valid" role="alert" class="text-xs text-destructive">{{ label('invalid') }}</p>
+          <p v-else-if="dirty" class="text-xs text-muted-foreground">{{ label('dirty') }}</p>
+          <p v-if="saved" role="status" class="text-xs text-muted-foreground">{{ label('saved') }}</p>
+          <div class="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+            <Button :disabled="busy || !valid || !dirty" @click="save">{{ saving ? t('analyzerG.saving') : label('save') }}</Button>
+            <Button v-if="dirty" variant="outline" :disabled="busy" @click="reset(active!)">{{ label('reset') }}</Button>
+          </div>
+        </div>
+      </SectionTabs>
+    </section>
+  </div>
 </template>

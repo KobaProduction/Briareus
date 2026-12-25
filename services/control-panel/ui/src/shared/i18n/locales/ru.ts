@@ -5,6 +5,8 @@ export default {
     guidance: {
       discardChanges: "Отбросить несохранённые изменения инструкций?",
       tab: "Инструкции",
+      remaining: "символов доступно",
+      entry: "Запись",
       sharedLimit: "Общий лимит символов",
       saveLimit: "Сохранить лимит",
       limitBelowUsage: "Лимит не может быть меньше уже сохранённых инструкций.",

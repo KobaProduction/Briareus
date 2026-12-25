@@ -5,6 +5,8 @@ export default {
     guidance: {
       discardChanges: "Discard unsaved instruction changes?",
       tab: "Instructions",
+      remaining: "characters remaining",
+      entry: "Entry",
       sharedLimit: "Shared character limit",
       saveLimit: "Save limit",
       limitBelowUsage: "The limit cannot be below the saved instructions.",
