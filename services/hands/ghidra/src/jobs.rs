@@ -1528,7 +1528,7 @@ fn capacity_reserved(journal: &Journal, work: &Work) -> bool {
         .map(Record::output_budget)
         .sum::<usize>()
         .saturating_add(output_limit(work.project_analysis.as_ref()));
-    journal.records.len() >= 16384
+    journal.records.len() >= journal.limits.identities
         || journal
             .limits
             .retained
