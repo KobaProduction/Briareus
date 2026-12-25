@@ -89,6 +89,7 @@ fn project_call(node: &str, value: &Value) -> Option<Value> {
         "node_id":node,"call_id":id,"event_time":event_time,
         "hand":value.get("service").and_then(Value::as_str).unwrap_or(""),
         "tool":tool,"phase":value.get("phase").and_then(Value::as_str).unwrap_or("unknown"),
+        "version":if value["phase"] == "processing" { 1 } else { 2 },
         "outcome":value.get("mcp_outcome").and_then(Value::as_str).unwrap_or(""),
         "http_status":value.get("http_status").and_then(Value::as_u64).unwrap_or(0),
         "duration_ms":value.get("duration_ms").and_then(Value::as_f64).unwrap_or(0.0)

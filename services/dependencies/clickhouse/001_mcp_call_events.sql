@@ -12,9 +12,9 @@ CREATE TABLE IF NOT EXISTS briareus_history.mcp_call_events
     http_status UInt16,
     duration_ms Float64,
     phase LowCardinality(String),
-    recorded_at DateTime64(3, 'UTC') DEFAULT now64(3)
+    version UInt8
 )
-ENGINE = ReplacingMergeTree(recorded_at)
+ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(event_time)
 ORDER BY (node_id, call_id)
 SETTINGS index_granularity = 8192;
