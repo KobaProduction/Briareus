@@ -9,3 +9,5 @@ volumes:
     name: ${BRIAREUS_LOCAL_WORKSPACE_VOLUME:-briareus-v1-local-workspace}
   postgres-data:
     name: ${BRIAREUS_LOCAL_POSTGRES_VOLUME:-briareus-v1-local-postgres}
+  clickhouse-data:
+    name: ${BRIAREUS_LOCAL_CLICKHOUSE_VOLUME:-briareus-v1-local-clickhouse}

@@ -6,6 +6,26 @@ networks:
     external: true
     name: briareus-v1-network
 services:
+  clickhouse:
+    environment:
+      CLICKHOUSE_DB: briareus_history
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?}"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USERNAME:?}"
+    healthcheck:
+      interval: 10s
+      retries: 12
+      test:
+        - CMD-SHELL
+        - "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query \"SELECT 1\" >/dev/null"
+      timeout: 5s
+    image: "clickhouse/clickhouse-server:25.8"
+    networks:
+      - default
+    restart: unless-stopped
+    volumes:
+      - "clickhouse-data:/var/lib/clickhouse"
+      - "./clickhouse/001_mcp_call_events.sql:/docker-entrypoint-initdb.d/001_mcp_call_events.sql:ro"
   postgres:
     environment:
       DEPLOYMENT_ENVIRONMENT: "${DEPLOYMENT_ENVIRONMENT:?}"
@@ -62,6 +82,8 @@ volumes:
   browser-transfers:
     external: true
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser-transfers"
+  clickhouse-data:
+    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-clickhouse"
   postgres-data:
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-postgres"
   valkey-data:

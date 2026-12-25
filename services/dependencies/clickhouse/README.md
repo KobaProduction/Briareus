@@ -5,9 +5,10 @@ invocation metadata. The Gateway remains the authorization and audit owner.
 The existing durable Gateway journal is retained during migration and is the
 replay/outage buffer. No tool execution may depend on ClickHouse availability.
 
-The `mcp_call_events` table stores a bounded, typed projection of journal
-`started`, `identified`, and `completed` events. `source_offset` is the durable
-journal byte offset; `(node_id, source_offset)` is the replay identity.
+The `mcp_call_events` table stores a bounded, typed projection of public
+MCP tool calls reconstructed by the Gateway journal's indexed summary.
+`call_id` is the durable Gateway admission offset; `(node_id, call_id)` is
+the replay identity.
 `ReplacingMergeTree` eventually merges duplicate replays; readers requiring
 exactly-once presentation must use `FINAL` or group by that identity. The
 schema intentionally excludes arguments, response bodies, actor identifiers,

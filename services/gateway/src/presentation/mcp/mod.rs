@@ -2,6 +2,7 @@
 //! ownership or protocol translation lives here. Bounded passive observation of
 //! tool call envelopes is separate from the byte-preserving relay.
 mod audit;
+mod clickhouse;
 mod detail;
 mod detail_projection;
 #[cfg(test)]
@@ -688,6 +689,18 @@ impl McpGateway {
         let mut header = header::HeaderValue::from_str(&proof).ok()?;
         header.set_sensitive(true);
         Some(header)
+    }
+
+    pub(crate) fn with_clickhouse(
+        self,
+        config: Option<crate::config::ClickHouseConfig>,
+        root: &std::path::Path,
+    ) -> anyhow::Result<Self> {
+        if let Some(config) = config {
+            let notify = self.audit_journal.watch_changes()?;
+            clickhouse::start(self.audit_journal.clone(), notify, config, root.to_owned());
+        }
+        Ok(self)
     }
 
     pub(crate) fn with_details(

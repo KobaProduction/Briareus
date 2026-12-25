@@ -431,10 +431,12 @@ fn prepare_mcp_services(
     path: &std::path::Path,
     telemetry: &GatewayTelemetry,
     capture: DetailCaptureConfig,
+    clickhouse: Option<crate::config::ClickHouseConfig>,
 ) -> anyhow::Result<McpGateway> {
     mandatory_mcp_journal(path)?
         .with_audit_telemetry(telemetry.clone())
-        .with_details(&capture.node, capture.selection.as_deref())
+        .with_details(&capture.node, capture.selection.as_deref())?
+        .with_clickhouse(clickhouse, path)
 }
 
 fn prepare_gateway_auth(
@@ -464,30 +466,53 @@ async fn prepare_gateway_security(
     Ok(SecurityServices { auth, identity })
 }
 
-async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<GatewayServices> {
-    let runtime = config.runtime;
-    let proxies = panel_proxies(&runtime)?;
-    let telemetry = start_telemetry(config.telemetry).await?;
-    let shutdown_guard = StartupTelemetryGuard(Some(telemetry.clone()));
-    let auth = prepare_gateway_auth(runtime.mode, config.identity, &telemetry)?;
-    let guidance = config.private_identity.as_ref().and_then(|private| {
+fn gateway_guidance(config: &GatewayConfig) -> Option<briareus_guidance::Authority> {
+    config.private_identity.as_ref().and_then(|private| {
         briareus_guidance::Authority::new(
             &private.service_token,
             &config.directory.environment,
             "analysis-g",
         )
-    });
-    let directory = build_gateway_directory(config.directory)?;
-    let security = prepare_gateway_security(
-        &runtime,
-        auth,
+    })
+}
+
+async fn gateway_security(
+    runtime: &RuntimeConfig,
+    auth: GatewayAuth,
+    credentials: (Option<&PrivateIdentityConfig>, Option<&str>),
+    telemetry: &GatewayTelemetry,
+) -> anyhow::Result<SecurityServices> {
+    prepare_gateway_security(runtime, auth, credentials.0, credentials.1, telemetry).await
+}
+
+fn mcp_from_config(
+    config: (
+        std::path::PathBuf,
+        DetailCaptureConfig,
+        Option<crate::config::ClickHouseConfig>,
+    ),
+    telemetry: &GatewayTelemetry,
+    guidance: Option<briareus_guidance::Authority>,
+) -> anyhow::Result<McpGateway> {
+    prepare_mcp_services(&config.0, telemetry, config.1, config.2)
+        .map(|mcp| mcp.with_guidance(guidance))
+}
+
+async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<GatewayServices> {
+    let guidance = gateway_guidance(&config);
+    let runtime = config.runtime;
+    let proxies = panel_proxies(&runtime)?;
+    let telemetry = start_telemetry(config.telemetry).await?;
+    let shutdown_guard = StartupTelemetryGuard(Some(telemetry.clone()));
+    let auth = prepare_gateway_auth(runtime.mode, config.identity, &telemetry)?;
+    let credentials = (
         config.private_identity.as_ref(),
         config.provisioning_token.as_deref(),
-        &telemetry,
-    )
-    .await?;
-    let mcp = prepare_mcp_services(&config.audit_root, &telemetry, config.detail_capture)?
-        .with_guidance(guidance);
+    );
+    let security = gateway_security(&runtime, auth, credentials, &telemetry).await?;
+    let directory = build_gateway_directory(config.directory)?;
+    let mcp_config = (config.audit_root, config.detail_capture, config.clickhouse);
+    let mcp = mcp_from_config(mcp_config, &telemetry, guidance)?;
     let dependencies = gateway_dependencies(proxies, security, directory, mcp, telemetry.clone());
     let launch = GatewayLaunch::new(runtime, config.commit, config.websocket_max_bytes);
     Ok(launch.finish(dependencies, telemetry, shutdown_guard))

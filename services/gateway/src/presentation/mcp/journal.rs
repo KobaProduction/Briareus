@@ -45,6 +45,7 @@ struct JournalFile {
     calls: Vec<IndexedCall>,
     authors: Authors,
     tool_count: usize,
+    sink_notify: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 #[derive(Clone)]
 struct IndexedCall {
@@ -269,6 +270,7 @@ fn journal_from_file(file: File, bytes: u64, cap: u64, replay: Replay) -> AuditJ
         calls,
         authors,
         tool_count,
+        sink_notify: None,
     })))
 }
 
@@ -558,6 +560,16 @@ impl AuditJournal {
         Ok(journal_from_file(file, bytes, max_bytes, calls))
     }
 
+    pub(super) fn watch_changes(
+        &self,
+    ) -> Result<std::sync::Arc<tokio::sync::Notify>, JournalError> {
+        let mut inner = self.0.lock().map_err(|_| JournalError)?;
+        let notify = inner
+            .sink_notify
+            .get_or_insert_with(|| std::sync::Arc::new(tokio::sync::Notify::new()));
+        Ok(notify.clone())
+    }
+
     pub(super) async fn begin(
         &self,
         service: &str,
@@ -775,6 +787,9 @@ fn append_terminal_record(
     };
     let offset = append_terminal_bytes(inner, value, kind)?;
     finalize_terminal_index(inner, index, offset, tool_name);
+    if let Some(notify) = &inner.sink_notify {
+        notify.notify_one();
+    }
     Ok(())
 }
 

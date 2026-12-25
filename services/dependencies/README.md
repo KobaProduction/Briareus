@@ -1,6 +1,6 @@
 # Briareus V1 Dependencies
 
-Stable PostgreSQL, Valkey and persistent Chromium lifecycle. ZITADEL and the existing Ghidra MCP deployment are external. Dependencies does not build or start Ghidra workers or an MCP bridge.
+Stable PostgreSQL, Valkey, private ClickHouse and persistent Chromium lifecycle. ZITADEL and the existing Ghidra MCP deployment are external. Dependencies does not build or start Ghidra workers or an MCP bridge.
 
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
@@ -45,3 +45,15 @@ its threshold (approximately 3.8 GiB in the current package). Keep sufficient
 capacity on the node, and verify the effective mount size and launch flags
 after recreating the Chromium container. Persistent profile and download
 volumes remain unchanged.
+
+## ClickHouse MCP invocation history
+
+The private `clickhouse` service uses a dedicated persistent volume and
+initializes only `briareus_history.mcp_call_events`. It has no published host
+port. Configure `CLICKHOUSE_USERNAME` and `CLICKHOUSE_PASSWORD` in the
+Dependencies resource; configure `CLICKHOUSE_URL=http://clickhouse:8123`
+and the matching credentials in the Gateway resource. Without that URL the
+Gateway continues its existing durable audit without analytical replication.
+Do not publish either service with placeholder credentials. The ClickHouse
+volume requires a disk budget and backup/recovery acceptance before production
+activation; it is **not** a substitute for the Gateway audit journal.

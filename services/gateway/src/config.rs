@@ -282,6 +282,54 @@ pub(crate) struct DetailCaptureConfig {
     pub selection: Option<String>,
 }
 
+pub(crate) struct ClickHouseConfig {
+    pub url: String,
+    pub user: String,
+    pub password: String,
+    pub node: String,
+}
+
+fn validate_clickhouse_url(url: &str) -> anyhow::Result<()> {
+    let parsed = url::Url::parse(&url)?;
+    anyhow::ensure!(
+        parsed.scheme() == "http"
+            && matches!(
+                parsed.host_str(),
+                Some("clickhouse" | "127.0.0.1" | "localhost")
+            )
+            && parsed.port_or_known_default() == Some(8123)
+            && parsed.path() == "/"
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "invalid private ClickHouse endpoint"
+    );
+    Ok(())
+}
+
+fn clickhouse_config(
+    node: &str,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<Option<ClickHouseConfig>> {
+    let Some(url) = read("CLICKHOUSE_URL").filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    validate_clickhouse_url(&url)?;
+    let user = read("CLICKHOUSE_USERNAME")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ClickHouse username required"))?;
+    let password = read("CLICKHOUSE_PASSWORD")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ClickHouse password required"))?;
+    Ok(Some(ClickHouseConfig {
+        url,
+        user,
+        password,
+        node: node.into(),
+    }))
+}
+
 pub(crate) struct GatewayConfig {
     pub runtime: RuntimeConfig,
     pub identity: Option<IdentityConfig>,
@@ -290,6 +338,7 @@ pub(crate) struct GatewayConfig {
     pub provisioning_token: Option<String>,
     pub websocket_max_bytes: usize,
     pub audit_root: std::path::PathBuf,
+    pub clickhouse: Option<ClickHouseConfig>,
     pub detail_capture: DetailCaptureConfig,
     pub commit: String,
     pub telemetry: briareus_telemetry::TelemetryConfig,
@@ -594,6 +643,21 @@ fn audit_root(
         .join(port.to_string())
 }
 
+fn gateway_runtime_settings(
+    core: &GatewayCore,
+    read: &impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<(
+    usize,
+    briareus_telemetry::TelemetryConfig,
+    std::path::PathBuf,
+)> {
+    Ok((
+        websocket_limit(read)?,
+        telemetry_config(&core.directory.environment, read)?,
+        audit_root(core.runtime.mode, core.runtime.port, read),
+    ))
+}
+
 impl GatewayConfig {
     pub(crate) fn from_env() -> anyhow::Result<Self> {
         let arguments: Vec<_> = env::args().skip(1).collect();
@@ -619,10 +683,9 @@ impl GatewayConfig {
     ) -> anyhow::Result<Self> {
         let core = GatewayCore::from_input(arguments, &read)?;
         core.validate_deployed()?;
-        let websocket_max_bytes = websocket_limit(&read)?;
-        let telemetry = telemetry_config(&core.directory.environment, &read)?;
-        let audit_root = audit_root(core.runtime.mode, core.runtime.port, &read);
+        let (websocket_max_bytes, telemetry, audit_root) = gateway_runtime_settings(&core, &read)?;
         let detail_capture = build_detail_capture(&core.runtime.node, &read);
+        let clickhouse = clickhouse_config(&core.runtime.node, &read)?;
         Ok(Self {
             runtime: core.runtime,
             identity: core.identity,
@@ -631,6 +694,7 @@ impl GatewayConfig {
             provisioning_token: core.provisioning_token,
             websocket_max_bytes,
             audit_root,
+            clickhouse,
             detail_capture,
             commit: source_commit(&read),
             telemetry,
