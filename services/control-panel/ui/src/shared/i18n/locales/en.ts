@@ -12,6 +12,8 @@ export default {
       hintDescription: "Hints are mapped to matching tools and returned in MCP call metadata and get_help.",
       promptDescription: "Instructions appear in get_help guidance; they do not change tool permissions or execution behavior.",
       serviceScope: "Help",
+      toolHelpDescription: "get_help documentation for the selected tool.",
+      hintsDescription: "Hints are added in a separate field of the MCP call result.",
       toolHelpScope: "Tool help",
       hintsScope: "Hints",
       toolScope: "Tools",

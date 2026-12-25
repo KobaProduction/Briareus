@@ -209,7 +209,7 @@ onMounted(() => { void load() })
         <div v-if="error" class="my-3 flex flex-wrap items-center gap-2"><p role="alert" class="text-sm text-destructive">{{ label(error) }}</p><Button v-if="error === 'failure'" size="sm" variant="outline" @click="load()">{{ label('reload') }}</Button></div>
         <template v-if="profile && !loading">
           <div v-if="scope !== 'help'" class="mb-5 space-y-4">
-            <p class="text-xs leading-5 text-muted-foreground">{{ label('toolTableDescription') }}</p>
+            <p class="text-xs leading-5 text-muted-foreground">{{ scope === 'hints' ? label('hintsDescription') : label('toolHelpDescription') }}</p>
             <p v-if="toolRowsLoading" role="status" class="text-xs text-muted-foreground">{{ t('analyzerG.loading') }}</p>
             <p v-if="toolRowsError" role="alert" class="text-xs text-destructive">{{ label('failure') }} <Button size="sm" variant="outline" @click="loadToolRows">{{ label('reload') }}</Button></p>
             <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :kind="entryKind" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
