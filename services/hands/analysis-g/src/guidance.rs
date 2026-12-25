@@ -273,7 +273,7 @@ impl Guidance {
                 .get_or_insert_with(rmcp::model::MetaObject::new);
             meta.0.insert(
                 "briareus.guidance.hints".into(),
-                json!({"base":base,"user":user}),
+                json!({"effective":briareus_guidance::help::effective_hints(&base,&user), "base":base,"user":user}),
             );
         }
         Ok(())
