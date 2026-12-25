@@ -232,7 +232,7 @@ onMounted(() => { void load(); void loadDefaultLimit() })
             <p class="text-xs leading-5 text-muted-foreground">{{ scope === 'hints' ? label('hintsDescription') : label('toolHelpDescription') }}</p>
             <p v-if="toolRowsLoading" role="status" class="text-xs text-muted-foreground">{{ t('analyzerG.loading') }}</p>
             <p v-if="toolRowsError" role="alert" class="text-xs text-destructive">{{ label('failure') }} <Button size="sm" variant="outline" @click="loadToolRows">{{ label('reload') }}</Button></p>
-            <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :kind="entryKind" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
+            <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :kind="entryKind" :tool-label="label('tool')" :base-label="label(scope === 'hints' ? 'baseHint' : 'base')" :user-label="label(scope === 'hints' ? 'userHint' : 'user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
             <div v-if="tool && !editing" class="rounded-lg border border-border p-4">
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
 

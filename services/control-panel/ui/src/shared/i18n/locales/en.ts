@@ -18,6 +18,8 @@ export default {
       helpLimitDescription: "Per-target limit for base and personal get_help guidance; inherits the default until overridden.",
       defaultLimit: "Default limit for help entries",
       toolHelpScope: "Tool help",
+      baseHint: "Base hint",
+      userHint: "Personal hint",
       hintsScope: "Hints",
       toolScope: "Tools",
       toolTableDescription: "Select the base or user instructions for a tool. The Markdown editor opens in a dialog.",
