@@ -72,8 +72,18 @@ fn read_cursor(path: &std::path::Path) -> Result<u64, ()> {
 }
 
 fn persist_cursor(path: &std::path::Path, cursor: u64) -> Result<(), ()> {
+    use std::io::Write;
     let tmp = path.with_extension("cursor.tmp");
-    std::fs::write(&tmp, format!("{cursor}\n")).map_err(|_| ())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp).map_err(|_| ())?;
+    write!(file, "{cursor}\n").map_err(|_| ())?;
+    file.sync_all().map_err(|_| ())?;
     std::fs::rename(tmp, path).map_err(|_| ())
 }
 
