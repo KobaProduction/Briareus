@@ -624,9 +624,20 @@ Use `job_list(project_id, offset, limit)` to inspect records and capacity.
 `job_discard_output(job_id, output_sha256)` explicitly removes the retained
 output of a confirmed terminal job. It preserves the UUID, request
 fingerprint, state and original result digest. Old UUIDs cannot be
-replayed. The journal allows 256 non-discarded records within the reserved
-output budget and 16,384 total identities; no automatic deletion occurs. Archive needed results before
-discarding them.
+replayed. The default journal allows 256 non-discarded records within a 512 MiB
+reserved output budget and 16,384 total identities. The Ghidra Hand owns
+persistent `job_capacity.json` in its existing locked `analyzer-jobs` journal
+directory. Read it with `job_capacity_settings` and change it through
+`set_job_capacity(retained_record_limit, identity_limit,
+retained_output_budget_limit_bytes)` or the Control Panel Ghidra worker view.
+`retained_record_limit=null` disables the record-count ceiling **only**;
+identity and byte-budget ceilings remain enforced. Lowering a limit never
+removes existing records, but may block new admissions until explicit output
+retention maintenance. No automatic deletion or UUID reuse occurs. Archive
+needed results before discarding them. The 16,384-identity maximum protects
+journal reopening; no setting authorizes discarding historical identities.
+Settings survive worker restarts and do not require a Control Panel connection
+for normal MCP execution.
 
 ## Worker recovery and shutdown
 
