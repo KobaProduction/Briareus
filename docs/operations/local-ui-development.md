@@ -97,6 +97,13 @@ process set, not the operator's open tab. The browser test requires a locally
 installed Chromium/Chrome binary; Rust/Bun tests alone do not validate pixels
 or pointer interactions.
 
+The local rig also exposes an explicitly synthetic, session-protected guidance
+fixture for `analysis-g`, `grafana`, and `server` at `/api/guidance/{hand}`.
+It supports in-memory Base/User editing, a shared character budget, scoped
+selection and rejection of over-budget changes. This fixture is **not** the
+real Hand private guidance API, PostgreSQL persistence, or cross-account
+identity acceptance. Its data resets when the local backend stops.
+
 The rig stores a private demo encryption key and Grafana policy under
 `<worktree>/.local/ui-dev/` with restrictive permissions. It seeds a
 **synthetic** `demo-grafana` account on each startup. Account edits use the

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { ArrowDown, ArrowUp, LockKeyhole, Plus, Trash2 } from "lucide-vue-next"
+import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-vue-next"
 import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser } from "@/shared/api/settings"
 import AppSelect from "@/shared/ui/AppSelect.vue"
 import Button from "@/shared/ui/Button.vue"
@@ -21,7 +21,7 @@ const limitSaving = ref(false)
 const limitDraft = ref(8000)
 const limitPersisted = ref(8000)
 const limitError = ref(false)
-const limitValid = computed(() => Number.isInteger(limitDraft.value) && limitDraft.value >= 1 && limitDraft.value <= 1000000)
+const limitValid = computed(() => Number.isInteger(limitDraft.value) && limitDraft.value >= 1 && limitDraft.value <= 1000000 && limitDraft.value >= baseUsed.value + userUsed.value)
 const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
@@ -32,12 +32,12 @@ const operations = computed(() => [{ value: "*", label: label("allOps") },
 const kinds = computed(() => ["prompt", "hint"].map(value => ({ value, label: label(value) })))
 const active = computed(() => tab.value === "base" ? profile.value?.base : profile.value?.user)
 const dirty = computed(() => !!active.value && JSON.stringify(draft.value) !== JSON.stringify(active.value.entries))
+const hasUnsavedChanges = computed(() => dirty.value || limitDraft.value !== limitPersisted.value)
 const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled).reduce((n,e) => n + [...e.text].length,0)
 const baseUsed = computed(() => (profile.value?.base_used ?? 0) + (tab.value === "base" ? selectedChars(draft.value) - selectedChars(profile.value?.base.entries ?? []) : 0))
 const userUsed = computed(() => (profile.value?.user_used ?? 0) + (tab.value === "user" ? selectedChars(draft.value) - selectedChars(profile.value?.user.entries ?? []) : 0))
 const busy = computed(() => loading.value || saving.value || limitSaving.value)
 const bytes = (text: string) => new TextEncoder().encode(text).length
-const size = computed(() => draft.value.reduce((sum, item) => sum + bytes(item.text), 0))
 const valid = computed(() => {
   const names = new Set<string>()
   return baseUsed.value + userUsed.value <= (profile.value?.max_chars ?? 8000) && draft.value.every(item => {
@@ -88,7 +88,7 @@ async function saveLimit() {
 }
 
 function select(value: string, isOperation = false) {
-  if (busy.value || dirty.value) return
+  if (busy.value || hasUnsavedChanges.value) return
   const next = value === "*" ? "" : value
   void (isOperation ? load(tool.value, next) : load(next, ""))
 }
@@ -115,20 +115,17 @@ async function save() {
     saving.value = false
   }
 }
-defineExpose({ hasUnsavedChanges: () => dirty.value })
+defineExpose({ hasUnsavedChanges: () => hasUnsavedChanges.value })
 watch(() => props.hand, () => {
   profile.value = undefined
   void load("", "")
 })
-watch(tab, (next, previous) => {
-  const previousEntries = previous === "base" ? profile.value?.base.entries : profile.value?.user.entries
-  if (previousEntries && JSON.stringify(draft.value) !== JSON.stringify(previousEntries)) {
-    tab.value = previous
-    return
-  }
-  const nextEntries = next === "base" ? profile.value?.base : profile.value?.user
-  if (nextEntries) reset(nextEntries)
-})
+function changeTab(next: string) {
+  if (next === tab.value || busy.value || dirty.value || !profile.value) return
+  if (next !== "base" && next !== "user") return
+  tab.value = next
+  reset(next === "base" ? profile.value.base : profile.value.user)
+}
 watch(dirty, value => { if (value) saved.value = false })
 onMounted(() => { void load() })
 </script>
@@ -142,19 +139,20 @@ onMounted(() => { void load() })
         <input v-model.number="limitDraft" type="number" min="1" max="1000000" step="1" class="block h-9 w-36 rounded-md border border-input bg-background px-3" />
       </label>
       <Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button>
-      <p v-if="limitError" role="alert" class="text-sm text-destructive">{{ label('saveFailure') }}</p>
+      <p v-if="limitDraft < baseUsed + userUsed" role="alert" class="text-sm text-destructive">{{ label('limitBelowUsage') }}</p>
+      <p v-else-if="limitError" role="alert" class="text-sm text-destructive">{{ label('limitSaveFailure') }}</p>
       <p class="w-full text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p>
     </div>
     <div v-if="profile" class="mb-4 grid min-w-0 gap-3 sm:grid-cols-2">
       <div class="min-w-0 space-y-1">
         <label for="guidance-tool" class="text-xs text-muted-foreground">{{ label("tool") }}</label>
         <AppSelect id="guidance-tool" :model-value="tool || '*'" :ariaLabel="label('tool')" :options="tools"
-          :disabled="busy || dirty" @update:model-value="select($event)" />
+          :disabled="busy || hasUnsavedChanges" @update:model-value="select($event)" />
       </div>
       <div v-if="operations.length > 1" class="min-w-0 space-y-1">
         <label for="guidance-operation" class="text-xs text-muted-foreground">{{ label("operation") }}</label>
         <AppSelect id="guidance-operation" :model-value="operation || '*'" :ariaLabel="label('operation')" :options="operations"
-          :disabled="busy || dirty" @update:model-value="select($event, true)" />
+          :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
       </div>
     </div>
     <p v-if="loading" role="status" class="text-sm">{{ t("analyzerG.loading") }}</p>
@@ -162,9 +160,9 @@ onMounted(() => { void load() })
       <p role="alert" class="text-sm text-destructive">{{ label(error) }}</p>
       <Button v-if="error === 'failure'" variant="outline" :disabled="busy" @click="load()">{{ label("reload") }}</Button>
     </div>
-    <SectionTabs v-if="profile && !loading" v-model="tab" :items="tabs" :label="label('heading')">
+    <SectionTabs v-if="profile && !loading" :model-value="tab" @update:model-value="changeTab" :items="tabs" :label="label('heading')">
       <div class="space-y-3 text-sm">
-        <p class="text-muted-foreground">{{ tab === 'base' ? 'Общая базовая инструкция Hand (редактируется пользователями с доступом к серверу)' : label('personal') }}</p>
+        <p class="text-muted-foreground">{{ tab === 'base' ? label('baseDescription') : label('personal') }}</p>
         <p class="text-xs text-muted-foreground">{{ baseUsed }} + {{ userUsed }} = {{ baseUsed + userUsed }} / {{ profile.max_chars }} символов</p>
 
         <p v-if="!draft.length" class="rounded-md border border-dashed p-4 text-muted-foreground">{{ label("empty") }}</p>

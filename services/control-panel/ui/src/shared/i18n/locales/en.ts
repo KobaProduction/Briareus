@@ -5,6 +5,8 @@ export default {
     guidance: {
       sharedLimit: "Shared character limit",
       saveLimit: "Save limit",
+      limitBelowUsage: "The limit cannot be below the saved instructions.",
+      limitSaveFailure: "Could not save the shared limit.",
       sharedLimitDescription: "Stored in PostgreSQL and shared by base and personal instructions across all Hands.",
       heading: "Agent instructions",
       tool: "Tool",
@@ -12,6 +14,7 @@ export default {
       all: "Entire Hand",
       hand: "MCP Hand",
       base: "Base instruction",
+      baseDescription: "Shared instructions for this MCP Hand. Editable by users with server administration access.",
       developer: "Base instruction",
       user: "User",
       allOps: "All operations",

@@ -43,6 +43,8 @@ use tokio::{net::TcpListener, sync::Mutex};
 use tower::ServiceExt;
 
 use crate::schema_fixture;
+#[path = "local_guidance_fixture.rs"]
+mod guidance_fixture;
 
 const DEMO_NODE: &str = "briareus-local-ui";
 const DEMO_SUBJECT: &str = "local-ui-fixture-user";
@@ -471,6 +473,7 @@ struct LocalState {
     credentials: Arc<Credentials>,
     public_origin: String,
     signed_in: Arc<AtomicBool>,
+    guidance: Arc<Mutex<guidance_fixture::FixtureGuidance>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -620,6 +623,9 @@ async fn api_proxy(State(state): State<LocalState>, mut req: Request) -> Respons
     // Never contact arbitrary real providers from the synthetic local fixture.
     if verification_requires_real_provider(&path) {
         return ApiError::unavailable().into_response();
+    }
+    if path.starts_with("/api/guidance/") {
+        return guidance_fixture::handle(&state.guidance, req).await;
     }
     forward_local_api(&state, req).await
 }
@@ -850,6 +856,7 @@ fn local_api_routes(
             credentials,
             public_origin: origin,
             signed_in: Arc::new(AtomicBool::new(true)),
+            guidance: Arc::new(Mutex::new(guidance_fixture::FixtureGuidance::default())),
         })
 }
 
