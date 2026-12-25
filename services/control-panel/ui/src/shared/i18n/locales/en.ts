@@ -25,7 +25,7 @@ export default {
       saveLimit: "Save limit",
       limitBelowUsage: "The limit cannot be below the saved instructions.",
       limitSaveFailure: "Could not save the shared limit.",
-      sharedLimitDescription: "Stored in PostgreSQL and shared by base and personal instructions across all Hands.",
+      sharedLimitDescription: "Stored in PostgreSQL. Currently counts this Hand’s guidance, including tool prompts and hints.",
       heading: "Agent instructions",
       tool: "Tool",
       operation: "Operation",

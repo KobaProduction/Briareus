@@ -25,7 +25,7 @@ export default {
       saveLimit: "Сохранить лимит",
       limitBelowUsage: "Лимит не может быть меньше уже сохранённых инструкций.",
       limitSaveFailure: "Не удалось сохранить общий лимит.",
-      sharedLimitDescription: "Настройка хранится в PostgreSQL и действует для базовых и пользовательских инструкций всех Hands.",
+      sharedLimitDescription: "Лимит хранится в PostgreSQL и сейчас учитывает инструкции и подсказки этого Hand, включая инструменты.",
       heading: "Инструкции для агента",
       tool: "Инструмент",
       operation: "Операция",
