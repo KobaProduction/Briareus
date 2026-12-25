@@ -101,6 +101,25 @@ pub(super) async fn read(
     send(request(&state, &principal, &hand, &selection, (Method::GET, false)).await?).await
 }
 
+pub(super) async fn read_tools(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+) -> Result<Json<briareus_guidance::instructions::ToolGuidanceTable>, ApiError> {
+    let selection = Selection {
+        tool: None,
+        operation: None,
+    };
+    let mut url = guidance_url(&state, &hand, &selection, false).await?;
+    url.set_path(&format!("/internal/{hand}/v1/guidance/tools"));
+    send(
+        super::analysis_vocabulary::client(&state.core.token)?
+            .get(url)
+            .header(OWNER_HEADER, owner_key(&principal.subject)),
+    )
+    .await
+}
+
 async fn settings_request(
     state: &AdminState,
     principal: &Principal,

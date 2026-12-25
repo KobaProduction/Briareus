@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { Plus, Trash2, SlidersHorizontal, FileText } from "lucide-vue-next"
-import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser } from "@/shared/api/settings"
+import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser, type GuidanceToolRow } from "@/shared/api/settings"
 import AppSelect from "@/shared/ui/AppSelect.vue"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
@@ -59,7 +59,23 @@ const valid = computed(() => {
 const selection = () => ({ tool: tool.value, operation: operation.value })
 const editorOpen = computed(() => editing.value !== null)
 const openingTool = ref(false)
-const emptyToolCells = ref<Record<string, boolean>>({})
+const toolRows = ref<GuidanceToolRow[]>([])
+const toolRowsLoading = ref(false)
+const toolRowsError = ref(false)
+let toolRowsGeneration = 0
+async function loadToolRows() {
+  const current = ++toolRowsGeneration
+  toolRowsLoading.value = true
+  toolRowsError.value = false
+  try {
+    const result = await settingsApi.handGuidanceTools(props.hand)
+    if (current === toolRowsGeneration) toolRows.value = result.tools
+  } catch {
+    if (current === toolRowsGeneration) toolRowsError.value = true
+  } finally {
+    if (current === toolRowsGeneration) toolRowsLoading.value = false
+  }
+}
 function editPrompt(layer: string) {
   if (busy.value || hasUnsavedChanges.value) return
   changeTab(layer)
@@ -73,7 +89,8 @@ function closeEditor() {
 function changeScope(next: string) {
   if (busy.value || hasUnsavedChanges.value || !["service", "tools"].includes(next)) return
   scope.value = next
-  void load("", "")
+  if (next === "tools") void loadToolRows()
+  else void load("", "")
 }
 async function openToolEditor(name: string, layer: "base" | "user") {
   if (busy.value || openingTool.value || hasUnsavedChanges.value) return
@@ -82,7 +99,6 @@ async function openToolEditor(name: string, layer: "base" | "user") {
   await load(name, "")
   openingTool.value = false
   if (!profile.value || error.value) return
-  emptyToolCells.value = { ...emptyToolCells.value, [`${name}:${layer}`]: !draft.value.some(entry => entry.kind === "prompt" && entry.enabled && entry.text.trim()) }
   if (!draft.value.some(entry => entry.kind === "prompt")) draft.value.push({ name: layer, kind: "prompt", text: "", enabled: true })
   editing.value = draft.value.findIndex(entry => entry.kind === "prompt")
 }
@@ -143,7 +159,9 @@ async function save() {
     if (tab.value === "base") { current.base_used = baseUsed.value; current.base = result }
     else { current.user_used = userUsed.value; current.user = result }
     reset(result)
-    if (tool.value) emptyToolCells.value = { ...emptyToolCells.value, [`${tool.value}:${tab.value}`]: !result.entries.some(entry => entry.kind === "prompt" && entry.enabled && entry.text.trim()) }
+    if (tool.value && scope.value === "tools") {
+      toolRows.value = toolRows.value.map(row => row.name === tool.value ? { ...row, [tab.value]: result } : row)
+    }
     saved.value = true
   } catch {
     error.value = "saveFailure"
@@ -155,7 +173,8 @@ defineExpose({ hasUnsavedChanges: () => hasUnsavedChanges.value })
 watch(() => props.hand, () => {
   profile.value = undefined
   scope.value = "service"
-  emptyToolCells.value = {}
+  toolRows.value = []
+  ++toolRowsGeneration
   void load("", "")
 })
 function changeTab(next: string) {
@@ -190,7 +209,9 @@ onMounted(() => { void load() })
         <template v-if="profile && !loading">
           <div v-if="scope === 'tools'" class="mb-5 space-y-4">
             <p class="text-xs leading-5 text-muted-foreground">{{ label('toolTableDescription') }}</p>
-            <GuidanceToolTable :tools="profile.tools" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" :empty-cells="emptyToolCells" @edit="openToolEditor" />
+            <p v-if="toolRowsLoading" role="status" class="text-xs text-muted-foreground">{{ t('analyzerG.loading') }}</p>
+            <p v-if="toolRowsError" role="alert" class="text-xs text-destructive">{{ label('failure') }} <Button size="sm" variant="outline" @click="loadToolRows">{{ label('reload') }}</Button></p>
+            <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
             <div v-if="tool && !editing" class="rounded-lg border border-border p-4">
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
               <div v-if="operations.length > 1" class="mt-3 space-y-1"><label class="text-xs font-medium">{{ label('operation') }}</label><AppSelect :model-value="operation || '*'" :options="operations" :ariaLabel="label('operation')" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" /></div>

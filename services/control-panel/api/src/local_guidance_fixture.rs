@@ -59,6 +59,16 @@ fn profile(state: &FixtureGuidance, key: &str) -> Value {
     })
 }
 
+fn tool_table(state: &FixtureGuidance, hand: &str) -> Value {
+    let names = ["get_help", "project_session", "terminal_exec"];
+    json!({"tools": names.iter().map(|name| {
+        let key = format!("{hand}:{name}/");
+        json!({"name":name,
+            "base":state.base.get(&key).cloned().unwrap_or_default(),
+            "user":state.user.get(&key).cloned().unwrap_or_default()})
+    }).collect::<Vec<_>>()})
+}
+
 fn rows_mut(state: &mut FixtureGuidance, base: bool) -> &mut BTreeMap<String, Snapshot> {
     if base {
         &mut state.base
@@ -131,10 +141,31 @@ fn parse_route(uri: &axum::http::Uri) -> Option<(String, String)> {
     let mut parts = path.split('/');
     let hand = parts.next()?;
     let action = parts.next().unwrap_or("");
-    if !["analysis-g", "grafana", "server", "github", "gitlab"].contains(&hand) || parts.next().is_some() {
+    if !["analysis-g", "grafana", "server", "github", "gitlab"].contains(&hand)
+        || parts.next().is_some()
+    {
         return None;
     }
     Some((format!("{hand}:{}", selection(uri)), action.to_owned()))
+}
+
+async fn dispatch_fixture(
+    data: &mut FixtureGuidance,
+    key: String,
+    action: String,
+    req: axum::extract::Request,
+) -> Response {
+    match (req.method(), action.as_str()) {
+        (&Method::GET, "") => Json(profile(data, &key)).into_response(),
+        (&Method::GET, "tools") => {
+            Json(tool_table(data, key.split(':').next().unwrap_or_default())).into_response()
+        }
+        (&Method::PUT, "") => update_entries(data, key, false, req.into_body()).await,
+        (&Method::PUT, "base") => update_entries(data, key, true, req.into_body()).await,
+        (&Method::GET, "settings") => Json(json!({"max_chars":data.limit})).into_response(),
+        (&Method::PUT, "settings") => update_limit(data, req.into_body()).await,
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
 }
 
 pub(super) async fn handle(
@@ -144,17 +175,9 @@ pub(super) async fn handle(
     let Some((key, action)) = parse_route(req.uri()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let method = req.method().clone();
     let mut data = state.lock().await;
     if data.limit == 0 {
         data.limit = 8000;
     }
-    match (method, action.as_str()) {
-        (Method::GET, "") => Json(profile(&data, &key)).into_response(),
-        (Method::PUT, "") => update_entries(&mut data, key, false, req.into_body()).await,
-        (Method::PUT, "base") => update_entries(&mut data, key, true, req.into_body()).await,
-        (Method::GET, "settings") => Json(json!({"max_chars":data.limit})).into_response(),
-        (Method::PUT, "settings") => update_limit(&mut data, req.into_body()).await,
-        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-    }
+    dispatch_fixture(&mut data, key, action, req).await
 }

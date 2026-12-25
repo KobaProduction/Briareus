@@ -4,7 +4,7 @@ use crate::{
     budget,
     instructions::{
         Developer, Item, Kind, LimitSettings, OWNER_HEADER, Profile, Selection, Snapshot,
-        ToolChoice, UserUpdate, valid,
+        ToolChoice, ToolGuidanceRow, ToolGuidanceTable, UserUpdate, valid,
     },
     storage::GuidanceRepository,
 };
@@ -259,6 +259,60 @@ async fn read(
     }))
 }
 
+fn assemble_tool_table(
+    tools: Vec<ToolChoice>,
+    base: &std::collections::BTreeMap<String, Snapshot>,
+    user: &std::collections::BTreeMap<String, Snapshot>,
+) -> ToolGuidanceTable {
+    ToolGuidanceTable {
+        tools: tools
+            .into_iter()
+            .map(|tool| {
+                let key = format!("tool:{}", tool.name);
+                ToolGuidanceRow {
+                    name: tool.name,
+                    base: base
+                        .get(&format!("base:{key}"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    user: user.get(&key).cloned().unwrap_or_default(),
+                }
+            })
+            .collect(),
+    }
+}
+
+async fn load_tool_table(
+    admin: &GuidanceAdmin,
+    owner: &str,
+) -> Result<ToolGuidanceTable, StatusCode> {
+    let tools = admin.current_tools().await?;
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| format!("tool:{}", tool.name))
+        .collect();
+    let base_names: Vec<_> = names.iter().map(|name| format!("base:{name}")).collect();
+    let base = admin
+        .repository
+        .read("__base__", &base_names)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let user = admin
+        .repository
+        .read(owner, &names)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(assemble_tool_table(tools, &base, &user))
+}
+
+async fn read_tools(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
+) -> Result<Json<ToolGuidanceTable>, StatusCode> {
+    authorized(&admin, &headers)?;
+    Ok(Json(load_tool_table(&admin, owner(&headers)?).await?))
+}
+
 async fn update(
     State(admin): State<GuidanceAdmin>,
     headers: HeaderMap,
@@ -341,6 +395,7 @@ impl GuidanceAdmin {
     pub fn router(self, path: &str) -> Router {
         Router::new()
             .route(path, get(read).put(update))
+            .route(&format!("{path}/tools"), get(read_tools))
             .route(&format!("{path}/base"), axum::routing::put(update_base))
             .route(
                 &format!("{path}/settings"),

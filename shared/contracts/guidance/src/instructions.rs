@@ -87,3 +87,15 @@ pub struct UserUpdate {
 pub struct LimitSettings {
     pub max_chars: usize,
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ToolGuidanceRow {
+    pub name: String,
+    pub base: Snapshot,
+    pub user: Snapshot,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ToolGuidanceTable {
+    pub tools: Vec<ToolGuidanceRow>,
+}

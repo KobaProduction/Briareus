@@ -99,6 +99,31 @@ async fn profile_data(repo: &GuidanceRepository, key: &str) -> Result<Value, sql
     )
 }
 
+async fn tool_table_data(repo: &GuidanceRepository) -> Result<Value, sqlx::Error> {
+    let names = ["get_help", "project_session"];
+    let targets: Vec<_> = names.iter().map(|name| format!("tool:{name}")).collect();
+    let base_targets: Vec<_> = targets
+        .iter()
+        .map(|target| format!("base:{target}"))
+        .collect();
+    let base = repo.read("__base__", &base_targets).await?;
+    let user = repo.read(ACTOR, &targets).await?;
+    Ok(
+        json!({"tools": names.iter().zip(targets.iter()).map(|(name, target)| json!({
+        "name": name,
+        "base": base.get(&format!("base:{target}")).cloned().unwrap_or_default(),
+        "user": user.get(target).cloned().unwrap_or_default()
+    })).collect::<Vec<_>>() }),
+    )
+}
+
+async fn read_tool_table(repo: &GuidanceRepository) -> Response {
+    match tool_table_data(repo).await {
+        Ok(data) => Json(data).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 async fn read_profile(repo: &GuidanceRepository, key: &str) -> Response {
     match profile_data(repo, key).await {
         Ok(data) => Json(data).into_response(),
@@ -247,6 +272,7 @@ pub(super) async fn handle(pg: &PgGuidance, req: axum::extract::Request) -> Resp
     };
     match (req.method(), action) {
         (&Method::GET, "") => read_profile(repo, &key).await,
+        (&Method::GET, "tools") => read_tool_table(repo).await,
         (&Method::PUT, "") => update(repo, &key, false, req.into_body()).await,
         (&Method::PUT, "base") => update(repo, &key, true, req.into_body()).await,
         (_, "settings") => settings(repo, req.method().clone(), req.into_body()).await,

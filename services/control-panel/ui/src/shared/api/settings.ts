@@ -82,6 +82,8 @@ export interface GuidanceProfile {
   user_used: number
   tools: Array<{ name: string; operations: string[] }>
 }
+export interface GuidanceToolRow { name: string; base: GuidanceUser; user: GuidanceUser }
+export interface GuidanceToolTable { tools: GuidanceToolRow[] }
 export interface GuidanceSelection { tool?: string; operation?: string }
 function guidancePath(hand: string, selection: GuidanceSelection, base = false): string {
   const params = new URLSearchParams()
@@ -94,6 +96,8 @@ export const settingsApi = {
     request("/api/guidance/" + encodeURIComponent(hand) + "/settings", {}, { notifyErrors: false }),
   saveGuidanceSettings: (hand: string, max_chars: number): Promise<{ max_chars: number }> =>
     request("/api/guidance/" + encodeURIComponent(hand) + "/settings", { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
+  handGuidanceTools: (hand: string): Promise<GuidanceToolTable> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/tools", {}, { notifyErrors: false }),
   handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>
     request(guidancePath(hand, selection), {}, { notifyErrors: false }),
   saveBaseGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>

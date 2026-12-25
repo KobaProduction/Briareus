@@ -196,6 +196,10 @@ fn guidance_routes() -> Router<AdminState> {
             get(hand_guidance::read_settings).put(hand_guidance::update_settings),
         )
         .route(
+            "/admin/api/guidance/{hand}/tools",
+            get(hand_guidance::read_tools),
+        )
+        .route(
             "/admin/api/guidance/{hand}/base",
             axum::routing::put(hand_guidance::update_base),
         )
