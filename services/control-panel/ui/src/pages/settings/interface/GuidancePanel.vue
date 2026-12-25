@@ -17,6 +17,11 @@ const tool = ref("")
 const operation = ref("")
 const loading = ref(false)
 const saving = ref(false)
+const limitSaving = ref(false)
+const limitDraft = ref(8000)
+const limitPersisted = ref(8000)
+const limitError = ref(false)
+const limitValid = computed(() => Number.isInteger(limitDraft.value) && limitDraft.value >= 1 && limitDraft.value <= 1000000)
 const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
@@ -30,7 +35,7 @@ const dirty = computed(() => !!active.value && JSON.stringify(draft.value) !== J
 const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled).reduce((n,e) => n + [...e.text].length,0)
 const baseUsed = computed(() => (profile.value?.base_used ?? 0) + (tab.value === "base" ? selectedChars(draft.value) - selectedChars(profile.value?.base.entries ?? []) : 0))
 const userUsed = computed(() => (profile.value?.user_used ?? 0) + (tab.value === "user" ? selectedChars(draft.value) - selectedChars(profile.value?.user.entries ?? []) : 0))
-const busy = computed(() => loading.value || saving.value)
+const busy = computed(() => loading.value || saving.value || limitSaving.value)
 const bytes = (text: string) => new TextEncoder().encode(text).length
 const size = computed(() => draft.value.reduce((sum, item) => sum + bytes(item.text), 0))
 const valid = computed(() => {
@@ -58,6 +63,8 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
     const data = await settingsApi.handGuidance(props.hand, { tool: nextTool, operation: nextOperation })
     if (generation !== current) return
     profile.value = data
+    limitPersisted.value = data.max_chars
+    limitDraft.value = data.max_chars
     tool.value = nextTool
     operation.value = nextOperation
     reset(tab.value === "base" ? data.base : data.user)
@@ -67,6 +74,19 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
     if (generation === current) loading.value = false
   }
 }
+async function saveLimit() {
+  if (!limitValid.value || limitSaving.value || limitDraft.value === limitPersisted.value) return
+  limitSaving.value = true
+  limitError.value = false
+  try {
+    const result = await settingsApi.saveGuidanceSettings(props.hand, limitDraft.value)
+    limitPersisted.value = result.max_chars
+    limitDraft.value = result.max_chars
+    if (profile.value) profile.value.max_chars = result.max_chars
+  } catch { limitError.value = true }
+  finally { limitSaving.value = false }
+}
+
 function select(value: string, isOperation = false) {
   if (busy.value || dirty.value) return
   const next = value === "*" ? "" : value
@@ -116,6 +136,15 @@ onMounted(() => { void load() })
 <template>
   <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold min-w-0 max-w-3xl" aria-labelledby="guidance-heading">
     <h2 id="guidance-heading">{{ label("heading") }}</h2>
+    <div v-if="profile" class="mb-4 flex flex-wrap items-end gap-3 border-b pb-4">
+      <label class="space-y-1 text-sm">
+        <span>{{ label('sharedLimit') }}</span>
+        <input v-model.number="limitDraft" type="number" min="1" max="1000000" step="1" class="block h-9 w-36 rounded-md border border-input bg-background px-3" />
+      </label>
+      <Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button>
+      <p v-if="limitError" role="alert" class="text-sm text-destructive">{{ label('saveFailure') }}</p>
+      <p class="w-full text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p>
+    </div>
     <div v-if="profile" class="mb-4 grid min-w-0 gap-3 sm:grid-cols-2">
       <div class="min-w-0 space-y-1">
         <label for="guidance-tool" class="text-xs text-muted-foreground">{{ label("tool") }}</label>
@@ -138,7 +167,6 @@ onMounted(() => { void load() })
         <p class="text-muted-foreground">{{ tab === 'base' ? 'Общая базовая инструкция Hand (редактируется пользователями с доступом к серверу)' : label('personal') }}</p>
         <p class="text-xs text-muted-foreground">{{ baseUsed }} + {{ userUsed }} = {{ baseUsed + userUsed }} / {{ profile.max_chars }} символов</p>
 
-        <p class="text-muted-foreground">{{ label("personal") }}</p>
         <p v-if="!draft.length" class="rounded-md border border-dashed p-4 text-muted-foreground">{{ label("empty") }}</p>
         <fieldset v-for="(entry, index) in draft" :key="index" :disabled="busy" class="min-w-0 space-y-3 rounded-lg border p-3">
           <div class="flex flex-wrap items-center gap-1">

@@ -195,9 +195,7 @@ impl Guidance {
         mut result: Value,
     ) -> Result<Value, ErrorData> {
         let (base_text, user_text) = self.combined_text(actor, query).await?;
-        if base_text.chars().count() + user_text.chars().count()
-            > briareus_guidance::budget::limit()
-        {
+        if base_text.chars().count() + user_text.chars().count() > self.repository.limit().await? {
             return Err(ErrorData::internal_error(
                 "Combined guidance exceeds limit",
                 None,
@@ -206,7 +204,7 @@ impl Guidance {
         result["instructions"] = json!(format!(
             "Базовая инструкция:\n{base_text}\n\nПользовательская инструкция:\n{user_text}"
         ));
-        result["max_chars"] = json!(briareus_guidance::budget::limit());
+        result["max_chars"] = json!(self.repository.limit().await?);
         Ok(result)
     }
 

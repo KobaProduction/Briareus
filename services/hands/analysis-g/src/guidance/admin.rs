@@ -16,7 +16,8 @@ use axum::{
 use briareus_guidance::{
     budget,
     instructions::{
-        Developer, Item, Kind, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid,
+        Developer, Item, Kind, LimitSettings, OWNER_HEADER, Profile, Selection, Snapshot,
+        UserUpdate, valid,
     },
 };
 use zeroize::Zeroizing;
@@ -27,16 +28,24 @@ struct Admin {
     backend: Backend,
 }
 
+fn guidance_routes() -> Router<Admin> {
+    Router::new()
+        .route("/internal/analysis-g/v1/guidance", get(read).put(update))
+        .route(
+            "/internal/analysis-g/v1/guidance/base",
+            axum::routing::put(update_base),
+        )
+        .route(
+            "/internal/analysis-g/v1/guidance/settings",
+            get(read_settings).put(update_settings),
+        )
+}
+
 impl Guidance {
     pub(crate) fn router(&self, backend: Backend, token: &str) -> Router {
         assert!(!token.is_empty());
         let expected = Zeroizing::new(format!("Bearer {token}"));
-        Router::new()
-            .route("/internal/analysis-g/v1/guidance", get(read).put(update))
-            .route(
-                "/internal/analysis-g/v1/guidance/base",
-                axum::routing::put(update_base),
-            )
+        guidance_routes()
             .layer(DefaultBodyLimit::max(32 * 1024))
             .layer(middleware::from_fn_with_state(
                 expected,
@@ -129,6 +138,14 @@ async fn read_profiles(
     Ok((rows, base))
 }
 
+async fn read_limit(app: &Admin) -> Result<usize, StatusCode> {
+    app.guidance
+        .repository
+        .limit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
 async fn read(
     State(app): State<Admin>,
     headers: HeaderMap,
@@ -140,7 +157,7 @@ async fn read(
     let (mut rows, base) = read_profiles(&app, &actor, &target).await?;
     Ok(Json(Profile {
         base,
-        max_chars: budget::limit(),
+        max_chars: read_limit(&app).await?,
         base_used: usage_for(&app, "__base__", true).await?,
         user_used: usage_for(&app, &actor.key, false).await?,
         developer: Developer {
@@ -209,7 +226,14 @@ async fn fits_update(
     let (base_used, user_used, before) = usage_before(app, owner, target).await?;
     let delta = budget::used(entries) as i64 - before as i64;
     let total = base_used as i64 + user_used as i64 + delta;
-    Ok(total >= 0 && total as usize <= budget::limit())
+    Ok(total >= 0
+        && total as usize
+            <= app
+                .guidance
+                .repository
+                .limit()
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
 }
 
 async fn update(
@@ -291,4 +315,30 @@ async fn update_base(
     Ok(Json(Snapshot {
         entries: input.entries,
     }))
+}
+
+async fn read_settings(State(app): State<Admin>) -> Result<Json<LimitSettings>, StatusCode> {
+    Ok(Json(LimitSettings {
+        max_chars: app
+            .guidance
+            .repository
+            .limit()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+    }))
+}
+
+async fn update_settings(
+    State(app): State<Admin>,
+    Json(payload): Json<LimitSettings>,
+) -> Result<Json<LimitSettings>, StatusCode> {
+    if !budget::valid_limit(payload.max_chars) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    app.guidance
+        .repository
+        .set_limit(payload.max_chars)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(payload))
 }

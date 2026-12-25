@@ -192,6 +192,10 @@ struct Payload {
 fn guidance_routes() -> Router<AdminState> {
     Router::new()
         .route(
+            "/admin/api/guidance/{hand}/settings",
+            get(hand_guidance::read_settings).put(hand_guidance::update_settings),
+        )
+        .route(
             "/admin/api/guidance/{hand}/base",
             axum::routing::put(hand_guidance::update_base),
         )

@@ -343,6 +343,7 @@ async fn read_effective_entries(
 fn validate_combined_budget(
     base_entries: &[crate::instructions::Item],
     user_entries: &[crate::instructions::Item],
+    limit: usize,
 ) -> Result<(), ErrorData> {
     let base_chars: usize = base_entries
         .iter()
@@ -352,7 +353,7 @@ fn validate_combined_budget(
         .iter()
         .map(|item| item.text.chars().count())
         .sum();
-    if base_chars.saturating_add(user_chars) > crate::budget::limit() {
+    if base_chars.saturating_add(user_chars) > limit {
         return Err(ErrorData::internal_error(
             "Combined guidance exceeds configured limit",
             None,
@@ -376,8 +377,9 @@ fn format_combined(base: &str, user: &str) -> String {
 fn combine_effective_entries(
     base_entries: &[crate::instructions::Item],
     user_entries: &[crate::instructions::Item],
+    limit: usize,
 ) -> Result<String, ErrorData> {
-    validate_combined_budget(base_entries, user_entries)?;
+    validate_combined_budget(base_entries, user_entries, limit)?;
     let base = base_entries
         .iter()
         .map(|item| item.text.as_str())
@@ -390,6 +392,28 @@ fn combine_effective_entries(
         .join("\n\n");
     let effective = format_combined(&base, &user);
     Ok(effective)
+}
+
+#[cfg(feature = "postgres")]
+async fn attach_guidance(
+    repository: &crate::storage::GuidanceRepository,
+    authority: &crate::Authority,
+    context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    args: &Map<String, Value>,
+    mut result: Value,
+) -> Result<Value, ErrorData> {
+    let (base_entries, user_entries) =
+        read_effective_entries(repository, authority, context, &args).await?;
+    let limit = repository
+        .limit()
+        .await
+        .map_err(|_| ErrorData::internal_error("Guidance settings unavailable", None))?;
+    let effective = combine_effective_entries(&base_entries, &user_entries, limit)?;
+    result["instructions"] = json!(effective);
+    result["base"] = json!(base_entries);
+    result["user"] = json!(user_entries);
+    result["max_chars"] = json!(limit);
+    Ok(result)
 }
 
 pub async fn resolve_with_user(
@@ -407,13 +431,7 @@ pub async fn resolve_with_user(
         describe_tool(tool, operation)
     })?;
     if let Some((repository, authority)) = guidance {
-        let (base_entries, user_entries) =
-            read_effective_entries(repository, authority, context, &args).await?;
-        let effective = combine_effective_entries(&base_entries, &user_entries)?;
-        result["instructions"] = json!(effective);
-        result["base"] = json!(base_entries);
-        result["user"] = json!(user_entries);
-        result["max_chars"] = json!(crate::budget::limit());
+        result = attach_guidance(repository, authority, context, &args, result).await?;
     }
     Ok(result)
 }

@@ -31,7 +31,6 @@ services:
     expose:
       - "8001"
     environment:
-      BRIAREUS_GUIDANCE_MAX_CHARS: "${BRIAREUS_GUIDANCE_MAX_CHARS:-8000}"
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
       # Retain this generated ingress for proxy network attachment on port 8001;

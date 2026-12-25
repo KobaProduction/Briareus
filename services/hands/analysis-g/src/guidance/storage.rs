@@ -36,6 +36,28 @@ impl Repository {
         }
     }
 
+    pub async fn limit(&self) -> Result<usize, ErrorData> {
+        let Some(pool) = &self.pool else {
+            return Ok(briareus_guidance::budget::DEFAULT_LIMIT);
+        };
+        GuidanceRepository::new(pool.clone(), "analysis_g")
+            .map_err(|_| unavailable())?
+            .limit()
+            .await
+            .map_err(|_| unavailable())
+    }
+
+    pub async fn set_limit(&self, value: usize) -> Result<(), ErrorData> {
+        let Some(pool) = &self.pool else {
+            return Err(unavailable());
+        };
+        GuidanceRepository::new(pool.clone(), "analysis_g")
+            .map_err(|_| unavailable())?
+            .set_limit(value)
+            .await
+            .map_err(|_| unavailable())
+    }
+
     pub async fn usage(&self, base: bool) -> Result<BTreeMap<String, usize>, ErrorData> {
         let Some(pool) = &self.pool else {
             let map = self.fixture.lock().await;

@@ -9,7 +9,7 @@ use axum::{
     extract::{Extension, Path, Query, State},
 };
 use briareus_guidance::{
-    instructions::{OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid},
+    instructions::{LimitSettings, OWNER_HEADER, Profile, Selection, Snapshot, UserUpdate, valid},
     owner_key,
 };
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -99,6 +99,53 @@ pub(super) async fn read(
     Query(selection): Query<Selection>,
 ) -> Result<Json<Profile>, ApiError> {
     send(request(&state, &principal, &hand, &selection, (Method::GET, false)).await?).await
+}
+
+async fn settings_request(
+    state: &AdminState,
+    principal: &Principal,
+    hand: &str,
+    method: Method,
+) -> Result<RequestBuilder, ApiError> {
+    let mut url = guidance_url(
+        state,
+        hand,
+        &Selection {
+            tool: None,
+            operation: None,
+        },
+        false,
+    )
+    .await?;
+    url.set_path(&format!("/internal/{hand}/v1/guidance/settings"));
+    Ok(super::analysis_vocabulary::client(&state.core.token)?
+        .request(method, url)
+        .header(OWNER_HEADER, owner_key(&principal.subject)))
+}
+
+pub(super) async fn read_settings(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+) -> Result<Json<LimitSettings>, ApiError> {
+    send(settings_request(&state, &principal, &hand, Method::GET).await?).await
+}
+
+pub(super) async fn update_settings(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+    Input(payload): Input<LimitSettings>,
+) -> Result<Json<LimitSettings>, ApiError> {
+    if !(1..=1_000_000).contains(&payload.max_chars) {
+        return Err(ApiError::validation("Invalid character limit"));
+    }
+    send(
+        settings_request(&state, &principal, &hand, Method::PUT)
+            .await?
+            .json(&payload),
+    )
+    .await
 }
 
 pub(super) async fn update_base(

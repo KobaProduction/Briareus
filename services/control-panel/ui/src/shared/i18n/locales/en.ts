@@ -3,6 +3,9 @@ export default {
     title: "Analyzer-G",
     description: "Agent instructions and tool vocabulary.",
     guidance: {
+      sharedLimit: "Shared character limit",
+      saveLimit: "Save limit",
+      sharedLimitDescription: "Stored in PostgreSQL and shared by base and personal instructions across all Hands.",
       heading: "Agent instructions",
       tool: "Tool",
       operation: "Operation",

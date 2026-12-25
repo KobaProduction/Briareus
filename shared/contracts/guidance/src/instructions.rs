@@ -81,3 +81,9 @@ pub struct Profile {
 pub struct UserUpdate {
     pub entries: Vec<Item>,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitSettings {
+    pub max_chars: usize,
+}

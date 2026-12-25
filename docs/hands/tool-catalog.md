@@ -137,13 +137,17 @@ contract changes before enabling the new editor.
 
 ### Base and user prompt budget
 
-`BRIAREUS_GUIDANCE_MAX_CHARS` is the single deployment-wide guidance setting,
-forwarded by each Hand's Compose environment. Default: **8000 Unicode
-characters**, not model tokens. Both layers share this budget: 5000 characters
-of enabled base prompts leave at most 3000 for enabled personal prompts.
+The shared character budget is persisted in the singleton PostgreSQL table
+`public.agent_guidance_configuration` (`max_chars`, default **8000 Unicode
+characters**, not model tokens). It is edited in Control Panel → Settings →
+Interface → Instructions, without environment variables or service restarts.
+All Hands read the same authoritative database value when producing `get_help`
+and when accepting prompt edits. For example, 5000 characters of enabled base
+prompts leave at most 3000 for enabled personal prompts.
 The base layer is editable by authenticated Control Panel users with server
 access (administrator roles are not yet modeled); the personal layer remains
 bound to the authenticated MCP caller. `get_help` returns the combined effective
 instruction in one structured tool response. Disabled entries do not consume
-the budget. Changing the shared environment setting requires rolling out the
-same value to all Hands; no runtime polling is involved.
+the budget. The shared setting is loaded on demand, not polled. A reduction below existing
+prompt usage is rejected. The database role used by Hands must have access
+to the shared configuration table.

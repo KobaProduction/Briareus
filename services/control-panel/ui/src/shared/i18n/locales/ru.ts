@@ -3,6 +3,9 @@ export default {
     title: "Analyzer-G",
     description: "Инструкции для агента и словарь инструментов.",
     guidance: {
+      sharedLimit: "Общий лимит символов",
+      saveLimit: "Сохранить лимит",
+      sharedLimitDescription: "Настройка хранится в PostgreSQL и действует для базовых и пользовательских инструкций всех Hands.",
       heading: "Инструкции для агента",
       tool: "Инструмент",
       operation: "Операция",

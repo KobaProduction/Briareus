@@ -90,6 +90,10 @@ function guidancePath(hand: string, selection: GuidanceSelection, base = false):
   return "/api/guidance/" + encodeURIComponent(hand) + (base ? "/base" : "") + (params.size ? "?" + params.toString() : "")
 }
 export const settingsApi = {
+  guidanceSettings: (hand: string): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings", {}, { notifyErrors: false }),
+  saveGuidanceSettings: (hand: string, max_chars: number): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings", { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
   handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>
     request(guidancePath(hand, selection), {}, { notifyErrors: false }),
   saveBaseGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>

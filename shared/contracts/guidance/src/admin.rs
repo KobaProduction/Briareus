@@ -3,8 +3,8 @@
 use crate::{
     budget,
     instructions::{
-        Developer, Item, Kind, OWNER_HEADER, Profile, Selection, Snapshot, ToolChoice, UserUpdate,
-        valid,
+        Developer, Item, Kind, LimitSettings, OWNER_HEADER, Profile, Selection, Snapshot,
+        ToolChoice, UserUpdate, valid,
     },
     storage::GuidanceRepository,
 };
@@ -58,6 +58,13 @@ impl GuidanceAdmin {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let base = self.base(&target).await?;
         Ok((rows, base))
+    }
+
+    async fn limit(&self) -> Result<usize, StatusCode> {
+        self.repository
+            .limit()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
 
     async fn usage_for(&self, owner: &str, base: bool) -> Result<usize, StatusCode> {
@@ -180,7 +187,13 @@ impl GuidanceAdmin {
         } else {
             base_used + (*users.get(owner).unwrap_or(&0) as i64) + delta
         };
-        Ok(total >= 0 && total as usize <= budget::limit())
+        Ok(total >= 0
+            && total as usize
+                <= self
+                    .repository
+                    .limit()
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
     }
 }
 
@@ -233,7 +246,7 @@ async fn read(
     let (mut rows, base) = admin.read_profiles(owner, &target).await?;
     Ok(Json(Profile {
         base,
-        max_chars: budget::limit(),
+        max_chars: admin.limit().await?,
         base_used: admin.usage_for("__base__", true).await?,
         user_used: admin.usage_for(owner, false).await?,
         developer: Developer {
@@ -292,12 +305,51 @@ async fn update_base(
     }))
 }
 
+async fn read_settings(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
+) -> Result<Json<LimitSettings>, StatusCode> {
+    authorized(&admin, &headers)?;
+    Ok(Json(LimitSettings {
+        max_chars: admin
+            .repository
+            .limit()
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+    }))
+}
+
+async fn update_settings(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
+    Json(payload): Json<LimitSettings>,
+) -> Result<Json<LimitSettings>, StatusCode> {
+    authorized(&admin, &headers)?;
+    if !budget::valid_limit(payload.max_chars) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    admin
+        .repository
+        .set_limit(payload.max_chars)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(payload))
+}
+
 impl GuidanceAdmin {
     /// A private route; mount under the Hand's authenticated internal router.
     pub fn router(self, path: &str) -> Router {
         Router::new()
             .route(path, get(read).put(update))
             .route(&format!("{path}/base"), axum::routing::put(update_base))
+            .route(
+                &format!("{path}/settings"),
+                get(read_settings).put(update_settings),
+            )
+            .route(
+                &format!("{path}/settings"),
+                get(read_settings).put(update_settings),
+            )
             .layer(DefaultBodyLimit::max(32 * 1024))
             .with_state(self)
     }
@@ -375,7 +427,7 @@ async fn seed_base(
             text: developer_instructions.to_string(),
             enabled: true,
         }];
-        if valid(&defaults) && budget::used(&defaults) <= budget::limit() {
+        if valid(&defaults) && budget::used(&defaults) <= repository.limit().await? {
             repository.replace("__base__", &root, &defaults).await?;
         }
     }

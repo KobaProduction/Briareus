@@ -671,5 +671,6 @@ before treating this editor as production-ready.
 Settings → Interface includes one Hand selector and shared Base/User
 prompt editors. Base prompts are editable by users with authenticated server
 access; personal prompts and hints are account-bound and saved through the
-owner-specific authenticated API. Both consume one shared character budget. Unsaved changes must
+owner-specific authenticated API. Both consume one shared character budget, stored in PostgreSQL and editable
+from the same panel without changing deployment variables. Unsaved changes must
 be confirmed before switching Hands.
