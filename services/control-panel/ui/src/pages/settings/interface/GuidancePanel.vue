@@ -24,7 +24,10 @@ const operation = ref("")
 const loading = ref(false)
 const saving = ref(false)
 const limitSaving = ref(false)
-const limitDraft = ref(8000)
+const limitDraft = ref(200)
+const defaultLimitDraft = ref(200)
+const defaultLimitPersisted = ref(200)
+const defaultLimitError = ref(false)
 const limitPersisted = ref(8000)
 const limitError = ref(false)
 const limitValid = computed(() => Number.isInteger(limitDraft.value) && limitDraft.value >= 1 && limitDraft.value <= 1000000 && limitDraft.value >= baseUsed.value + userUsed.value)
@@ -42,18 +45,18 @@ const active = computed(() => tab.value === "base" ? profile.value?.base : profi
 const dirty = computed(() => !!active.value && JSON.stringify(draft.value) !== JSON.stringify(active.value.entries))
 const hasUnsavedChanges = computed(() => dirty.value || limitDraft.value !== limitPersisted.value)
 const remaining = computed(() => Math.max(0, (profile.value?.max_chars ?? 8000) - baseUsed.value - userUsed.value))
-const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled).reduce((n,e) => n + [...e.text].length,0)
+const selectedChars = (entries: GuidanceEntry[]) => entries.filter(e => e.enabled && e.kind === "prompt").reduce((n,e) => n + [...e.text].length,0)
 const baseUsed = computed(() => (profile.value?.base_used ?? 0) + (tab.value === "base" ? selectedChars(draft.value) - selectedChars(profile.value?.base.entries ?? []) : 0))
 const userUsed = computed(() => (profile.value?.user_used ?? 0) + (tab.value === "user" ? selectedChars(draft.value) - selectedChars(profile.value?.user.entries ?? []) : 0))
 const busy = computed(() => loading.value || saving.value || limitSaving.value)
 const bytes = (text: string) => new TextEncoder().encode(text).length
 const valid = computed(() => {
   const names = new Set<string>()
-  return baseUsed.value + userUsed.value <= (profile.value?.max_chars ?? 8000) && draft.value.every(item => {
+  return (scope.value === "hints" || baseUsed.value + userUsed.value <= (profile.value?.max_chars ?? 200)) && draft.value.every(item => {
     const name = item.name.toLowerCase()
     if (!name.trim() || name.trim() !== name || names.has(name) || bytes(item.name) > 96 || /\p{Cc}/u.test(name)) return false
     names.add(name)
-    return !!item.text.trim() && [...item.text].length <= (profile.value?.max_chars ?? 8000) && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
+    return !!item.text.trim() && (scope.value === "hints" || [...item.text].length <= (profile.value?.max_chars ?? 200)) && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
   })
 })
 const selection = () => ({ tool: tool.value, operation: operation.value })
@@ -130,12 +133,27 @@ async function load(nextTool = tool.value, nextOperation = operation.value) {
     if (generation === current) loading.value = false
   }
 }
+async function loadDefaultLimit() {
+  try {
+    const result = await settingsApi.guidanceDefaultSettings(props.hand)
+    defaultLimitDraft.value = result.max_chars
+    defaultLimitPersisted.value = result.max_chars
+  } catch { defaultLimitError.value = true }
+}
+async function saveDefaultLimit() {
+  if (busy.value || !Number.isInteger(defaultLimitDraft.value) || defaultLimitDraft.value < 1 || defaultLimitDraft.value > 1000000) return
+  try {
+    const result = await settingsApi.saveGuidanceDefaultSettings(props.hand, defaultLimitDraft.value)
+    defaultLimitPersisted.value = result.max_chars
+    defaultLimitError.value = false
+  } catch { defaultLimitError.value = true }
+}
 async function saveLimit() {
   if (!limitValid.value || limitSaving.value || limitDraft.value === limitPersisted.value) return
   limitSaving.value = true
   limitError.value = false
   try {
-    const result = await settingsApi.saveGuidanceSettings(props.hand, limitDraft.value)
+    const result = await settingsApi.saveGuidanceSettings(props.hand, limitDraft.value, tool.value ? { tool: tool.value } : {})
     limitPersisted.value = result.max_chars
     limitDraft.value = result.max_chars
     if (profile.value) profile.value.max_chars = result.max_chars
@@ -177,6 +195,7 @@ watch(() => props.hand, () => {
   toolRows.value = []
   ++toolRowsGeneration
   void load("", "")
+  void loadDefaultLimit()
 })
 function changeTab(next: string) {
   if (next === tab.value || busy.value || dirty.value || !profile.value) return
@@ -185,7 +204,7 @@ function changeTab(next: string) {
   reset(next === "base" ? profile.value.base : profile.value.user)
 }
 watch(dirty, value => { if (value) saved.value = false })
-onMounted(() => { void load() })
+onMounted(() => { void load(); void loadDefaultLimit() })
 </script>
 
 <template>
@@ -196,11 +215,12 @@ onMounted(() => { void load() })
     </header>
     <section v-if="profile && scope === 'help'" class="rounded-xl border border-border bg-card p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2"><SlidersHorizontal class="size-4 text-muted-foreground" /><div><h3 class="text-sm font-semibold">{{ label('sharedLimit') }}</h3><p class="text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p></div></div>
+        <div class="flex items-center gap-2"><SlidersHorizontal class="size-4 text-muted-foreground" /><div><h3 class="text-sm font-semibold">{{ label('helpLimit') }}</h3><p class="text-xs text-muted-foreground">{{ label('helpLimitDescription') }}</p></div></div>
         <div class="flex items-center gap-2"><NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /><Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>
       </div>
+      <div class="mt-3 flex flex-wrap items-end gap-2"><label class="text-xs font-medium">{{ label('defaultLimit') }}<NumberInput :value="defaultLimitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="defaultLimitDraft = $event ?? 0" /></label><Button size="sm" variant="outline" :disabled="busy || defaultLimitDraft === defaultLimitPersisted" @click="saveDefaultLimit">{{ label('saveLimit') }}</Button><p v-if="defaultLimitError" role="alert" class="text-xs text-destructive">{{ label('limitSaveFailure') }}</p></div>
       <div class="mt-3 flex justify-between text-xs tabular-nums text-muted-foreground"><span>{{ label('base') }}: {{ baseUsed }}</span><span>{{ label('user') }}: {{ userUsed }}</span><span>{{ baseUsed + userUsed }} / {{ profile.max_chars }}</span></div>
-      <div class="mt-2 flex h-2 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-valuenow="baseUsed + userUsed" :aria-valuemin="0" :aria-valuemax="profile.max_chars" :aria-label="label('sharedLimit')"><div class="bg-primary" :style="{ width: `${Math.min(100, 100 * baseUsed / profile.max_chars)}%` }" /><div class="bg-primary/40" :style="{ width: `${Math.min(100, 100 * userUsed / profile.max_chars)}%` }" /></div>
+      <div class="mt-2 flex h-2 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-valuenow="baseUsed + userUsed" :aria-valuemin="0" :aria-valuemax="profile.max_chars"  :aria-label="label('helpLimit')"><div class="bg-primary" :style="{ width: `${Math.min(100, 100 * baseUsed / profile.max_chars)}%` }" /><div class="bg-primary/40" :style="{ width: `${Math.min(100, 100 * userUsed / profile.max_chars)}%` }" /></div>
       <p v-if="limitDraft < baseUsed + userUsed" role="alert" class="mt-2 text-xs text-destructive">{{ label('limitBelowUsage') }}</p><p v-else-if="limitError" role="alert" class="mt-2 text-xs text-destructive">{{ label('limitSaveFailure') }}</p>
     </section>
     <section class="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5">
@@ -216,6 +236,7 @@ onMounted(() => { void load() })
             <div v-if="tool && !editing" class="rounded-lg border border-border p-4">
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
 
+              <div v-if="scope === 'help-tools'" class="mt-3 flex flex-wrap items-end gap-2"><label class="text-xs font-medium">{{ label('sharedLimit') }}<NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /></label><Button size="sm" variant="outline" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>
               <div v-for="(entry, index) in draft" v-show="entry.kind === entryKind" :key="index" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2"><Switch v-model="entry.enabled" :disabled="busy" /><TextInput v-model="entry.name" class="min-w-32 flex-1" :disabled="busy" /><Button size="sm" variant="outline" @click="editing = index">{{ label('editMarkdown') }}</Button><Button size="icon" variant="ghost" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button></div>
               <Button size="sm" variant="outline" class="mt-3" :disabled="busy || draft.length >= 8" @click="draft.push({ name: `${entryKind}-${draft.length + 1}`, kind: entryKind, text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>
             </div>
@@ -225,6 +246,6 @@ onMounted(() => { void load() })
         </template>
       </SectionTabs>
     </section>
-    <MarkdownEditorDialog v-if="profile && editorOpen && editing !== null && draft[editing]" :open="true" :model-value="draft[editing]!.text" :title="label('editMarkdown')" :max-chars="profile.max_chars" :disabled="busy" @close="closeEditor" @apply="value => { if (editing !== null && draft[editing]) draft[editing]!.text = value }" />
+    <MarkdownEditorDialog v-if="profile && editorOpen && editing !== null && draft[editing]" :open="true" :model-value="draft[editing]!.text" :title="label('editMarkdown')" :max-chars="scope === 'hints' ? 1000000 : profile.max_chars" :disabled="busy" @close="closeEditor" @apply="value => { if (editing !== null && draft[editing]) draft[editing]!.text = value }" />
   </div>
 </template>

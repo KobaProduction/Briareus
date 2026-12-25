@@ -125,6 +125,7 @@ async fn settings_request(
     principal: &Principal,
     hand: &str,
     method: Method,
+    selection: &Selection,
 ) -> Result<RequestBuilder, ApiError> {
     let mut url = guidance_url(
         state,
@@ -137,6 +138,7 @@ async fn settings_request(
     )
     .await?;
     url.set_path(&format!("/internal/{hand}/v1/guidance/settings"));
+    append_guidance_selection(&mut url, selection);
     Ok(super::analysis_vocabulary::client(&state.core.token)?
         .request(method, url)
         .header(OWNER_HEADER, owner_key(&principal.subject)))
@@ -146,21 +148,65 @@ pub(super) async fn read_settings(
     State(state): State<AdminState>,
     Extension(principal): Extension<Principal>,
     Path(hand): Path<String>,
+    Query(selection): Query<Selection>,
 ) -> Result<Json<LimitSettings>, ApiError> {
-    send(settings_request(&state, &principal, &hand, Method::GET).await?).await
+    send(settings_request(&state, &principal, &hand, Method::GET, &selection).await?).await
 }
 
 pub(super) async fn update_settings(
     State(state): State<AdminState>,
     Extension(principal): Extension<Principal>,
     Path(hand): Path<String>,
+    Query(selection): Query<Selection>,
     Input(payload): Input<LimitSettings>,
 ) -> Result<Json<LimitSettings>, ApiError> {
     if !(1..=1_000_000).contains(&payload.max_chars) {
         return Err(ApiError::validation("Invalid character limit"));
     }
     send(
-        settings_request(&state, &principal, &hand, Method::PUT)
+        settings_request(&state, &principal, &hand, Method::PUT, &selection)
+            .await?
+            .json(&payload),
+    )
+    .await
+}
+
+async fn default_limit_request(
+    state: &AdminState,
+    principal: &Principal,
+    hand: &str,
+    method: Method,
+) -> Result<RequestBuilder, ApiError> {
+    let selection = Selection {
+        tool: None,
+        operation: None,
+    };
+    let mut url = guidance_url(state, hand, &selection, false).await?;
+    url.set_path(&format!("/internal/{hand}/v1/guidance/settings/default"));
+    Ok(super::analysis_vocabulary::client(&state.core.token)?
+        .request(method, url)
+        .header(OWNER_HEADER, owner_key(&principal.subject)))
+}
+
+pub(super) async fn read_default_limit(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+) -> Result<Json<LimitSettings>, ApiError> {
+    send(default_limit_request(&state, &principal, &hand, Method::GET).await?).await
+}
+
+pub(super) async fn update_default_limit(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+    Input(payload): Input<LimitSettings>,
+) -> Result<Json<LimitSettings>, ApiError> {
+    if !(1..=1_000_000).contains(&payload.max_chars) {
+        return Err(ApiError::validation("Invalid default guidance limit"));
+    }
+    send(
+        default_limit_request(&state, &principal, &hand, Method::PUT)
             .await?
             .json(&payload),
     )

@@ -24,6 +24,21 @@ fn decode_guidance(rows: Vec<(String, String)>) -> Result<BTreeMap<String, Snaps
     Ok(result)
 }
 
+fn sum_target_usage(rows: Vec<(String, String)>) -> Result<(usize, usize), sqlx::Error> {
+    let mut base = 0;
+    let mut users = BTreeMap::<String, usize>::new();
+    for (owner, raw) in rows {
+        let entries: Vec<Item> =
+            serde_json::from_str(&raw).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        if owner == "__base__" {
+            base += crate::budget::used(&entries);
+        } else {
+            *users.entry(owner).or_default() += crate::budget::used(&entries);
+        }
+    }
+    Ok((base, users.values().copied().max().unwrap_or(0)))
+}
+
 impl GuidanceRepository {
     /// A schema is an owner identity, not a caller-controlled SQL identifier.
     pub fn new(pool: PgPool, schema: &str) -> Result<Self, &'static str> {
@@ -56,48 +71,89 @@ impl GuidanceRepository {
             .execute(&mut **tx).await?;
         sqlx::query("INSERT INTO public.agent_guidance_configuration(id,max_chars) VALUES(TRUE,8000) ON CONFLICT(id) DO NOTHING")
             .execute(&mut **tx).await?;
+        sqlx::query("ALTER TABLE public.agent_guidance_configuration ADD COLUMN IF NOT EXISTS default_chars INTEGER NOT NULL DEFAULT 200 CHECK(default_chars BETWEEN 1 AND 1000000)")
+            .execute(&mut **tx).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS public.agent_guidance_target_limits (schema_name TEXT NOT NULL, target TEXT NOT NULL, max_chars INTEGER NOT NULL CHECK(max_chars BETWEEN 1 AND 1000000), PRIMARY KEY(schema_name,target))")
+            .execute(&mut **tx).await?;
         Ok(())
     }
 
     /// One authoritative setting for all Hands on this node; read live, no process ENV.
     pub async fn limit(&self) -> Result<usize, sqlx::Error> {
         let (limit,): (i32,) = sqlx::query_as(
-            "SELECT max_chars FROM public.agent_guidance_configuration WHERE id=TRUE",
+            "SELECT default_chars FROM public.agent_guidance_configuration WHERE id=TRUE",
         )
         .fetch_one(&self.pool)
         .await?;
         Ok(limit as usize)
     }
 
-    async fn usage_in_schema(&self, schema: &str) -> Result<usize, sqlx::Error> {
-        let query = format!("SELECT owner_key,entries FROM {schema}.agent_guidance");
-        let rows: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(query.as_str()))
-            .fetch_all(&self.pool)
-            .await?;
-        let mut owners = BTreeMap::<String, usize>::new();
-        for (owner, raw) in rows {
-            let entries: Vec<Item> =
-                serde_json::from_str(&raw).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-            *owners.entry(owner).or_default() += crate::budget::used(&entries);
+    pub async fn limit_for(&self, target: &str) -> Result<usize, sqlx::Error> {
+        let schema = self
+            .table
+            .strip_suffix(".agent_guidance")
+            .unwrap_or_default();
+        let row: Option<(i32,)> = sqlx::query_as("SELECT max_chars FROM public.agent_guidance_target_limits WHERE schema_name=$1 AND target=$2")
+            .bind(schema).bind(target).fetch_optional(&self.pool).await?;
+        match row {
+            Some((value,)) => Ok(value as usize),
+            None => self.limit().await,
         }
-        let base = owners.remove("__base__").unwrap_or(0);
-        let user = owners.values().copied().max().unwrap_or(0);
-        Ok(base.saturating_add(user))
     }
 
-    async fn largest_existing_combination(&self) -> Result<usize, sqlx::Error> {
-        let schemas: Vec<(String,)> = sqlx::query_as(
-            "SELECT table_schema FROM information_schema.tables WHERE table_name='agent_guidance' AND table_type='BASE TABLE'")
-            .fetch_all(&self.pool).await?;
+    pub async fn target_usage(&self, target: &str) -> Result<(usize, usize), sqlx::Error> {
+        let sql = format!(
+            "SELECT owner_key,entries FROM {} WHERE target=$1 OR target=$2",
+            self.table
+        );
+        let rows: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            .bind(target)
+            .bind(format!("base:{target}"))
+            .fetch_all(&self.pool)
+            .await?;
+        sum_target_usage(rows)
+    }
+
+    pub async fn target_other_user_usage(
+        &self,
+        target: &str,
+        owner: &str,
+    ) -> Result<usize, sqlx::Error> {
+        let sql = format!(
+            "SELECT entries FROM {} WHERE target=$1 AND owner_key<>$2 AND owner_key<>'__base__'",
+            self.table
+        );
+        let rows: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            .bind(target)
+            .bind(owner)
+            .fetch_all(&self.pool)
+            .await?;
         let mut largest = 0;
-        for (schema,) in schemas {
-            if Self::new(self.pool.clone(), &schema).is_err() {
-                continue;
-            }
-            let usage = self.usage_in_schema(&schema).await?;
-            largest = largest.max(usage);
+        for (raw,) in rows {
+            let entries: Vec<Item> =
+                serde_json::from_str(&raw).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+            largest = largest.max(crate::budget::used(&entries));
         }
         Ok(largest)
+    }
+
+    pub async fn set_target_limit(&self, target: &str, value: usize) -> Result<(), sqlx::Error> {
+        if !crate::budget::valid_limit(value) {
+            return Err(sqlx::Error::Decode("invalid target limit".into()));
+        }
+        let (base, user) = self.target_usage(target).await?;
+        if base + user > value {
+            return Err(sqlx::Error::Decode(
+                "limit below existing target usage".into(),
+            ));
+        }
+        let schema = self
+            .table
+            .strip_suffix(".agent_guidance")
+            .unwrap_or_default();
+        sqlx::query("INSERT INTO public.agent_guidance_target_limits(schema_name,target,max_chars) VALUES($1,$2,$3) ON CONFLICT(schema_name,target) DO UPDATE SET max_chars=EXCLUDED.max_chars")
+            .bind(schema).bind(target).bind(value as i32).execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn set_limit(&self, value: usize) -> Result<(), sqlx::Error> {
@@ -106,15 +162,12 @@ impl GuidanceRepository {
                 "invalid guidance character limit".into(),
             ));
         }
-        if value < self.largest_existing_combination().await? {
-            return Err(sqlx::Error::Decode(
-                "limit below existing prompt usage".into(),
-            ));
-        }
-        sqlx::query("UPDATE public.agent_guidance_configuration SET max_chars=$1 WHERE id=TRUE")
-            .bind(value as i32)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE public.agent_guidance_configuration SET default_chars=$1 WHERE id=TRUE",
+        )
+        .bind(value as i32)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

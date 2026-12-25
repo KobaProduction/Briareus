@@ -244,7 +244,10 @@ impl Guidance {
         Ok(json!({"base": hints_for(&base, &base_targets), "user": hints_for(&user, targets)}))
     }
 
-    async fn call_hints(&self, request: CallHintRequest<'_>) -> Result<Vec<Item>, ErrorData> {
+    async fn call_hints(
+        &self,
+        request: CallHintRequest<'_>,
+    ) -> Result<(Vec<Item>, Vec<Item>), ErrorData> {
         let operation = request.args.get("operation").and_then(Value::as_str);
         let targets = request
             .catalog
@@ -255,10 +258,7 @@ impl Guidance {
             .iter()
             .map(|target| format!("base:{target}"))
             .collect();
-        Ok(hints_for(&base, &base_targets)
-            .into_iter()
-            .chain(hints_for(&user, &targets))
-            .collect())
+        Ok((hints_for(&base, &base_targets), hints_for(&user, &targets)))
     }
 
     pub async fn attach_call_hints(
@@ -266,13 +266,15 @@ impl Guidance {
         request: CallHintRequest<'_>,
         response: &mut rmcp::model::CallToolResult,
     ) -> Result<(), ErrorData> {
-        let hints = self.call_hints(request).await?;
-        if !hints.is_empty() {
+        let (base, user) = self.call_hints(request).await?;
+        if !base.is_empty() || !user.is_empty() {
             let meta = response
                 .meta
                 .get_or_insert_with(rmcp::model::MetaObject::new);
-            meta.0
-                .insert("briareus.guidance.hints".into(), json!(hints));
+            meta.0.insert(
+                "briareus.guidance.hints".into(),
+                json!({"base":base,"user":user}),
+            );
         }
         Ok(())
     }

@@ -397,43 +397,92 @@ fn combine_effective_entries(
 }
 
 #[cfg(feature = "postgres")]
+fn hint_entries(entries: &[crate::instructions::Item]) -> Vec<&crate::instructions::Item> {
+    entries
+        .iter()
+        .filter(|item| matches!(item.kind, crate::instructions::Kind::Hint))
+        .collect()
+}
+
+#[cfg(feature = "postgres")]
+fn guidance_selector(tool: &str, arguments: &Map<String, Value>) -> Map<String, Value> {
+    let mut args = Map::new();
+    args.insert("tool".into(), json!(tool));
+    if let Some(operation) = arguments.get("operation").and_then(Value::as_str) {
+        args.insert("operation".into(), json!(operation));
+    }
+    args
+}
+
+#[cfg(feature = "postgres")]
+fn append_guidance_fields(
+    mut result: Value,
+    base: &[crate::instructions::Item],
+    user: &[crate::instructions::Item],
+    limit: usize,
+    effective: String,
+) -> Value {
+    result["hints"] = json!({"base":hint_entries(base), "user":hint_entries(user)});
+    result["instructions"] = json!(effective);
+    result["base"] = json!(base);
+    result["user"] = json!(user);
+    result["max_chars"] = json!(limit);
+    result
+}
+
+#[cfg(feature = "postgres")]
+async fn selected_guidance_limit(
+    repository: &crate::storage::GuidanceRepository,
+    args: &Map<String, Value>,
+) -> Result<usize, ErrorData> {
+    let target = args
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(|name| format!("tool:{name}"))
+        .unwrap_or_default();
+    repository
+        .limit_for(&target)
+        .await
+        .map_err(|_| ErrorData::internal_error("Guidance settings unavailable", None))
+}
+
+#[cfg(feature = "postgres")]
 async fn attach_guidance(
     repository: &crate::storage::GuidanceRepository,
     authority: &crate::Authority,
     context: &rmcp::service::RequestContext<rmcp::RoleServer>,
     args: &Map<String, Value>,
-    mut result: Value,
+    result: Value,
 ) -> Result<Value, ErrorData> {
     let (base_entries, user_entries) =
         read_effective_entries(repository, authority, context, &args).await?;
-    let limit = repository
-        .limit()
-        .await
-        .map_err(|_| ErrorData::internal_error("Guidance settings unavailable", None))?;
-    let effective = combine_effective_entries(&base_entries, &user_entries, limit)?;
-    result["hints"] = json!({
-        "base": base_entries.iter().filter(|item| matches!(item.kind, crate::instructions::Kind::Hint)).collect::<Vec<_>>(),
-        "user": user_entries.iter().filter(|item| matches!(item.kind, crate::instructions::Kind::Hint)).collect::<Vec<_>>(),
-    });
-    result["instructions"] = json!(effective);
-    result["base"] = json!(base_entries);
-    result["user"] = json!(user_entries);
-    result["max_chars"] = json!(limit);
-    Ok(result)
+    let limit = selected_guidance_limit(repository, args).await?;
+    let effective =
+        combine_effective_entries(&base_entries, &user_entries, crate::budget::MAX_LIMIT)?;
+    Ok(append_guidance_fields(
+        result,
+        &base_entries,
+        &user_entries,
+        limit,
+        effective,
+    ))
 }
 
 #[cfg(feature = "postgres")]
 fn insert_hint_metadata(
     response: &mut rmcp::model::CallToolResponse,
-    hints: &[&crate::instructions::Item],
+    base: &[&crate::instructions::Item],
+    user: &[&crate::instructions::Item],
 ) {
-    if hints.is_empty() {
+    if base.is_empty() && user.is_empty() {
         return;
     }
     if let rmcp::model::CallToolResponse::Complete(result) = response {
         let meta = result.meta.get_or_insert_with(rmcp::model::MetaObject::new);
-        meta.0
-            .insert("briareus.guidance.hints".into(), json!(hints));
+        meta.0.insert(
+            "briareus.guidance.hints".into(),
+            json!({"base":base,"user":user}),
+        );
     }
 }
 
@@ -491,18 +540,9 @@ pub async fn attach_call_hints(
     let Some((repository, authority)) = guidance else {
         return Ok(());
     };
-    let mut args = Map::new();
-    args.insert("tool".into(), json!(tool));
-    if let Some(operation) = arguments.get("operation").and_then(Value::as_str) {
-        args.insert("operation".into(), json!(operation));
-    }
+    let args = guidance_selector(tool, arguments);
     let (base, user) = read_effective_entries(repository, authority, context, &args).await?;
-    let hints: Vec<_> = base
-        .iter()
-        .chain(user.iter())
-        .filter(|item| matches!(item.kind, crate::instructions::Kind::Hint))
-        .collect();
-    insert_hint_metadata(response, &hints);
+    insert_hint_metadata(response, &hint_entries(&base), &hint_entries(&user));
     Ok(())
 }
 
@@ -557,13 +597,13 @@ mod hint_mapping_tests {
         let mut response = rmcp::model::CallToolResponse::Complete(
             rmcp::model::CallToolResult::structured(json!({"result": 42})),
         );
-        insert_hint_metadata(&mut response, &[&hint]);
+        insert_hint_metadata(&mut response, &[&hint], &[]);
         let rmcp::model::CallToolResponse::Complete(result) = response else {
             panic!("expected result")
         };
         assert_eq!(result.structured_content, Some(json!({"result":42})));
         assert_eq!(
-            result.meta.unwrap().0["briareus.guidance.hints"][0]["text"],
+            result.meta.unwrap().0["briareus.guidance.hints"]["base"][0]["text"],
             "use read-only mode"
         );
     }

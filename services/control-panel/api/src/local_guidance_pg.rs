@@ -76,25 +76,34 @@ fn route(uri: &Uri) -> Option<(&str, &str, String)> {
     let mut parts = path.split('/');
     let hand = parts.next()?;
     let action = parts.next().unwrap_or("");
-    if parts.next().is_some() {
+    if parts
+        .next()
+        .is_some_and(|part| !(action == "settings" && part == "default"))
+    {
         return None;
     }
     let target = selected_target(uri);
     Some((hand, action, target))
 }
 
+fn snapshot_used(rows: &BTreeMap<String, Snapshot>, key: &str) -> usize {
+    rows.get(key)
+        .map(|row| briareus_guidance::budget::used(&row.entries))
+        .unwrap_or(0)
+}
+
 async fn profile_data(repo: &GuidanceRepository, key: &str) -> Result<Value, sqlx::Error> {
     let base_key = format!("base:{key}");
     let base = repo.read("__base__", &[base_key.clone()]).await?;
     let user = repo.read(ACTOR, &[key.into()]).await?;
-    let limit = repo.limit().await?;
-    let base_used = repo.usage_by_owner(true).await?;
-    let user_used = repo.usage_by_owner(false).await?;
+    let limit = repo.limit_for(key).await?;
+    let base_used = snapshot_used(&base, &base_key);
+    let user_used = snapshot_used(&user, key);
     Ok(
         json!({"developer":{"instructions":"Local PostgreSQL fixture","guide":"Real repository, synthetic catalog","description":null},
         "base":base.get(&base_key).cloned().unwrap_or_default(),"user":user.get(key).cloned().unwrap_or_default(),
-        "max_chars":limit,"base_used":base_used.get("__base__").copied().unwrap_or(0),
-        "user_used":user_used.get(ACTOR).copied().unwrap_or(0),
+        "max_chars":limit,"base_used":base_used,
+        "user_used":user_used,
         "tools":[{"name":"get_help","operations":[]},{"name":"project_session","operations":["open_project","close_project"]}] }),
     )
 }
@@ -138,46 +147,20 @@ async fn decode_json(body: Body) -> Result<Value, StatusCode> {
     serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)
 }
 
-async fn previous_usage(
-    repo: &GuidanceRepository,
-    owner: &str,
-    target: &str,
-) -> Result<usize, sqlx::Error> {
-    let rows = repo.read(owner, &[target.into()]).await?;
-    Ok(rows
-        .get(target)
-        .map(|row| briareus_guidance::budget::used(&row.entries))
-        .unwrap_or(0))
-}
-
-async fn current_usage(repo: &GuidanceRepository) -> Result<(usize, usize), sqlx::Error> {
-    let base = repo
-        .usage_by_owner(true)
-        .await?
-        .get("__base__")
-        .copied()
-        .unwrap_or(0);
-    let user = repo
-        .usage_by_owner(false)
-        .await?
-        .get(ACTOR)
-        .copied()
-        .unwrap_or(0);
-    Ok((base, user))
-}
-
 async fn total_after(
     repo: &GuidanceRepository,
     owner: &str,
     target: &str,
     entries: &[briareus_guidance::instructions::Item],
 ) -> Result<(usize, usize), sqlx::Error> {
-    let before = previous_usage(repo, owner, target).await?;
-    let (base, user) = current_usage(repo).await?;
-    Ok((
-        base + user - before + briareus_guidance::budget::used(entries),
-        repo.limit().await?,
-    ))
+    let plain = target.strip_prefix("base:").unwrap_or(target);
+    let (base, user) = repo.target_usage(plain).await?;
+    let total = if owner == "__base__" {
+        briareus_guidance::budget::used(entries) + user
+    } else {
+        base + briareus_guidance::budget::used(entries)
+    };
+    Ok((total, repo.limit_for(plain).await?))
 }
 
 async fn persist_checked(
@@ -232,7 +215,12 @@ async fn update(repo: &GuidanceRepository, key: &str, base: bool, body: Body) ->
     persist_update(repo, key, base, payload).await
 }
 
-async fn update_limit(repo: &GuidanceRepository, body: Body) -> Response {
+async fn update_limit(
+    repo: &GuidanceRepository,
+    target: &str,
+    default: bool,
+    body: Body,
+) -> Response {
     let Ok(value) = decode_json(body).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -242,22 +230,38 @@ async fn update_limit(repo: &GuidanceRepository, body: Body) -> Response {
     if limit == 0 || limit > 1_000_000 {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    if repo.set_limit(limit as usize).await.is_err() {
+    let result = if default {
+        repo.set_limit(limit as usize).await
+    } else {
+        repo.set_target_limit(target, limit as usize).await
+    };
+    if result.is_err() {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     Json(json!({"max_chars":limit})).into_response()
 }
 
-async fn settings(repo: &GuidanceRepository, method: Method, body: Body) -> Response {
+async fn settings(
+    repo: &GuidanceRepository,
+    target: &str,
+    default: bool,
+    method: Method,
+    body: Body,
+) -> Response {
     match method {
-        Method::GET => read_limit(repo).await,
-        Method::PUT => update_limit(repo, body).await,
+        Method::GET => read_limit(repo, target, default).await,
+        Method::PUT => update_limit(repo, target, default, body).await,
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }
 
-async fn read_limit(repo: &GuidanceRepository) -> Response {
-    match repo.limit().await {
+async fn read_limit(repo: &GuidanceRepository, target: &str, default: bool) -> Response {
+    let result = if default {
+        repo.limit().await
+    } else {
+        repo.limit_for(target).await
+    };
+    match result {
         Ok(limit) => Json(json!({"max_chars":limit})).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
@@ -275,7 +279,10 @@ pub(super) async fn handle(pg: &PgGuidance, req: axum::extract::Request) -> Resp
         (&Method::GET, "tools") => read_tool_table(repo).await,
         (&Method::PUT, "") => update(repo, &key, false, req.into_body()).await,
         (&Method::PUT, "base") => update(repo, &key, true, req.into_body()).await,
-        (_, "settings") => settings(repo, req.method().clone(), req.into_body()).await,
+        (_, "settings") => settings(repo, &key, false, req.method().clone(), req.into_body()).await,
+        (_, "settings/default") => {
+            settings(repo, &key, true, req.method().clone(), req.into_body()).await
+        }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }

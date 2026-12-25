@@ -60,23 +60,6 @@ impl GuidanceAdmin {
         Ok((rows, base))
     }
 
-    async fn limit(&self) -> Result<usize, StatusCode> {
-        self.repository
-            .limit()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
-    }
-
-    async fn usage_for(&self, owner: &str, base: bool) -> Result<usize, StatusCode> {
-        Ok(*self
-            .repository
-            .usage_by_owner(base)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .get(owner)
-            .unwrap_or(&0))
-    }
-
     async fn save_base(&self, target: &str, entries: &[Item]) -> Result<(), StatusCode> {
         self.repository
             .replace("__base__", &format!("base:{target}"), entries)
@@ -133,42 +116,26 @@ impl GuidanceAdmin {
 }
 
 impl GuidanceAdmin {
-    async fn usage_maps(
+    async fn update_usage(
         &self,
-    ) -> Result<
-        (
-            std::collections::BTreeMap<String, usize>,
-            std::collections::BTreeMap<String, usize>,
-        ),
-        StatusCode,
-    > {
-        let base = self
+        owner: &str,
+        plain: &str,
+        entries: &[Item],
+    ) -> Result<usize, StatusCode> {
+        let (base, highest_user) = self
             .repository
-            .usage_by_owner(true)
+            .target_usage(plain)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let users = self
+        if owner == "__base__" {
+            return Ok(budget::used(entries) + highest_user);
+        }
+        let others = self
             .repository
-            .usage_by_owner(false)
+            .target_other_user_usage(plain, owner)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        Ok((base, users))
-    }
-
-    async fn previous_usage(&self, owner: &str, target: &str) -> Result<usize, StatusCode> {
-        let previous = self
-            .repository
-            .read(owner, &[target.to_string()])
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        previous
-            .get(target)
-            .map(|row| budget::used(&row.entries))
-            .unwrap_or(0);
-        Ok(previous
-            .get(target)
-            .map(|row| budget::used(&row.entries))
-            .unwrap_or(0))
+        Ok(base + others.max(budget::used(entries)))
     }
 
     async fn fits_update(
@@ -177,23 +144,14 @@ impl GuidanceAdmin {
         target: &str,
         entries: &[Item],
     ) -> Result<bool, StatusCode> {
-        let (base, users) = self.usage_maps().await?;
-        let before = self.previous_usage(owner, target).await?;
-        let delta = budget::used(entries) as i64 - before as i64;
-        let base_used = *base.get("__base__").unwrap_or(&0) as i64;
-        let highest_user = users.values().copied().max().unwrap_or(0) as i64;
-        let total = if owner == "__base__" {
-            base_used + delta + highest_user
-        } else {
-            base_used + (*users.get(owner).unwrap_or(&0) as i64) + delta
-        };
-        Ok(total >= 0
-            && total as usize
-                <= self
-                    .repository
-                    .limit()
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
+        let plain = target.strip_prefix("base:").unwrap_or(target);
+        let total = self.update_usage(owner, plain, entries).await?;
+        Ok(total
+            <= self
+                .repository
+                .limit_for(plain)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?)
     }
 }
 
@@ -234,6 +192,39 @@ fn target(selection: &Selection, tools: &[ToolChoice]) -> Result<String, StatusC
     }
 }
 
+fn developer_info(admin: &GuidanceAdmin) -> Developer {
+    Developer {
+        instructions: admin.developer_instructions.to_string(),
+        guide: admin.developer_guide.to_string(),
+        description: None,
+    }
+}
+
+async fn build_profile(
+    admin: &GuidanceAdmin,
+    owner: &str,
+    tools: Vec<ToolChoice>,
+    target: String,
+) -> Result<Profile, StatusCode> {
+    let (mut rows, base) = admin.read_profiles(owner, &target).await?;
+    Ok(Profile {
+        base: base.clone(),
+        max_chars: admin
+            .repository
+            .limit_for(&target)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+        base_used: budget::used(&base.entries),
+        user_used: rows
+            .get(&target)
+            .map(|row| budget::used(&row.entries))
+            .unwrap_or(0),
+        developer: developer_info(admin),
+        user: rows.remove(&target).unwrap_or_default(),
+        tools,
+    })
+}
+
 async fn read(
     State(admin): State<GuidanceAdmin>,
     headers: HeaderMap,
@@ -243,20 +234,7 @@ async fn read(
     let owner = owner(&headers)?;
     let tools = admin.current_tools().await?;
     let target = target(&selection, &tools)?;
-    let (mut rows, base) = admin.read_profiles(owner, &target).await?;
-    Ok(Json(Profile {
-        base,
-        max_chars: admin.limit().await?,
-        base_used: admin.usage_for("__base__", true).await?,
-        user_used: admin.usage_for(owner, false).await?,
-        developer: Developer {
-            instructions: admin.developer_instructions.to_string(),
-            guide: admin.developer_guide.to_string(),
-            description: None,
-        },
-        user: rows.remove(&target).unwrap_or_default(),
-        tools,
-    }))
+    Ok(Json(build_profile(&admin, owner, tools, target).await?))
 }
 
 fn assemble_tool_table(
@@ -363,6 +341,42 @@ async fn update_base(
 async fn read_settings(
     State(admin): State<GuidanceAdmin>,
     headers: HeaderMap,
+    Query(selection): Query<Selection>,
+) -> Result<Json<LimitSettings>, StatusCode> {
+    authorized(&admin, &headers)?;
+    Ok(Json(LimitSettings {
+        max_chars: admin
+            .repository
+            .limit_for(&target(&selection, &admin.current_tools().await?)?)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+    }))
+}
+
+async fn update_settings(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
+    Query(selection): Query<Selection>,
+    Json(payload): Json<LimitSettings>,
+) -> Result<Json<LimitSettings>, StatusCode> {
+    authorized(&admin, &headers)?;
+    if !budget::valid_limit(payload.max_chars) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    admin
+        .repository
+        .set_target_limit(
+            &target(&selection, &admin.current_tools().await?)?,
+            payload.max_chars,
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(payload))
+}
+
+async fn read_default_limit(
+    State(admin): State<GuidanceAdmin>,
+    headers: HeaderMap,
 ) -> Result<Json<LimitSettings>, StatusCode> {
     authorized(&admin, &headers)?;
     Ok(Json(LimitSettings {
@@ -374,7 +388,7 @@ async fn read_settings(
     }))
 }
 
-async fn update_settings(
+async fn update_default_limit(
     State(admin): State<GuidanceAdmin>,
     headers: HeaderMap,
     Json(payload): Json<LimitSettings>,
@@ -387,7 +401,7 @@ async fn update_settings(
         .repository
         .set_limit(payload.max_chars)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(Json(payload))
 }
 
@@ -399,8 +413,8 @@ impl GuidanceAdmin {
             .route(&format!("{path}/tools"), get(read_tools))
             .route(&format!("{path}/base"), axum::routing::put(update_base))
             .route(
-                &format!("{path}/settings"),
-                get(read_settings).put(update_settings),
+                &format!("{path}/settings/default"),
+                get(read_default_limit).put(update_default_limit),
             )
             .route(
                 &format!("{path}/settings"),

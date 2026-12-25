@@ -189,12 +189,20 @@ struct Payload {
     gitlab_commit_identity: Option<CommitIdentity>,
     reverse_idle_timeout_seconds: AnalysisIdleSeconds,
 }
-fn guidance_routes() -> Router<AdminState> {
+fn guidance_settings_routes() -> Router<AdminState> {
     Router::new()
+        .route(
+            "/admin/api/guidance/{hand}/settings/default",
+            get(hand_guidance::read_default_limit).put(hand_guidance::update_default_limit),
+        )
         .route(
             "/admin/api/guidance/{hand}/settings",
             get(hand_guidance::read_settings).put(hand_guidance::update_settings),
         )
+}
+
+fn guidance_routes() -> Router<AdminState> {
+    guidance_settings_routes()
         .route(
             "/admin/api/guidance/{hand}/tools",
             get(hand_guidance::read_tools),

@@ -85,6 +85,11 @@ export interface GuidanceProfile {
 export interface GuidanceToolRow { name: string; base: GuidanceUser; user: GuidanceUser }
 export interface GuidanceToolTable { tools: GuidanceToolRow[] }
 export interface GuidanceSelection { tool?: string; operation?: string }
+function guidanceQuery(selection: GuidanceSelection): string {
+  const params = new URLSearchParams()
+  if (selection.tool) params.set("tool", selection.tool)
+  return params.size ? "?" + params.toString() : ""
+}
 function guidancePath(hand: string, selection: GuidanceSelection, base = false): string {
   const params = new URLSearchParams()
   if (selection.tool) params.set("tool", selection.tool)
@@ -92,10 +97,14 @@ function guidancePath(hand: string, selection: GuidanceSelection, base = false):
   return "/api/guidance/" + encodeURIComponent(hand) + (base ? "/base" : "") + (params.size ? "?" + params.toString() : "")
 }
 export const settingsApi = {
+  guidanceDefaultSettings: (hand: string): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings/default", {}, { notifyErrors: false }),
+  saveGuidanceDefaultSettings: (hand: string, max_chars: number): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings/default", { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
   guidanceSettings: (hand: string): Promise<{ max_chars: number }> =>
     request("/api/guidance/" + encodeURIComponent(hand) + "/settings", {}, { notifyErrors: false }),
-  saveGuidanceSettings: (hand: string, max_chars: number): Promise<{ max_chars: number }> =>
-    request("/api/guidance/" + encodeURIComponent(hand) + "/settings", { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
+  saveGuidanceSettings: (hand: string, max_chars: number, selection: GuidanceSelection = {}): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings" + guidanceQuery(selection), { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
   handGuidanceTools: (hand: string): Promise<GuidanceToolTable> =>
     request("/api/guidance/" + encodeURIComponent(hand) + "/tools", {}, { notifyErrors: false }),
   handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>

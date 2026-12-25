@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 #[derive(Default)]
 pub(super) struct FixtureGuidance {
     pub limit: usize,
+    pub target_limits: BTreeMap<String, usize>,
     pub base: BTreeMap<String, Snapshot>,
     pub user: BTreeMap<String, Snapshot>,
 }
@@ -31,13 +32,6 @@ fn selection(uri: &axum::http::Uri) -> String {
     format!("{tool}/{operation}")
 }
 
-fn used(rows: &BTreeMap<String, Snapshot>) -> usize {
-    rows.values()
-        .flat_map(|row| row.entries.iter().filter(|entry| entry.enabled))
-        .map(|entry| entry.text.chars().count())
-        .sum()
-}
-
 fn fixture_tools() -> Value {
     json!([
         {"name":"get_help","operations":[]},
@@ -52,9 +46,9 @@ fn profile(state: &FixtureGuidance, key: &str) -> Value {
             "guide":"Local synthetic guide. Not a real owner Hand.","description":null},
         "base":state.base.get(key).cloned().unwrap_or_default(),
         "user":state.user.get(key).cloned().unwrap_or_default(),
-        "max_chars":state.limit,
-        "base_used":used(&state.base),
-        "user_used":used(&state.user),
+        "max_chars":state.target_limits.get(key).copied().unwrap_or(state.limit),
+        "base_used":state.base.get(key).map(|row| briareus_guidance::budget::used(&row.entries)).unwrap_or(0),
+        "user_used":state.user.get(key).map(|row| briareus_guidance::budget::used(&row.entries)).unwrap_or(0),
         "tools":fixture_tools()
     })
 }
@@ -77,6 +71,24 @@ fn rows_mut(state: &mut FixtureGuidance, base: bool) -> &mut BTreeMap<String, Sn
     }
 }
 
+fn fixture_target_usage(state: &FixtureGuidance, key: &str) -> usize {
+    let used = |rows: &BTreeMap<String, Snapshot>| {
+        rows.get(key)
+            .map(|row| briareus_guidance::budget::used(&row.entries))
+            .unwrap_or(0)
+    };
+    used(&state.base) + used(&state.user)
+}
+
+fn rollback_entry(state: &mut FixtureGuidance, key: String, base: bool, old: Option<Snapshot>) {
+    let rows = rows_mut(state, base);
+    if let Some(old) = old {
+        rows.insert(key, old);
+    } else {
+        rows.remove(&key);
+    }
+}
+
 fn save_entries(
     state: &mut FixtureGuidance,
     key: String,
@@ -89,13 +101,13 @@ fn save_entries(
             entries: entries.clone(),
         },
     );
-    if used(&state.base) + used(&state.user) > state.limit {
-        let rows = rows_mut(state, base);
-        if let Some(old) = old {
-            rows.insert(key, old);
-        } else {
-            rows.remove(&key);
-        }
+    let limit = state
+        .target_limits
+        .get(&key)
+        .copied()
+        .unwrap_or(state.limit);
+    if fixture_target_usage(state, &key) > limit {
+        rollback_entry(state, key, base, old);
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     Json(json!({"entries":entries})).into_response()
@@ -119,7 +131,12 @@ async fn update_entries(
     save_entries(state, key, base, payload.entries)
 }
 
-async fn update_limit(state: &mut FixtureGuidance, body: Body) -> Response {
+async fn update_limit(
+    state: &mut FixtureGuidance,
+    key: &str,
+    default: bool,
+    body: Body,
+) -> Response {
     let Ok(bytes) = to_bytes(body, 32768).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
@@ -129,11 +146,15 @@ async fn update_limit(state: &mut FixtureGuidance, body: Body) -> Response {
     let Some(limit) = value.get("max_chars").and_then(Value::as_u64) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if limit == 0 || limit > 1_000_000 || limit < (used(&state.base) + used(&state.user)) as u64 {
+    if limit == 0 || limit > 1_000_000 {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    state.limit = limit as usize;
-    Json(json!({"max_chars":state.limit})).into_response()
+    if default {
+        state.limit = limit as usize;
+    } else {
+        state.target_limits.insert(key.into(), limit as usize);
+    }
+    Json(json!({"max_chars":limit})).into_response()
 }
 
 fn parse_route(uri: &axum::http::Uri) -> Option<(String, String)> {
@@ -141,11 +162,18 @@ fn parse_route(uri: &axum::http::Uri) -> Option<(String, String)> {
     let mut parts = path.split('/');
     let hand = parts.next()?;
     let action = parts.next().unwrap_or("");
+    let extra = parts.next();
     if !["analysis-g", "grafana", "server", "github", "gitlab"].contains(&hand)
+        || (extra.is_some() && !(action == "settings" && extra == Some("default")))
         || parts.next().is_some()
     {
         return None;
     }
+    let action = if extra == Some("default") {
+        "settings/default"
+    } else {
+        action
+    };
     Some((format!("{hand}:{}", selection(uri)), action.to_owned()))
 }
 
@@ -162,8 +190,13 @@ async fn dispatch_fixture(
         }
         (&Method::PUT, "") => update_entries(data, key, false, req.into_body()).await,
         (&Method::PUT, "base") => update_entries(data, key, true, req.into_body()).await,
-        (&Method::GET, "settings") => Json(json!({"max_chars":data.limit})).into_response(),
-        (&Method::PUT, "settings") => update_limit(data, req.into_body()).await,
+        (&Method::GET, "settings") => {
+            Json(json!({"max_chars":data.target_limits.get(&key).copied().unwrap_or(data.limit)}))
+                .into_response()
+        }
+        (&Method::PUT, "settings") => update_limit(data, &key, false, req.into_body()).await,
+        (&Method::GET, "settings/default") => Json(json!({"max_chars":data.limit})).into_response(),
+        (&Method::PUT, "settings/default") => update_limit(data, &key, true, req.into_body()).await,
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }
@@ -177,7 +210,7 @@ pub(super) async fn handle(
     };
     let mut data = state.lock().await;
     if data.limit == 0 {
-        data.limit = 8000;
+        data.limit = 200;
     }
     dispatch_fixture(&mut data, key, action, req).await
 }
