@@ -17,7 +17,7 @@ const props = defineProps<{ hand: string; embedded?: boolean }>()
 const { t } = useI18n()
 const label = (name: string) => t("analyzerG.guidance." + name)
 const tab = ref("base")
-const scope = ref("service")
+const scope = ref("help")
 const profile = ref<GuidanceProfile>()
 const tool = ref("")
 const operation = ref("")
@@ -32,7 +32,7 @@ const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
 const editing = ref<number | null>(null)
-const scopeTabs = computed(() => [{ id: "service", label: label("serviceScope") }, { id: "tools", label: label("toolScope") }])
+const scopeTabs = computed(() => [{ id: "help", label: label("serviceScope") }, { id: "help-tools", label: label("toolHelpScope") }, { id: "hints", label: label("hintsScope") }])
 const tabs = computed(() => [{ id: "base", label: label("base") }, { id: "user", label: label("user") }])
 const tools = computed(() => (profile.value?.tools ?? []).map(item => ({ value: item.name, label: item.name })))
 const operations = computed(() => [{ value: "*", label: label("allOps") },
@@ -58,6 +58,7 @@ const valid = computed(() => {
 })
 const selection = () => ({ tool: tool.value, operation: operation.value })
 const editorOpen = computed(() => editing.value !== null)
+const entryKind = computed<"prompt" | "hint">(() => scope.value === "hints" ? "hint" : "prompt")
 const openingTool = ref(false)
 const toolRows = ref<GuidanceToolRow[]>([])
 const toolRowsLoading = ref(false)
@@ -87,9 +88,9 @@ function closeEditor() {
   editing.value = null
 }
 function changeScope(next: string) {
-  if (busy.value || hasUnsavedChanges.value || !["service", "tools"].includes(next)) return
+  if (busy.value || hasUnsavedChanges.value || !["help", "help-tools", "hints"].includes(next)) return
   scope.value = next
-  if (next === "tools") void loadToolRows()
+  if (next !== "help") void loadToolRows()
   else void load("", "")
 }
 async function openToolEditor(name: string, layer: "base" | "user") {
@@ -99,8 +100,8 @@ async function openToolEditor(name: string, layer: "base" | "user") {
   await load(name, "")
   openingTool.value = false
   if (!profile.value || error.value) return
-  if (!draft.value.some(entry => entry.kind === "prompt")) draft.value.push({ name: layer, kind: "prompt", text: "", enabled: true })
-  editing.value = draft.value.findIndex(entry => entry.kind === "prompt")
+  if (!draft.value.some(entry => entry.kind === entryKind.value)) draft.value.push({ name: entryKind.value === "hint" ? `hint-${layer}` : layer, kind: entryKind.value, text: "", enabled: true })
+  editing.value = draft.value.findIndex(entry => entry.kind === entryKind.value)
 }
 function reset(user: GuidanceUser) {
   editing.value = null
@@ -159,7 +160,7 @@ async function save() {
     if (tab.value === "base") { current.base_used = baseUsed.value; current.base = result }
     else { current.user_used = userUsed.value; current.user = result }
     reset(result)
-    if (tool.value && scope.value === "tools") {
+    if (tool.value && scope.value !== "help") {
       toolRows.value = toolRows.value.map(row => row.name === tool.value ? { ...row, [tab.value]: result } : row)
     }
     saved.value = true
@@ -172,7 +173,7 @@ async function save() {
 defineExpose({ hasUnsavedChanges: () => hasUnsavedChanges.value })
 watch(() => props.hand, () => {
   profile.value = undefined
-  scope.value = "service"
+  scope.value = "help"
   toolRows.value = []
   ++toolRowsGeneration
   void load("", "")
@@ -191,9 +192,9 @@ onMounted(() => { void load() })
   <div class="min-w-0 space-y-5">
     <header class="flex items-center justify-between gap-3">
       <h2 class="flex items-center gap-2 text-sm font-semibold"><FileText class="size-4 text-muted-foreground" />{{ label('heading') }}</h2>
-      <span v-if="profile && scope === 'service'" class="text-xs tabular-nums text-muted-foreground">{{ remaining }} {{ label('remaining') }}</span>
+      <span v-if="profile && scope === 'help'" class="text-xs tabular-nums text-muted-foreground">{{ remaining }} {{ label('remaining') }}</span>
     </header>
-    <section v-if="profile && scope === 'service'" class="rounded-xl border border-border bg-card p-4 sm:p-5">
+    <section v-if="profile && scope === 'help'" class="rounded-xl border border-border bg-card p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2"><SlidersHorizontal class="size-4 text-muted-foreground" /><div><h3 class="text-sm font-semibold">{{ label('sharedLimit') }}</h3><p class="text-xs text-muted-foreground">{{ label('sharedLimitDescription') }}</p></div></div>
         <div class="flex items-center gap-2"><NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /><Button size="sm" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>
@@ -207,16 +208,16 @@ onMounted(() => { void load() })
         <p v-if="loading" role="status" class="py-4 text-sm text-muted-foreground">{{ t('analyzerG.loading') }}</p>
         <div v-if="error" class="my-3 flex flex-wrap items-center gap-2"><p role="alert" class="text-sm text-destructive">{{ label(error) }}</p><Button v-if="error === 'failure'" size="sm" variant="outline" @click="load()">{{ label('reload') }}</Button></div>
         <template v-if="profile && !loading">
-          <div v-if="scope === 'tools'" class="mb-5 space-y-4">
+          <div v-if="scope !== 'help'" class="mb-5 space-y-4">
             <p class="text-xs leading-5 text-muted-foreground">{{ label('toolTableDescription') }}</p>
             <p v-if="toolRowsLoading" role="status" class="text-xs text-muted-foreground">{{ t('analyzerG.loading') }}</p>
             <p v-if="toolRowsError" role="alert" class="text-xs text-destructive">{{ label('failure') }} <Button size="sm" variant="outline" @click="loadToolRows">{{ label('reload') }}</Button></p>
-            <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
+            <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :kind="entryKind" :tool-label="label('tool')" :base-label="label('base')" :user-label="label('user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
             <div v-if="tool && !editing" class="rounded-lg border border-border p-4">
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
-              <div v-if="operations.length > 1" class="mt-3 space-y-1"><label class="text-xs font-medium">{{ label('operation') }}</label><AppSelect :model-value="operation || '*'" :options="operations" :ariaLabel="label('operation')" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" /></div>
-              <div v-for="(entry, index) in draft" :key="index" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2"><Switch v-model="entry.enabled" :disabled="busy" /><TextInput v-model="entry.name" class="min-w-32 flex-1" :disabled="busy" /><AppSelect :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy" @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" /><Button size="sm" variant="outline" @click="editing = index">{{ label('editMarkdown') }}</Button><Button size="icon" variant="ghost" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button></div>
-              <Button size="sm" variant="outline" class="mt-3" :disabled="busy || draft.length >= 8" @click="draft.push({ name: `entry-${draft.length + 1}`, kind: 'hint', text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>
+
+              <div v-for="(entry, index) in draft" v-show="entry.kind === entryKind" :key="index" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2"><Switch v-model="entry.enabled" :disabled="busy" /><TextInput v-model="entry.name" class="min-w-32 flex-1" :disabled="busy" /><Button size="sm" variant="outline" @click="editing = index">{{ label('editMarkdown') }}</Button><Button size="icon" variant="ghost" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button></div>
+              <Button size="sm" variant="outline" class="mt-3" :disabled="busy || draft.length >= 8" @click="draft.push({ name: `${entryKind}-${draft.length + 1}`, kind: entryKind, text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>
             </div>
           </div>
           <div v-else class="space-y-4"><p class="text-xs leading-5 text-muted-foreground">{{ label('serviceDescription') }}</p><div class="grid gap-3 sm:grid-cols-2"><button v-for="layer in tabs" :key="layer.id" type="button" class="min-w-0 space-y-3 rounded-lg border border-border bg-background p-4 text-left transition-colors hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :disabled="busy || hasUnsavedChanges" @click="editPrompt(layer.id)"><div class="flex items-center justify-between gap-2"><span class="text-sm font-semibold">{{ layer.label }}</span><span class="text-xs text-primary">{{ label('editMarkdown') }}</span></div><p class="line-clamp-4 text-xs text-muted-foreground">{{ layer.id === 'base' ? profile.base.entries.find(e => e.kind === 'prompt')?.text || label('emptyText') : profile.user.entries.find(e => e.kind === 'prompt')?.text || label('emptyText') }}</p></button></div></div>
