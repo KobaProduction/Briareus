@@ -8,7 +8,7 @@ import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
 
-const props = defineProps<{ hand: string }>()
+const props = defineProps<{ hand: string; embedded?: boolean }>()
 const { t } = useI18n()
 const label = (name: string) => t("analyzerG.guidance." + name)
 const tab = ref("base")
@@ -131,7 +131,7 @@ onMounted(() => { void load() })
 </script>
 
 <template>
-  <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold min-w-0 max-w-3xl" aria-labelledby="guidance-heading">
+  <section :class="embedded ? 'min-w-0' : 'rounded-xl border border-border bg-card p-5 shadow-sm min-w-0'" aria-labelledby="guidance-heading">
     <h2 id="guidance-heading">{{ label("heading") }}</h2>
     <div v-if="profile" class="mb-4 flex flex-wrap items-end gap-3 border-b pb-4">
       <label class="space-y-1 text-sm">

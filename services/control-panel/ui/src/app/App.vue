@@ -46,6 +46,7 @@ import { discardConfirmations } from "@/shared/ui/confirmation"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { useServiceCatalog } from "@/shared/services/store"
+import ServiceGuidanceSettings from "@/pages/services/ServiceGuidanceSettings.vue"
 import { serverSectionForRoute, serviceForRoute } from "@/shared/services/catalog"
 import { navigation } from "@/shared/navigation/router"
 import { coreRouteForPath, coreRoutes } from "@/shared/navigation/routes"
@@ -192,7 +193,7 @@ const selectedService = computed(() =>
     : undefined,
 )
 const serviceAvailable = computed(
-  () => !selectedServiceId.value || selectedService.value?.connected === true,
+  () => !selectedServiceId.value || selectedService.value?.connected === true || import.meta.env.DEV,
 )
 const current = computed(() => {
   if (selectedServiceId.value) {
@@ -487,6 +488,7 @@ onBeforeUnmount(() => {
         {{ t("app.gatewayUnavailable") }} · {{ error }}
       </div>
       <div class="app-content mx-auto max-w-[1600px] p-2.5 sm:p-3 lg:p-4">
+        <ServiceGuidanceSettings v-if="selectedServiceId && serviceAvailable" :key="selectedServiceId" :hand="selectedServiceId" />
         <component
           v-if="serviceAvailable"
           :is="current.component"
