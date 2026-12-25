@@ -16,7 +16,10 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "dayjs": "1.11.23",
+    "dompurify": "^3",
+    "highlight.js": "^11",
     "lucide-vue-next": "0.545.0",
+    "marked": "^15",
     "pinia": "4.1.0",
     "pinia-plugin-persistedstate": "4.7.1",
     "reka-ui": "2.5.0",
@@ -27,6 +30,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.1.14",
+    "@types/dompurify": "^3",
     "@vitejs/plugin-vue": "6.0.0",
     "tailwindcss": "4.1.14",
     "typescript": "5.9.2",

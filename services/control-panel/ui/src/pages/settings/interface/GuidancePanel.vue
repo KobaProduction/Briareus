@@ -9,7 +9,8 @@ import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import NumberInput from "@/shared/ui/NumberInput.vue"
 import TextInput from "@/shared/ui/TextInput.vue"
-import Textarea from "@/shared/ui/Textarea.vue"
+import MarkdownEditorDialog from "@/shared/ui/MarkdownEditorDialog.vue"
+import MarkdownPreview from "@/shared/ui/MarkdownPreview.vue"
 
 const props = defineProps<{ hand: string; embedded?: boolean }>()
 const { t } = useI18n()
@@ -28,6 +29,7 @@ const limitValid = computed(() => Number.isInteger(limitDraft.value) && limitDra
 const error = ref("")
 const saved = ref(false)
 const draft = ref<GuidanceEntry[]>([])
+const editing = ref<number | null>(null)
 const tabs = computed(() => [{ id: "base", label: label("base") }, { id: "user", label: label("user") }])
 const tools = computed(() => [{ value: "*", label: label("all") }, ...(profile.value?.tools ?? []).map(item => ({ value: item.name, label: item.name }))])
 const operations = computed(() => [{ value: "*", label: label("allOps") },
@@ -53,6 +55,7 @@ const valid = computed(() => {
 })
 const selection = () => ({ tool: tool.value, operation: operation.value })
 function reset(user: GuidanceUser) {
+  editing.value = null
   draft.value = user.entries.map(entry => ({ ...entry }))
   saved.value = false
   error.value = ""
@@ -207,8 +210,14 @@ onMounted(() => { void load() })
               <label class="min-w-0 space-y-1.5"><span class="text-xs font-medium">{{ label('name') }}</span><TextInput v-model="entry.name" :maxlength="96" :disabled="busy" /></label>
               <div class="min-w-0 space-y-1.5"><label :for="'guidance-kind-' + index" class="text-xs font-medium">{{ label('kind') }}</label><AppSelect :id="'guidance-kind-' + index" :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy" @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" /></div>
             </div>
-            <label class="block min-w-0 space-y-1.5"><span class="text-xs font-medium">{{ label('text') }}</span><Textarea v-model="entry.text" :maxlength="profile.max_chars" :rows="6" :disabled="busy" /></label>
-            <p class="text-right text-xs tabular-nums text-muted-foreground">{{ [...entry.text].length }} / {{ profile.max_chars }}</p>
+            <div class="min-w-0 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs font-medium">{{ label('text') }}</span><Button size="sm" variant="outline" :disabled="busy" @click="editing = index">{{ label('editMarkdown') }}</Button></div>
+              <div class="max-h-44 min-h-16 overflow-auto rounded-lg border border-border bg-muted/20 p-3">
+                <MarkdownPreview v-if="entry.text.trim()" :source="entry.text" />
+                <p v-else class="text-xs text-muted-foreground">{{ label('emptyText') }}</p>
+              </div>
+              <p class="text-right text-xs tabular-nums text-muted-foreground">{{ [...entry.text].length }} / {{ profile.max_chars }}</p>
+            </div>
           </fieldset>
           <div class="flex flex-wrap items-center justify-between gap-3">
             <Button size="sm" variant="outline" :disabled="busy || draft.length >= 8" @click="draft.push({ name: '', kind: 'prompt', text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>
@@ -224,5 +233,6 @@ onMounted(() => { void load() })
         </div>
       </SectionTabs>
     </section>
+    <MarkdownEditorDialog v-if="profile && editing !== null && draft[editing]" :open="true" :model-value="draft[editing]!.text" :title="label('editMarkdown')" :max-chars="profile.max_chars" :disabled="busy" @close="editing = null" @apply="value => { if (editing !== null && draft[editing]) draft[editing]!.text = value }" />
   </div>
 </template>
