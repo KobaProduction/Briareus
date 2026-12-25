@@ -289,45 +289,18 @@ pub(crate) struct ClickHouseConfig {
     pub node: String,
 }
 
-fn validate_clickhouse_url(url: &str) -> anyhow::Result<()> {
-    let parsed = url::Url::parse(&url)?;
-    anyhow::ensure!(
-        parsed.scheme() == "http"
-            && matches!(
-                parsed.host_str(),
-                Some("clickhouse" | "127.0.0.1" | "localhost")
-            )
-            && parsed.port_or_known_default() == Some(8123)
-            && parsed.path() == "/"
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.query().is_none()
-            && parsed.fragment().is_none(),
-        "invalid private ClickHouse endpoint"
-    );
-    Ok(())
-}
-
 fn clickhouse_config(
     node: &str,
     read: &impl Fn(&str) -> Option<String>,
-) -> anyhow::Result<Option<ClickHouseConfig>> {
-    let Some(url) = read("CLICKHOUSE_URL").filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    validate_clickhouse_url(&url)?;
-    let user = read("CLICKHOUSE_USERNAME")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("ClickHouse username required"))?;
-    let password = read("CLICKHOUSE_PASSWORD")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("ClickHouse password required"))?;
-    Ok(Some(ClickHouseConfig {
-        url,
-        user,
-        password,
-        node: node.into(),
-    }))
+) -> Option<ClickHouseConfig> {
+    read("CLICKHOUSE_PASSWORD")
+        .filter(|password| !password.is_empty())
+        .map(|password| ClickHouseConfig {
+            url: "http://clickhouse:8123".into(),
+            user: "briareus_mcp".into(),
+            password,
+            node: node.into(),
+        })
 }
 
 pub(crate) struct GatewayConfig {
@@ -685,7 +658,7 @@ impl GatewayConfig {
         core.validate_deployed()?;
         let (websocket_max_bytes, telemetry, audit_root) = gateway_runtime_settings(&core, &read)?;
         let detail_capture = build_detail_capture(&core.runtime.node, &read);
-        let clickhouse = clickhouse_config(&core.runtime.node, &read)?;
+        let clickhouse = clickhouse_config(&core.runtime.node, &read);
         Ok(Self {
             runtime: core.runtime,
             identity: core.identity,

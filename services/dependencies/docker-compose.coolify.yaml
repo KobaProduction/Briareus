@@ -11,7 +11,7 @@ services:
       CLICKHOUSE_DB: briareus_history
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?}"
-      CLICKHOUSE_USER: "${CLICKHOUSE_USERNAME:?}"
+      CLICKHOUSE_USER: briareus_mcp
     healthcheck:
       interval: 10s
       retries: 12
@@ -76,18 +76,9 @@ services:
         target: /data
         type: volume
 volumes:
-  browser-profile:
-    external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser"
-  browser-transfers:
-    external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-browser-transfers"
   clickhouse-data:
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-clickhouse"
   postgres-data:
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-postgres"
   valkey-data:
     name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-valkey"
-  workspace:
-    external: true
-    name: "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-workspace"

@@ -130,9 +130,9 @@ credentials, user identifiers or request URLs are exported.
 
 ## ClickHouse MCP Calls projection
 
-The optional `CLICKHOUSE_URL`, `CLICKHOUSE_USERNAME`, and `CLICKHOUSE_PASSWORD`
-configure an asynchronous, replayable projection of **MCP tool invocation
-metadata only** into `briareus_history.mcp_call_events`. Gateway persists its
+The optional `CLICKHOUSE_PASSWORD` configures an asynchronous, replayable projection of **MCP tool invocation
+metadata only** into `briareus_history.mcp_call_events`. The private URL
+`http://clickhouse:8123` and user `briareus_mcp` are internal defaults. Gateway persists its
 existing local journal first. The projection uses a private `clickhouse.cursor`
 checkpoint in the same Gateway volume; startup replays unprojected entries.
 Failures retry without blocking MCP dispatch. A replay may insert duplicate
@@ -140,7 +140,7 @@ rows before MergeTree merges: exact history readers must use `FINAL` or group
 by `(node_id, call_id)`. No arguments, responses, actor IDs, tokens, messages
 or agent context are sent. The existing Control Panel Calls endpoint continues
 to read the Gateway journal until a separately validated historical read
-migration. Disabling the URL disables replication, not public MCP audit.
+migration. Omitting the password disables replication, not public MCP audit.
 
 ## Deployment acceptance
 

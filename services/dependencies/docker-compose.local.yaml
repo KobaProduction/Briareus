@@ -1,12 +1,6 @@
 volumes:
   valkey-data:
     name: ${BRIAREUS_LOCAL_VALKEY_VOLUME:-briareus-v1-local-valkey}
-  browser-profile:
-    name: ${BRIAREUS_LOCAL_BROWSER_VOLUME:-briareus-v1-local-browser}
-  browser-transfers:
-    name: ${BRIAREUS_LOCAL_BROWSER_TRANSFERS_VOLUME:-briareus-v1-local-browser-transfers}
-  workspace:
-    name: ${BRIAREUS_LOCAL_WORKSPACE_VOLUME:-briareus-v1-local-workspace}
   postgres-data:
     name: ${BRIAREUS_LOCAL_POSTGRES_VOLUME:-briareus-v1-local-postgres}
   clickhouse-data:

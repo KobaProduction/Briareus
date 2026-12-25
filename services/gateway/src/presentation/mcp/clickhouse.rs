@@ -82,7 +82,7 @@ fn persist_cursor(path: &std::path::Path, cursor: u64) -> Result<(), ()> {
         options.mode(0o600);
     }
     let mut file = options.open(&tmp).map_err(|_| ())?;
-    write!(file, "{cursor}\n").map_err(|_| ())?;
+    writeln!(file, "{cursor}").map_err(|_| ())?;
     file.sync_all().map_err(|_| ())?;
     std::fs::rename(tmp, path).map_err(|_| ())
 }

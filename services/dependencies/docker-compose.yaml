@@ -69,7 +69,7 @@ services:
     restart: unless-stopped
     environment:
       CLICKHOUSE_DB: briareus_history
-      CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:?}
+      CLICKHOUSE_USER: briareus_mcp
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     volumes:
@@ -85,12 +85,6 @@ services:
 volumes:
   valkey-data:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-valkey
-  browser-profile:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-browser
-  browser-transfers:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-browser-transfers
-  workspace:
-    name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-workspace
   postgres-data:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-postgres
   clickhouse-data:
