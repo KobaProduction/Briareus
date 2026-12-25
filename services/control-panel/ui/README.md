@@ -672,8 +672,8 @@ Each MCP Hand page has a shared Instructions tab alongside its owner tabs
 (e.g. GitHub/GitLab Accounts and Parameters). The shared slot renders the
 Base/User prompt editor in the selected Hand context, never in global Settings. Base prompts are editable by users with authenticated server
 access; personal prompts and hints are account-bound and saved through the
-owner-specific authenticated API. Both consume one shared character budget, stored in PostgreSQL and editable
-from the same panel without changing deployment variables. Unsaved changes must
+owner-specific authenticated API. Only enabled help prompts consume a per-target character budget, inherited
+from a PostgreSQL-backed default (200 characters) unless overridden. Unsaved changes must
 be confirmed before switching Hands.
 
 Guidance entries have distinct semantics: `prompt` contributes to the text
@@ -688,7 +688,7 @@ Hints are advisory data, never a permission, policy or tool execution rule.
 A guidance lookup failure must not turn a completed tool operation into an
 error; call-side hint delivery is best-effort.
 
-The nested Tools view uses a single authenticated `GET /api/guidance/{hand}/tools`
+The tool Help and Hints views use a single authenticated `GET /api/guidance/{hand}/tools`
 request to retrieve the current published tool catalog with base and caller-owned
 personal snapshots. The owner reads both layers in batches; the Control Panel
 only forwards the authenticated request and never assembles cross-Hand data.
