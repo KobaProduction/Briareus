@@ -396,6 +396,30 @@ fn combine_effective_entries(
     Ok(effective)
 }
 
+/// User hints replace base hints with the same case-insensitive name;
+/// otherwise they extend the ordered advisory set.
+pub fn effective_hints(
+    base: &[crate::instructions::Item],
+    user: &[crate::instructions::Item],
+) -> Vec<crate::instructions::Item> {
+    let mut result = Vec::<crate::instructions::Item>::new();
+    for item in base
+        .iter()
+        .chain(user.iter())
+        .filter(|item| matches!(item.kind, crate::instructions::Kind::Hint) && item.enabled)
+    {
+        if let Some(existing) = result
+            .iter_mut()
+            .find(|old| old.name.eq_ignore_ascii_case(&item.name))
+        {
+            *existing = item.clone();
+        } else {
+            result.push(item.clone());
+        }
+    }
+    result
+}
+
 #[cfg(feature = "postgres")]
 fn hint_entries(entries: &[crate::instructions::Item]) -> Vec<&crate::instructions::Item> {
     entries
@@ -422,7 +446,7 @@ fn append_guidance_fields(
     limit: usize,
     effective: String,
 ) -> Value {
-    result["hints"] = json!({"base":hint_entries(base), "user":hint_entries(user)});
+    result["hints"] = json!({"base":hint_entries(base), "user":hint_entries(user), "effective":effective_hints(base,user)});
     result["instructions"] = json!(effective);
     result["base"] = json!(base);
     result["user"] = json!(user);
@@ -606,6 +630,17 @@ mod hint_mapping_tests {
             result.meta.unwrap().0["briareus.guidance.hints"]["base"][0]["text"],
             "use read-only mode"
         );
+    }
+
+    #[test]
+    fn personal_hint_overrides_base_hint_by_name() {
+        let mut base = item(Kind::Hint, "base");
+        base.name = "safety".into();
+        let mut user = item(Kind::Hint, "personal");
+        user.name = "SAFETY".into();
+        let merged = effective_hints(&[base], &[user]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].text, "personal");
     }
 
     #[test]
