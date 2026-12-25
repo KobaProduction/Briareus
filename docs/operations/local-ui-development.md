@@ -104,6 +104,17 @@ selection and rejection of over-budget changes. This fixture is **not** the
 real Hand private guidance API, PostgreSQL persistence, or cross-account
 identity acceptance. Its data resets when the local backend stops.
 
+For an optional native PostgreSQL-backed guidance acceptance (no Docker),
+start an isolated PostgreSQL binary on loopback with a disposable database,
+then launch the same `local-ui-dev` binary with
+`BRIAREUS_LOCAL_GUIDANCE_PG_URL=postgres://<local-user>@127.0.0.1:<port>/<test-db>`.
+This local-only connection selector makes the fixture use the real shared
+`GuidanceRepository` SQL migrations, reads, writes and configuration table;
+base/user prompts and the character limit persist across local API restarts.
+The local identity and Hand catalog remain synthetic, so this is not live
+production Hand authorization, real OIDC, or a two-account security test.
+
+
 The rig stores a private demo encryption key and Grafana policy under
 `<worktree>/.local/ui-dev/` with restrictive permissions. It seeds a
 **synthetic** `demo-grafana` account on each startup. Account edits use the

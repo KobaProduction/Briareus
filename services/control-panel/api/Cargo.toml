@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [features]
-local-ui-dev = ["dep:tower"]
+local-ui-dev = ["dep:tower", "briareus-guidance/postgres"]
 
 [[bin]]
 name = "briareus-local-ui-dev"

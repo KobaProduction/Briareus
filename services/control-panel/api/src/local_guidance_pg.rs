@@ -1,0 +1,253 @@
+//! Local-only PostgreSQL guidance integration. Uses the real shared Hand repository.
+use axum::{
+    Json,
+    body::{Body, to_bytes},
+    http::{Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use briareus_guidance::{
+    instructions::{Snapshot, UserUpdate, valid},
+    storage::GuidanceRepository,
+};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) struct PgGuidance {
+    repositories: BTreeMap<String, GuidanceRepository>,
+}
+const ACTOR: &str = "local-ui-fixture-user";
+
+async fn prepare_repository(pool: &PgPool, schema: &str) -> anyhow::Result<GuidanceRepository> {
+    let repo = GuidanceRepository::new(pool.clone(), schema).map_err(anyhow::Error::msg)?;
+    let mut tx = pool.begin().await?;
+    let sql = format!("CREATE SCHEMA IF NOT EXISTS {schema}");
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .execute(&mut *tx)
+        .await?;
+    repo.prepare(&mut tx).await?;
+    tx.commit().await?;
+    Ok(repo)
+}
+
+pub(super) async fn connect() -> anyhow::Result<Option<Arc<PgGuidance>>> {
+    let Ok(url) = std::env::var("BRIAREUS_LOCAL_GUIDANCE_PG_URL") else {
+        return Ok(None);
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await?;
+    let mut repositories = BTreeMap::new();
+    for (hand, schema) in [
+        ("analysis-g", "analysis_g"),
+        ("grafana", "grafana"),
+        ("server", "server"),
+    ] {
+        repositories.insert(hand.into(), prepare_repository(&pool, schema).await?);
+    }
+    Ok(Some(Arc::new(PgGuidance { repositories })))
+}
+
+fn selected_target(uri: &Uri) -> String {
+    let mut tool = String::new();
+    let mut operation = String::new();
+    for (name, value) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+        match name.as_ref() {
+            "tool" => tool = value.into_owned(),
+            "operation" => operation = value.into_owned(),
+            _ => {}
+        }
+    }
+    let target = if tool.is_empty() {
+        String::new()
+    } else if operation.is_empty() {
+        format!("tool:{tool}")
+    } else {
+        format!("operation:{tool}/{operation}")
+    };
+    target
+}
+
+fn route(uri: &Uri) -> Option<(&str, &str, String)> {
+    let path = uri.path().strip_prefix("/api/guidance/")?;
+    let mut parts = path.split('/');
+    let hand = parts.next()?;
+    let action = parts.next().unwrap_or("");
+    if parts.next().is_some() {
+        return None;
+    }
+    let target = selected_target(uri);
+    Some((hand, action, target))
+}
+
+async fn profile_data(repo: &GuidanceRepository, key: &str) -> Result<Value, sqlx::Error> {
+    let base_key = format!("base:{key}");
+    let base = repo.read("__base__", &[base_key.clone()]).await?;
+    let user = repo.read(ACTOR, &[key.into()]).await?;
+    let limit = repo.limit().await?;
+    let base_used = repo.usage_by_owner(true).await?;
+    let user_used = repo.usage_by_owner(false).await?;
+    Ok(
+        json!({"developer":{"instructions":"Local PostgreSQL fixture","guide":"Real repository, synthetic catalog","description":null},
+        "base":base.get(&base_key).cloned().unwrap_or_default(),"user":user.get(key).cloned().unwrap_or_default(),
+        "max_chars":limit,"base_used":base_used.get("__base__").copied().unwrap_or(0),
+        "user_used":user_used.get(ACTOR).copied().unwrap_or(0),
+        "tools":[{"name":"get_help","operations":[]},{"name":"project_session","operations":["open_project","close_project"]}] }),
+    )
+}
+
+async fn read_profile(repo: &GuidanceRepository, key: &str) -> Response {
+    match profile_data(repo, key).await {
+        Ok(data) => Json(data).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn decode_json(body: Body) -> Result<Value, StatusCode> {
+    let bytes = to_bytes(body, 32768)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn previous_usage(
+    repo: &GuidanceRepository,
+    owner: &str,
+    target: &str,
+) -> Result<usize, sqlx::Error> {
+    let rows = repo.read(owner, &[target.into()]).await?;
+    Ok(rows
+        .get(target)
+        .map(|row| briareus_guidance::budget::used(&row.entries))
+        .unwrap_or(0))
+}
+
+async fn current_usage(repo: &GuidanceRepository) -> Result<(usize, usize), sqlx::Error> {
+    let base = repo
+        .usage_by_owner(true)
+        .await?
+        .get("__base__")
+        .copied()
+        .unwrap_or(0);
+    let user = repo
+        .usage_by_owner(false)
+        .await?
+        .get(ACTOR)
+        .copied()
+        .unwrap_or(0);
+    Ok((base, user))
+}
+
+async fn total_after(
+    repo: &GuidanceRepository,
+    owner: &str,
+    target: &str,
+    entries: &[briareus_guidance::instructions::Item],
+) -> Result<(usize, usize), sqlx::Error> {
+    let before = previous_usage(repo, owner, target).await?;
+    let (base, user) = current_usage(repo).await?;
+    Ok((
+        base + user - before + briareus_guidance::budget::used(entries),
+        repo.limit().await?,
+    ))
+}
+
+async fn persist_checked(
+    repo: &GuidanceRepository,
+    key: &str,
+    base: bool,
+    entries: &[briareus_guidance::instructions::Item],
+) -> Result<(), StatusCode> {
+    let owner = if base { "__base__" } else { ACTOR };
+    let target = if base {
+        format!("base:{key}")
+    } else {
+        key.to_owned()
+    };
+    let Ok((total, limit)) = total_after(repo, owner, &target, &entries).await else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if total > limit {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if repo.replace(owner, &target, &entries).await.is_err() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(())
+}
+
+async fn persist_update(
+    repo: &GuidanceRepository,
+    key: &str,
+    base: bool,
+    payload: UserUpdate,
+) -> Response {
+    if !valid(&payload.entries) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if let Err(status) = persist_checked(repo, key, base, &payload.entries).await {
+        return status.into_response();
+    }
+    Json(Snapshot {
+        entries: payload.entries,
+    })
+    .into_response()
+}
+
+async fn update(repo: &GuidanceRepository, key: &str, base: bool, body: Body) -> Response {
+    let Ok(value) = decode_json(body).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(payload) = serde_json::from_value::<UserUpdate>(value) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    persist_update(repo, key, base, payload).await
+}
+
+async fn update_limit(repo: &GuidanceRepository, body: Body) -> Response {
+    let Ok(value) = decode_json(body).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(limit) = value.get("max_chars").and_then(Value::as_u64) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if limit == 0 || limit > 1_000_000 {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if repo.set_limit(limit as usize).await.is_err() {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    Json(json!({"max_chars":limit})).into_response()
+}
+
+async fn settings(repo: &GuidanceRepository, method: Method, body: Body) -> Response {
+    match method {
+        Method::GET => read_limit(repo).await,
+        Method::PUT => update_limit(repo, body).await,
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+async fn read_limit(repo: &GuidanceRepository) -> Response {
+    match repo.limit().await {
+        Ok(limit) => Json(json!({"max_chars":limit})).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+pub(super) async fn handle(pg: &PgGuidance, req: axum::extract::Request) -> Response {
+    let Some((hand, action, key)) = route(req.uri()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(repo) = pg.repositories.get(hand) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match (req.method(), action) {
+        (&Method::GET, "") => read_profile(repo, &key).await,
+        (&Method::PUT, "") => update(repo, &key, false, req.into_body()).await,
+        (&Method::PUT, "base") => update(repo, &key, true, req.into_body()).await,
+        (_, "settings") => settings(repo, req.method().clone(), req.into_body()).await,
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}

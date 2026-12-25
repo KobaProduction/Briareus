@@ -45,6 +45,8 @@ use tower::ServiceExt;
 use crate::schema_fixture;
 #[path = "local_guidance_fixture.rs"]
 mod guidance_fixture;
+#[path = "local_guidance_pg.rs"]
+mod guidance_pg;
 
 const DEMO_NODE: &str = "briareus-local-ui";
 const DEMO_SUBJECT: &str = "local-ui-fixture-user";
@@ -474,6 +476,7 @@ struct LocalState {
     public_origin: String,
     signed_in: Arc<AtomicBool>,
     guidance: Arc<Mutex<guidance_fixture::FixtureGuidance>>,
+    guidance_pg: Option<Arc<guidance_pg::PgGuidance>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -625,6 +628,9 @@ async fn api_proxy(State(state): State<LocalState>, mut req: Request) -> Respons
         return ApiError::unavailable().into_response();
     }
     if path.starts_with("/api/guidance/") {
+        if let Some(pg) = &state.guidance_pg {
+            return guidance_pg::handle(pg, req).await;
+        }
         return guidance_fixture::handle(&state.guidance, req).await;
     }
     forward_local_api(&state, req).await
@@ -834,13 +840,31 @@ async fn local_admin(
     make_admin(state, gateway, &token, &policy_origin).await
 }
 
-fn local_api_routes(
+async fn local_state(
     admin: AdminState,
     credentials: Arc<Credentials>,
     audit: Arc<DemoAudit>,
     origin: String,
-) -> Router {
-    Router::new()
+) -> Result<LocalState> {
+    Ok(LocalState {
+        api: runtime::app(admin),
+        audit,
+        credentials,
+        public_origin: origin,
+        signed_in: Arc::new(AtomicBool::new(true)),
+        guidance: Arc::new(Mutex::new(guidance_fixture::FixtureGuidance::default())),
+        guidance_pg: guidance_pg::connect().await?,
+    })
+}
+
+async fn local_api_routes(
+    admin: AdminState,
+    credentials: Arc<Credentials>,
+    audit: Arc<DemoAudit>,
+    origin: String,
+) -> Result<Router> {
+    let state = local_state(admin, credentials, audit, origin).await?;
+    Ok(Router::new()
         .route("/api/identity/session", get(local_session))
         .route("/api/identity/login", get(local_login))
         .route("/api/identity/logout", post(local_logout))
@@ -850,14 +874,7 @@ fn local_api_routes(
             get(|| async { Json(json!({"status":"ok","mode":"local-ui-dev"})) }),
         )
         .route("/api/{*path}", any(api_proxy))
-        .with_state(LocalState {
-            api: runtime::app(admin),
-            audit,
-            credentials,
-            public_origin: origin,
-            signed_in: Arc::new(AtomicBool::new(true)),
-            guidance: Arc::new(Mutex::new(guidance_fixture::FixtureGuidance::default())),
-        })
+        .with_state(state))
 }
 
 fn report_local_api(origin: &str, state: &Path) {
@@ -877,7 +894,7 @@ pub async fn run() -> Result<()> {
     let audit = Arc::new(DemoAudit::default());
     let admin = local_admin(&state, &credentials, audit.clone(), &origin).await?;
     crate::runtime_reconciliation::spawn_local_ui_diagnostics(admin.clone());
-    let routes = local_api_routes(admin, credentials, audit, origin.clone());
+    let routes = local_api_routes(admin, credentials, audit, origin.clone()).await?;
     report_local_api(&origin, &state);
     axum::serve(listener, routes)
         .await
@@ -1002,7 +1019,9 @@ mod tests {
         let admin = local_admin(dir.path(), &credentials, audit.clone(), origin)
             .await
             .unwrap();
-        let app = local_api_routes(admin, credentials.clone(), audit.clone(), origin.into());
+        let app = local_api_routes(admin, credentials.clone(), audit.clone(), origin.into())
+            .await
+            .unwrap();
         (dir, app, credentials, audit)
     }
 
@@ -1077,7 +1096,9 @@ mod tests {
         let admin = local_admin(dir.path(), &credentials, audit.clone(), origin)
             .await
             .unwrap();
-        let app = local_api_routes(admin, credentials.clone(), audit, origin.into());
+        let app = local_api_routes(admin, credentials.clone(), audit, origin.into())
+            .await
+            .unwrap();
         let path = "/api/settings/grafana";
         assert_session_guard(&app, path).await;
         let csrf = credentials.csrf.as_str();
