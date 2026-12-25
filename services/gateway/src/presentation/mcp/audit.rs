@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::result_stream::{ResultStream, WireMode};
 
-const MAX_REQUEST_BYTES: usize = 16 * 1024;
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_NAME_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,18 +86,27 @@ impl Observer {
     // for malicious clients streaming one byte at a time.
     pub(super) fn request_complete(&mut self) {
         if self.request_overflow {
+            // Preserve a bounded audit entry even when a large MCP argument
+            // exceeds the envelope inspection budget. Never retain payload.
+            self.tool = Some("oversized_request".into());
+            self.request.clear();
             return;
         }
         let parsed = serde_json::from_slice::<Value>(&self.request).ok();
         self.request.clear();
-        let Some(value) = parsed else { return };
-        let Some((id, name)) = observed_tool_call(&value) else {
+        if let Some(value) = parsed {
+            self.observe_request(&value);
+        }
+    }
+
+    fn observe_request(&mut self, value: &Value) {
+        let Some((id, name)) = observed_tool_call(value) else {
             return;
         };
         self.detail_requested = self
             .binding
             .as_ref()
-            .is_some_and(|binding| binding.request(&name, &value));
+            .is_some_and(|binding| binding.request(&name, value));
         self.request_id = Some(id);
         self.tool = Some(name);
     }
