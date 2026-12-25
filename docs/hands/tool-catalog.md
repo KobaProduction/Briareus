@@ -107,7 +107,7 @@ acceptance establish it.
 ## Universal agent guidance (`get_help`)
 
 Every V1 Hand publishes the same read-only `get_help` MCP operation. Calling
-`get_help({})` returns the bundled, code-owned Developer guide. Calling it with
+`get_help({})` returns the bundled Hand guide and one combined base/user instruction. Calling it with
 `tool` returns the selected *published* tool schema, and `operation` selects
 only a variant declared by that schema. It does not execute the selected tool,
 expand its visibility, grant permissions or require Control Panel availability.
@@ -115,18 +115,17 @@ The Hand must enforce its own published-catalog policy during lookup.
 
 The shared `briareus-guidance` contract keeps two distinct layers:
 
-- **Developer:** packaged instructions and guide, read-only to operators.
+- **Base:** shared editable prompts for the Hand/tool/operation. Bundled startup instructions seed the default base prompt; the packaged guide remains code-owned.
 - **User:** optional, ordered personal prompts and hints selected by Hand,
   tool and operation. The Gateway supplies a signed caller proof; the Hand
   verifies it and reads only that caller's rows. Personal text cannot override
-  developer instructions, tool schemas or authorization.
+  base safety constraints, tool schemas or authorization.
 
 Each Hand stores user guidance and its change journal as `agent_guidance` and
 `agent_guidance_events` in its **own PostgreSQL schema**. The common library
 provides the typed storage and authenticated private API; it does not own a
 central database or an independent service. The Panel exposes one editor under
-Settings → Interface, with a Hand selector, read-only Developer view and
-editable User view. It calls `/api/guidance/{hand}`; the Panel API forwards to
+Settings → Interface, with a Hand selector, editable Base and User views. It calls `/api/guidance/{hand}`; the Panel API forwards to
 the authenticated owner endpoint `/internal/{hand}/v1/guidance`. Neither Panel
 component is on the MCP execution path.
 

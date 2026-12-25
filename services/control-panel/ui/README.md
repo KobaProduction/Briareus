@@ -668,7 +668,8 @@ before treating this editor as production-ready.
 
 ### MCP Hand guidance editor
 
-Settings → Interface includes one Hand selector and a shared Developer/User
-guidance editor. Developer instructions are read-only; User prompts and hints
-are saved through the owner-specific authenticated API. Unsaved changes must
+Settings → Interface includes one Hand selector and shared Base/User
+prompt editors. Base prompts are editable by users with authenticated server
+access; personal prompts and hints are account-bound and saved through the
+owner-specific authenticated API. Both consume one shared character budget. Unsaved changes must
 be confirmed before switching Hands.

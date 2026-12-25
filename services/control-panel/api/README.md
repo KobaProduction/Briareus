@@ -238,6 +238,6 @@ is not evidence of live Ghidra write/readback or authorization acceptance.
 ### Hand guidance administration
 
 `GET|PUT /api/guidance/{hand}` is the authenticated, catalog-scoped Panel proxy
-for each Hand’s private guidance API. The Hand owns the schema, Developer
-guide, tool selection and User data; the Panel forwards a verified user key,
+for each Hand’s private guidance API, including `/base` writes. The Hand owns
+the schema, shared Base prompts, packaged guide, tool selection and personal User data; the Panel forwards a verified user key,
 not browser-supplied identity. The Panel is not required for MCP `get_help`.
