@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS briareus_history.mcp_call_events
     event_time DateTime64(3, 'UTC'),
     hand LowCardinality(String),
     tool LowCardinality(String),
+    trace_id String DEFAULT '',
+    span_id String DEFAULT '',
     outcome LowCardinality(String),
     http_status UInt16,
     duration_ms Float64,

@@ -10,7 +10,9 @@ MCP tool calls reconstructed by the Gateway journal's indexed summary.
 `call_id` is the durable Gateway admission offset; `(node_id, call_id)` is
 the replay identity.
 `ReplacingMergeTree` eventually merges duplicate replays; readers requiring
-exactly-once presentation must use `FINAL` or group by that identity. The
+exactly-once presentation must use `FINAL` or group by that identity. `trace_id` and `span_id` are reserved for the independently verified
+end-to-end trace-context contract in Issue #626; they remain empty until
+that correlation is implemented and validated. The
 schema intentionally excludes arguments, response bodies, actor identifiers,
 conversation contents, tokens, firmware and all raw JSON payloads.
 
