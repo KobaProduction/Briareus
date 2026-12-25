@@ -76,12 +76,17 @@ fn route(uri: &Uri) -> Option<(&str, &str, String)> {
     let mut parts = path.split('/');
     let hand = parts.next()?;
     let action = parts.next().unwrap_or("");
-    if parts
-        .next()
-        .is_some_and(|part| !(action == "settings" && part == "default"))
+    let extra = parts.next();
+    if (extra.is_some() && !(action == "settings" && extra == Some("default")))
+        || parts.next().is_some()
     {
         return None;
     }
+    let action = if extra == Some("default") {
+        "settings/default"
+    } else {
+        action
+    };
     let target = selected_target(uri);
     Some((hand, action, target))
 }

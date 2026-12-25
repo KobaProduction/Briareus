@@ -696,3 +696,23 @@ Desktop displays an expanded three-column preview table, while narrow screens
 use per-tool cards. Cells show a short plain-text Markdown excerpt or an em dash
 for empty prompts; the pencil opens the existing Markdown modal. Saved changes
 update the corresponding table row without refetching every tool.
+
+Guidance is now presented as three scopes within the shared Instructions tab:
+**Help** (the root `get_help` guide), **Tool help** (additional `get_help`
+content for a selected published tool), and **Hints** (advisory metadata on
+matching MCP calls). `get_help` itself is not a configurable tool row; it
+remains a built-in MCP read-only utility. Operations are not separately
+selectable in the new editor. Tool help and hints share the owner's existing
+persisted target rows but edit their respective `prompt` and `hint` kinds
+without discarding the other kind. Each row has base and caller-owned layers.
+
+The shared PostgreSQL configuration now supplies a **200-character default**
+for each help target, and owner-specific target overrides can be set independently
+(e.g. 8000 for root `get_help`, 500 for a tool). Only enabled `prompt` text
+counts toward this limit; hints do not consume the help budget. The default
+setting and per-target overrides are distinct durable values, and existing
+legacy configuration remains stored. Existing over-budget rows are not erased;
+operators must raise their target override before updating them. The MCP
+response `_meta["briareus.guidance.hints"]` has explicit `base` and `user`
+arrays. The UI shows the default and root override on Help, and an override
+control for the selected Tool help target, not on Hints.
