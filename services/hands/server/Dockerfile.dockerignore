@@ -1,6 +1,11 @@
 # Native Server owner; no legacy Python service code or dependency environment.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/hand-required/
 !shared/telemetry/
 !shared/telemetry/Cargo.toml

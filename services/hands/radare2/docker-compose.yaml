@@ -9,6 +9,12 @@ services:
       dockerfile: services/hands/radare2/Dockerfile
     init: true
     environment:
+      BRIAREUS_SERVICE_TOKEN: "${BRIAREUS_SERVICE_TOKEN:?}"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"
+      POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
       PORT: "8000"
       BIND_HOST: "0.0.0.0"
       RUST_MCP_DISCOVERY_ENABLED: "true"

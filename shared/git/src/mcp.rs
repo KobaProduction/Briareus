@@ -1,5 +1,6 @@
 //! Shared MCP presentation boundary. Only implemented operations are advertised.
 //! The existing private HTTP runtime hosts this handler; no new OAuth authority.
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use std::{sync::Arc, time::Instant};
 
 use briareus_hand_core::{AccountDirectory, HandError, Telemetry};
@@ -52,6 +53,7 @@ pub struct SourceControlMcp<D, P> {
     telemetry: Telemetry,
     policy: Option<PolicyClient>,
     version: String,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 impl<D, P> Clone for SourceControlMcp<D, P> {
@@ -61,6 +63,7 @@ impl<D, P> Clone for SourceControlMcp<D, P> {
             telemetry: self.telemetry.clone(),
             policy: self.policy.clone(),
             version: self.version.clone(),
+            user_guidance: self.user_guidance.clone(),
         }
     }
 }
@@ -73,9 +76,23 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
             telemetry,
             policy: None,
             version,
+            user_guidance: None,
         }
     }
 
+    pub fn guidance_tools(&self) -> Vec<briareus_guidance::instructions::ToolChoice> {
+        let provider = self.application.provider();
+        catalog(provider)
+            .into_iter()
+            .filter(|tool| self.supported_operations().any(|name| name == tool.name))
+            .chain(std::iter::once(workflow::tool()))
+            .map(|tool| briareus_guidance::help::choice(&tool))
+            .collect()
+    }
+    pub fn with_guidance(mut self, repository: GuidanceRepository, authority: Authority) -> Self {
+        self.user_guidance = Some((repository, authority));
+        self
+    }
     pub fn with_policy(mut self, policy: PolicyClient) -> Self {
         self.policy = Some(policy);
         self
@@ -275,6 +292,86 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
     }
 }
 
+async fn git_help_tools<D: AccountDirectory + 'static, P: SourceControlProvider + 'static>(
+    hand: &SourceControlMcp<D, P>,
+) -> Vec<Tool> {
+    let provider = hand.application.provider();
+    let mut tools: Vec<Tool> = catalog(provider)
+        .into_iter()
+        .filter(|tool| hand.supported_operations().any(|name| name == tool.name))
+        .collect();
+    if hand.policy.is_some() {
+        let policy = hand.current_policy(None).await.unwrap_or_default();
+        apply_policy_descriptions(&mut tools, &policy, provider);
+    }
+    tools.push(workflow::tool());
+    tools
+}
+
+fn workflow_uri(provider: Provider) -> &'static str {
+    match provider {
+        Provider::GitHub => "skill://github-repository-workflow/SKILL.md",
+        Provider::GitLab => "skill://gitlab-repository-workflow/SKILL.md",
+    }
+}
+
+async fn resolve_git_guidance<D: AccountDirectory + 'static, P: SourceControlProvider + 'static>(
+    hand: &SourceControlMcp<D, P>,
+    uri: &'static str,
+    args: serde_json::Map<String, Value>,
+    context: &RequestContext<RoleServer>,
+    tools: &[Tool],
+) -> Result<Value, ErrorData> {
+    let response = unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri,
+            markdown: "Source control guidance is provided in the guide field below.",
+        },
+        args.clone(),
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &tools,
+    )
+    .await?;
+    Ok(response)
+}
+
+async fn git_help<D: AccountDirectory + 'static, P: SourceControlProvider + 'static>(
+    hand: &SourceControlMcp<D, P>,
+    args: serde_json::Map<String, Value>,
+    context: &RequestContext<RoleServer>,
+) -> Result<Value, ErrorData> {
+    let provider = hand.application.provider();
+    let tools = git_help_tools(hand).await;
+    let uri = workflow_uri(provider);
+    let mut response = resolve_git_guidance(hand, uri, args.clone(), context, &tools).await?;
+    if args.is_empty() {
+        response["guide"] =
+            serde_json::json!(workflow::guidance(hand.application.workflow_skill()));
+    }
+    Ok(response)
+}
+
+async fn git_dispatch<D: AccountDirectory + 'static, P: SourceControlProvider + 'static>(
+    hand: &SourceControlMcp<D, P>,
+    request: CallToolRequestParams,
+) -> Result<CallToolResponse, ErrorData> {
+    let started = Instant::now();
+    let name = hand
+        .supported_operations()
+        .find(|name| *name == request.name)
+        .unwrap_or("unknown_tool");
+    let arguments = Value::Object(request.arguments.unwrap_or_default());
+    let (result, policy) = hand.execute_traced(name, arguments, started).await;
+    let reply = match result {
+        Ok(value) => hand.tool_reply(name, value, &policy),
+        Err(error) => hand.error_reply(name, error),
+    };
+    Ok(CallToolResponse::Complete(reply))
+}
+
 impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHandler
     for SourceControlMcp<D, P>
 {
@@ -364,26 +461,27 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
             apply_policy_descriptions(&mut tools, &policy, provider);
         }
         tools.push(workflow::tool());
+        tools.push(unified_help::tool());
         Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let started = Instant::now();
-        let name = self
-            .supported_operations()
-            .find(|name| *name == request.name)
-            .unwrap_or("unknown_tool");
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let (result, policy) = self.execute_traced(name, arguments, started).await;
-        let reply = match result {
-            Ok(value) => self.tool_reply(name, value, &policy),
-            Err(error) => self.error_reply(name, error),
-        };
-        Ok(CallToolResponse::Complete(reply))
+        if request.name.as_ref() == unified_help::TOOL {
+            let response = git_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = git_dispatch(self, request).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

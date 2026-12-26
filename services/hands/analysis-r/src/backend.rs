@@ -110,6 +110,7 @@ impl Backend {
             .await
             .map_err(|_| Failure::Unavailable)?
             .map_err(Failure::from)?;
+        tools.retain(|tool| tool.name.as_ref() != briareus_guidance::help::TOOL);
         Self::validate_catalog(&tools)?;
         for tool in &mut tools {
             Self::normalize_tool(tool);

@@ -75,22 +75,47 @@ export interface GuidanceEntry {
 export interface GuidanceUser { entries: GuidanceEntry[] }
 export interface GuidanceProfile {
   developer: { instructions: string; guide: string; description: string | null }
+  base: GuidanceUser
   user: GuidanceUser
+  max_chars: number
+  base_used: number
+  user_used: number
   tools: Array<{ name: string; operations: string[] }>
 }
+export interface GuidanceToolRow { name: string; base: GuidanceUser; user: GuidanceUser }
+export interface GuidanceToolTable { tools: GuidanceToolRow[]; retired?: GuidanceToolRow[] }
 export interface GuidanceSelection { tool?: string; operation?: string }
-function guidancePath(selection: GuidanceSelection): string {
+function guidanceQuery(selection: GuidanceSelection): string {
   const params = new URLSearchParams()
   if (selection.tool) params.set("tool", selection.tool)
   if (selection.operation) params.set("operation", selection.operation)
-  return "/api/guidance/analysis-g" + (params.size ? "?" + params.toString() : "")
+  return params.size ? "?" + params.toString() : ""
 }
-
+function guidancePath(hand: string, selection: GuidanceSelection, base = false): string {
+  const params = new URLSearchParams()
+  if (selection.tool) params.set("tool", selection.tool)
+  if (selection.operation) params.set("operation", selection.operation)
+  return "/api/guidance/" + encodeURIComponent(hand) + (base ? "/base" : "") + (params.size ? "?" + params.toString() : "")
+}
 export const settingsApi = {
-  analysisGuidance: (selection: GuidanceSelection): Promise<GuidanceProfile> =>
-    request(guidancePath(selection), {}, { notifyErrors: false }),
-  saveAnalysisGuidance: (selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
-    request(guidancePath(selection), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
+  guidanceDefaultSettings: (hand: string): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings/default", {}, { notifyErrors: false }),
+  saveGuidanceDefaultSettings: (hand: string, max_chars: number): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings/default", { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
+  guidanceSettings: (hand: string): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings", {}, { notifyErrors: false }),
+  saveGuidanceSettings: (hand: string, max_chars: number, selection: GuidanceSelection = {}): Promise<{ max_chars: number }> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/settings" + guidanceQuery(selection), { method: "PUT", body: jsonBody({ max_chars }) }, { notifyErrors: false }),
+  deleteRetiredGuidance: (hand: string, target: string, base: boolean): Promise<GuidanceUser> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/tools?" + new URLSearchParams({ target, base: String(base) }), { method: "DELETE" }, { notifyErrors: false }),
+  handGuidanceTools: (hand: string): Promise<GuidanceToolTable> =>
+    request("/api/guidance/" + encodeURIComponent(hand) + "/tools", {}, { notifyErrors: false }),
+  handGuidance: (hand: string, selection: GuidanceSelection): Promise<GuidanceProfile> =>
+    request(guidancePath(hand, selection), {}, { notifyErrors: false }),
+  saveBaseGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
+    request(guidancePath(hand, selection, true), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
+  saveHandGuidance: (hand: string, selection: GuidanceSelection, entries: GuidanceEntry[]): Promise<GuidanceUser> =>
+    request(guidancePath(hand, selection), { method: "PUT", body: jsonBody({ entries }) }, { notifyErrors: false }),
   analysisVocabulary: (): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary"),
   updateAnalysisVocabulary: (payload: AnalysisVocabularyUpdate): Promise<AnalysisVocabularySnapshot> => request("/api/settings/analysis-vocabulary", { method: "PUT", body: jsonBody(payload) }),
   signozPolicy: (): Promise<SignozPolicy> => request("/api/settings/signoz"),

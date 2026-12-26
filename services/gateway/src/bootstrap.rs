@@ -466,12 +466,11 @@ async fn prepare_gateway_security(
     Ok(SecurityServices { auth, identity })
 }
 
-fn gateway_guidance(config: &GatewayConfig) -> Option<briareus_guidance::Authority> {
-    config.private_identity.as_ref().and_then(|private| {
-        briareus_guidance::Authority::new(
-            &private.service_token,
-            &config.directory.environment,
-            "analysis-g",
+fn gateway_guidance_credentials(config: &GatewayConfig) -> Option<(String, String)> {
+    config.private_identity.as_ref().map(|private| {
+        (
+            private.service_token.clone(),
+            config.directory.environment.clone(),
         )
     })
 }
@@ -492,14 +491,14 @@ fn mcp_from_config(
         Option<crate::config::ClickHouseConfig>,
     ),
     telemetry: &GatewayTelemetry,
-    guidance: Option<briareus_guidance::Authority>,
+    guidance: Option<(String, String)>,
 ) -> anyhow::Result<McpGateway> {
     prepare_mcp_services(&config.0, telemetry, config.1, config.2)
         .map(|mcp| mcp.with_guidance(guidance))
 }
 
 async fn prepare_gateway_services(config: GatewayConfig) -> anyhow::Result<GatewayServices> {
-    let guidance = gateway_guidance(&config);
+    let guidance = gateway_guidance_credentials(&config);
     let runtime = config.runtime;
     let proxies = panel_proxies(&runtime)?;
     let telemetry = start_telemetry(config.telemetry).await?;

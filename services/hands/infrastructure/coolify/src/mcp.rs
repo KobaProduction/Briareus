@@ -1,6 +1,7 @@
 //! Native MCP wire boundary; preserve the FastMCP contract without a Python process.
 use crate::{api::CoolifyApi, operations::Operation, variables::Confirmations};
 use axum::{Router, routing::get};
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
 };
@@ -25,7 +26,7 @@ use uuid::Uuid;
 pub const SKILL: &str = include_str!("skills/coolify-deployment-workflow/SKILL.md");
 const SKILL_URI: &str = "skill://coolify-deployment-workflow/SKILL.md";
 const MANIFEST_URI: &str = "skill://coolify-deployment-workflow/_manifest";
-const INSTRUCTIONS: &str = "Before Coolify infrastructure, Compose or deployment tasks, read skill://coolify-deployment-workflow/SKILL.md. Read mandatory source rules for the task, inspect actual resource state and permissions; deployment requests need explicit authorization.";
+const INSTRUCTIONS: &str = "Before Coolify infrastructure, Compose or deployment tasks, call get_help({}) for the bundled workflow. Read mandatory source rules for the task, inspect actual resource state and permissions; deployment requests need explicit authorization.";
 const PROMPT_DESCRIPTION: &str =
     "Load the locally packaged Briareus workflow, independent of external Git.";
 fn catalog() -> Vec<Tool> {
@@ -98,6 +99,7 @@ struct CoolifyHand {
     api: Arc<CoolifyApi<ProviderAccountStore>>,
     telemetry: Telemetry,
     version: String,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 impl CoolifyHand {
     fn new(api: CoolifyApi<ProviderAccountStore>, telemetry: Telemetry) -> Self {
@@ -105,6 +107,7 @@ impl CoolifyHand {
             api: Arc::new(api),
             telemetry,
             version: version(),
+            user_guidance: None,
         }
     }
 }
@@ -152,6 +155,29 @@ fn tool_reply(op: &Operation, name: &str, result: Result<Value, HandError>) -> C
     CallToolResponse::Complete(reply)
 }
 
+async fn coolify_help(
+    hand: &CoolifyHand,
+    args: serde_json::Map<String, Value>,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let response = unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: SKILL_URI,
+            markdown: SKILL,
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &catalog(),
+    )
+    .await?;
+    Ok(CallToolResponse::Complete(CallToolResult::structured(
+        response,
+    )))
+}
+
 impl ServerHandler for CoolifyHand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -170,7 +196,12 @@ impl ServerHandler for CoolifyHand {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(catalog()))
+        Ok(ListToolsResult::with_all_items(
+            catalog()
+                .into_iter()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
+        ))
     }
     async fn list_skills(
         &self,
@@ -254,11 +285,15 @@ impl ServerHandler for CoolifyHand {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            return coolify_help(self, request.arguments.unwrap_or_default(), &context).await;
+        }
         let started = Instant::now();
         let name = request.name.as_ref();
-        let args = Value::Object(request.arguments.unwrap_or_default());
+        let arguments = request.arguments.unwrap_or_default();
+        let args = Value::Object(arguments.clone());
         let op = match Operation::parse(name, args) {
             Ok(op) => op,
             Err(error) => return Ok(rejected_tool_call(&self.telemetry, name, error, started)),
@@ -267,7 +302,9 @@ impl ServerHandler for CoolifyHand {
             .telemetry
             .instrument_tool("coolify", name, started, op.execute(&self.api))
             .await;
-        Ok(tool_reply(&op, name, result))
+        let mut response = tool_reply(&op, name, result);
+        briareus_guidance::apply_owner_hints!(self, &context, name, &arguments, &mut response);
+        Ok(response)
     }
 }
 const DEFAULT_PORT: u16 = 8000;
@@ -405,6 +442,61 @@ async fn start_telemetry() -> anyhow::Result<Telemetry> {
     Ok(tokio::task::spawn_blocking(move || Telemetry::start(config)).await??)
 }
 
+async fn coolify_admin(
+    token: &str,
+) -> anyhow::Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let tools = catalog()
+        .into_iter()
+        .map(|tool| briareus_guidance::help::choice(&tool))
+        .collect();
+    let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "coolify_hand",
+        &token,
+        INSTRUCTIONS,
+        SKILL,
+        tools,
+    )
+    .await?;
+    Ok(guidance)
+}
+
+async fn attach_guidance(
+    hand: CoolifyHand,
+    token: &str,
+) -> anyhow::Result<(CoolifyHand, Option<briareus_guidance::admin::GuidanceAdmin>)> {
+    let guidance = coolify_admin(token).await?;
+    let mut hand = hand;
+    if let Some(admin) = &guidance {
+        let authority = Authority::new(
+            &token,
+            &env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+            "coolify",
+        )
+        .ok_or_else(|| anyhow::anyhow!("Coolify guidance authority unavailable"))?;
+        hand.user_guidance = Some((admin.repository.clone(), authority));
+    }
+    Ok((hand, guidance))
+}
+
+fn coolify_app(
+    hand: CoolifyHand,
+    owner_management: axum::Router,
+    guidance: Option<briareus_guidance::admin::GuidanceAdmin>,
+) -> axum::Router {
+    let app = router(
+        hand,
+        private_settings(),
+        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
+    )
+    .merge(owner_management);
+    let app = if let Some(admin) = guidance {
+        app.merge(admin.router("/internal/coolify/v1/guidance"))
+    } else {
+        app
+    };
+    app
+}
+
 pub async fn run() -> anyhow::Result<()> {
     // All credentials and owner accounts must come from the configured authority.
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
@@ -414,12 +506,9 @@ pub async fn run() -> anyhow::Result<()> {
     let cache_entries = configured_http_cache_capacity(capacity.as_deref())?;
     let api = CoolifyApi::new(directory, cache_entries, configured_confirmations()?);
     let telemetry = start_telemetry().await?;
-    let app = router(
-        CoolifyHand::new(api, telemetry.clone()),
-        private_settings(),
-        env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
-    )
-    .merge(owner_management);
+    let hand = CoolifyHand::new(api, telemetry.clone());
+    let (hand, guidance) = attach_guidance(hand, &token).await?;
+    let app = coolify_app(hand, owner_management, guidance);
     serve_registered(app).await?;
     let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
     Ok(())

@@ -1,5 +1,5 @@
-mod analysis_guidance;
 mod analysis_vocabulary;
+mod hand_guidance;
 
 use crate::{
     admin::{AdminState, ApiError},
@@ -189,12 +189,36 @@ struct Payload {
     gitlab_commit_identity: Option<CommitIdentity>,
     reverse_idle_timeout_seconds: AnalysisIdleSeconds,
 }
-pub fn routes() -> Router<AdminState> {
+fn guidance_settings_routes() -> Router<AdminState> {
     Router::new()
         .route(
-            "/admin/api/guidance/analysis-g",
-            get(analysis_guidance::read).put(analysis_guidance::update),
+            "/admin/api/guidance/{hand}/settings/default",
+            get(hand_guidance::read_default_limit).put(hand_guidance::update_default_limit),
         )
+        .route(
+            "/admin/api/guidance/{hand}/settings",
+            get(hand_guidance::read_settings).put(hand_guidance::update_settings),
+        )
+}
+
+fn guidance_routes() -> Router<AdminState> {
+    guidance_settings_routes()
+        .route(
+            "/admin/api/guidance/{hand}/tools",
+            get(hand_guidance::read_tools).delete(hand_guidance::delete_retired),
+        )
+        .route(
+            "/admin/api/guidance/{hand}/base",
+            axum::routing::put(hand_guidance::update_base),
+        )
+        .route(
+            "/admin/api/guidance/{hand}",
+            get(hand_guidance::read).put(hand_guidance::update),
+        )
+}
+
+pub fn routes() -> Router<AdminState> {
+    guidance_routes()
         .route("/admin/api/settings", get(settings).put(update))
         .route(
             "/admin/api/settings/grafana",

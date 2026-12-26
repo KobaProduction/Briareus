@@ -2,6 +2,8 @@
 # Compile only the Rust adapter; the engine is a separate application.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
+COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml

@@ -24,10 +24,10 @@ fn typed<T: serde::de::DeserializeOwned>(v: Value) -> T {
 pub fn instructions(provider: Provider) -> &'static str {
     match provider {
         Provider::GitHub => {
-            "Use skill://github-repository-workflow/SKILL.md for repository discovery, checkout, review and publishing. Check accounts and existing Server projects first. Prefer direct push to main when permitted; use PR only on confirmed block or request. Use canonical projects/<repo>, never projects/<task>/repo."
+            "Call get_help({}) for GitHub repository discovery, checkout, review and publishing guidance. Check accounts and existing Server projects first. Prefer direct push to main when permitted; use PR only on confirmed block or request. Use canonical projects/<repo>, never projects/<task>/repo."
         }
         Provider::GitLab => {
-            "Use skill://gitlab-repository-workflow/SKILL.md for GitLab project discovery, checkout, review and publishing. Check account access and existing Server projects. Prefer direct push to main when permitted; use MR only on confirmed block or request. Use canonical projects/<repo>, never dated or duplicate clones."
+            "Call get_help({}) for GitLab project discovery, checkout, review and publishing guidance. Check account access and existing Server projects. Prefer direct push to main when permitted; use MR only on confirmed block or request. Use canonical projects/<repo>, never dated or duplicate clones."
         }
     }
 }

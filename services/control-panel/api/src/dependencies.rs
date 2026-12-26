@@ -353,6 +353,15 @@ impl Hands {
         }
     }
 
+    /// Only catalogued, currently connected Hands may receive private guidance calls.
+    pub async fn guidance_origin(&self, id: &str) -> Option<String> {
+        let identity = self.directory.known.iter().find(|entry| entry.id == id)?;
+        if !self.directory.connected(id).await {
+            return None;
+        }
+        Some(identity.internal_origin())
+    }
+
     pub async fn connected(&self, id: &str) -> bool {
         self.directory.connected(id).await
     }

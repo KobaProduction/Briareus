@@ -1,4 +1,5 @@
 //! MCP facade preserving the existing Analyzer-R tool catalog and payloads.
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use std::time::Instant;
 
 use briareus_hand_core::{DiagnosticPolicy, HandError, Telemetry, ToolOutcome};
@@ -17,6 +18,7 @@ use crate::backend::{Backend, Failure, OPEN_FILE_REQUIRED};
 pub struct Analyzer {
     pub backend: Backend,
     pub telemetry: Telemetry,
+    pub user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 impl Analyzer {
@@ -124,10 +126,70 @@ impl Analyzer {
     }
 }
 
+async fn help_tools(hand: &Analyzer, empty: bool) -> Result<Vec<rmcp::model::Tool>, ErrorData> {
+    let tools = if empty {
+        Vec::new()
+    } else {
+        hand.backend
+            .tools()
+            .await
+            .map_err(Failure::into_mcp)?
+            .to_vec()
+    };
+    Ok(tools)
+}
+
+async fn get_help(
+    hand: &Analyzer,
+    args: serde_json::Map<String, serde_json::Value>,
+    context: &RequestContext<RoleServer>,
+) -> Result<serde_json::Value, ErrorData> {
+    let tools = help_tools(hand, args.is_empty()).await?;
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://analysis-r/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &tools,
+    )
+    .await
+}
+
 impl ServerHandler for Analyzer {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://analysis-r/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            guide.resource(),
+        ]))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://analysis-r/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        };
+        Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("analysis-r", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Call get_help without arguments for the bundled Hand guide; use get_help with a published tool name for its schema. Developer guidance is read-only. User guidance is available only to verified callers when supported.")
     }
 
     async fn list_tools(
@@ -140,15 +202,26 @@ impl ServerHandler for Analyzer {
                 .tools()
                 .await
                 .map_err(Failure::into_mcp)?
-                .to_vec(),
+                .iter()
+                .cloned()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
         ))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response = get_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
+        let arguments = request.arguments.clone().unwrap_or_default();
         let started = Instant::now();
         let (tool, result) = self.forward(request).await;
         let local_rejected = Self::local_rejection(&result);
@@ -156,7 +229,9 @@ impl ServerHandler for Analyzer {
             Ok(result) => result,
             Err(error) => error.into_tool_result(),
         };
-        Ok(self.complete_response(&tool, started, result, local_rejected))
+        let mut response = self.complete_response(&tool, started, result, local_rejected);
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

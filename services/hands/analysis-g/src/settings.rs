@@ -87,19 +87,52 @@ async fn prepare_postgres(pool: &PgPool, initial: VocabularyMode) -> anyhow::Res
     sqlx::query("SELECT pg_advisory_xact_lock(1831647271, 736592)")
         .execute(&mut *tx)
         .await?;
-    let exists: bool = sqlx::query_scalar("SELECT to_regnamespace('analysis_g') IS NOT NULL")
-        .fetch_one(&mut *tx)
-        .await?;
+    let exists = schema_exists(&mut tx).await?;
     if exists {
         validate_existing(&mut tx).await?;
     } else {
         create_schema(&mut tx, initial).await?;
     }
-    crate::guidance::prepare(&mut tx).await?;
+    crate::guidance::prepare(&mut tx, pool).await?;
     if exists {
         migrate_existing(&mut tx).await?;
     }
+    migrate_legacy_guidance(&mut tx).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn schema_exists(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> anyhow::Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT to_regnamespace('analysis_g') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await?,
+    )
+}
+
+const MIGRATE_LEGACY_GUIDANCE: &str = "DO $migration$ BEGIN
+           IF to_regclass('analysis_g.guidance') IS NOT NULL THEN
+             INSERT INTO analysis_g.agent_guidance(owner_key,target,entries)
+             SELECT owner_key,CASE WHEN target='*' THEN '' ELSE target END,entries
+             FROM analysis_g.guidance ORDER BY target='*'
+             ON CONFLICT(owner_key,target) DO NOTHING;
+           END IF;
+           IF to_regclass('analysis_g.guidance_audit') IS NOT NULL THEN
+             INSERT INTO analysis_g.agent_guidance_events(changed_at,owner_key,target,entry_count)
+             SELECT changed_at,owner_key,CASE WHEN target='*' THEN '' ELSE target END,entry_count
+             FROM analysis_g.guidance_audit ORDER BY event_id;
+           END IF;
+         END $migration$;
+         DROP TABLE IF EXISTS analysis_g.guidance_audit;
+         DROP TABLE IF EXISTS analysis_g.guidance;";
+async fn migrate_legacy_guidance(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> anyhow::Result<()> {
+    // Copy before retiring the old tables in the same transaction. An existing
+    // entry in the new store always wins, including an explicit empty list.
+    sqlx::raw_sql(MIGRATE_LEGACY_GUIDANCE)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -144,8 +177,6 @@ async fn migrate_existing(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> any
     if version == 1 {
         sqlx::raw_sql(
             "ALTER TABLE analysis_g.public_vocabulary DROP COLUMN IF EXISTS revision;
-             ALTER TABLE analysis_g.guidance DROP COLUMN IF EXISTS revision;
-             ALTER TABLE analysis_g.guidance_audit DROP COLUMN IF EXISTS revision;
              UPDATE analysis_g.schema_version SET version=2 WHERE version=1;",
         )
         .execute(&mut **tx)

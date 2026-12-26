@@ -665,3 +665,65 @@ mutations made through this workbench only; it is not an authoritative
 cross-client dirty-state indicator. Native write policy and durable save
 remain with Ghidra. Browser/real-provider round-trip acceptance is required
 before treating this editor as production-ready.
+
+### MCP Hand guidance editor
+
+Each MCP Hand page has a shared Instructions tab alongside its owner tabs
+(e.g. GitHub/GitLab Accounts and Parameters). The shared slot renders the
+Base/User prompt editor in the selected Hand context, never in global Settings. Base prompts are editable by users with authenticated server
+access; personal prompts and hints are account-bound and saved through the
+owner-specific authenticated API. Only enabled help prompts consume a per-target character budget, inherited
+from a PostgreSQL-backed default (200 characters) unless overridden. Unsaved changes must
+be confirmed before switching Hands.
+
+Guidance entries have distinct semantics: `prompt` contributes to the text
+returned by `get_help`, while `hint` is attached to matching tools. The
+selection uses the published tool name and optional `operation` variant;
+entries scoped to the whole Hand apply to all its tools. `get_help` returns
+hints separately from instruction text. Tool-call responses include matching
+hints in MCP `_meta["briareus.guidance.hints"]`, leaving the actual tool
+content and structured result unchanged. Clients that discard MCP `_meta`
+will not display these call hints; `get_help` remains available for them.
+Hints are advisory data, never a permission, policy or tool execution rule.
+A guidance lookup failure must not turn a completed tool operation into an
+error; call-side hint delivery is best-effort.
+
+The tool Help and Hints views use a single authenticated `GET /api/guidance/{hand}/tools`
+request to retrieve the current published tool catalog with base and caller-owned
+personal snapshots. The owner reads both layers in batches; the Control Panel
+only forwards the authenticated request and never assembles cross-Hand data.
+Desktop displays an expanded three-column preview table, while narrow screens
+use per-tool cards. Cells show a short plain-text Markdown excerpt or an em dash
+for empty prompts; the pencil opens the existing Markdown modal. Saved changes
+update the corresponding table row without refetching every tool.
+
+Guidance is now presented as three scopes within the shared Instructions tab:
+**Help** (the root `get_help` guide), **Tool help** (additional `get_help`
+content for a selected published tool), and **Hints** (advisory metadata on
+matching MCP calls). `get_help` itself is not a configurable tool row; it
+remains a built-in MCP read-only utility. When the published catalog declares
+operations, the editor also offers a selector for operation-specific entries.
+Editing a prompt preserves the hints on the same target and vice versa.
+
+A newly published tool starts with a generated base prompt and hint until
+someone saves its base layer. An explicitly empty layer stays empty. Saved
+entries for missing tools and operations remain visible separately. They become
+active again if the same storage key returns. Deleting a retired layer requires
+confirmation and preserves the other layer and other users’ personal entries.
+
+The shared PostgreSQL configuration now supplies a **200-character default**
+for each help target, and owner-specific target overrides can be set independently
+(e.g. 8000 for root `get_help`, 500 for a tool). Only enabled `prompt` text
+counts toward this limit; hints do not consume the help budget. The default
+setting and per-target overrides are distinct durable values, and existing
+legacy configuration remains stored. Existing over-budget rows are not erased;
+operators must raise their target override before updating them. The MCP
+response `_meta["briareus.guidance.hints"]` has explicit `base` and `user`
+arrays. The UI shows the default and root override on Help, and an override
+control for the selected Tool help target, not on Hints.
+
+MCP hint metadata also includes `effective`: the ordered hints after applying
+case-insensitive name overrides from the personal layer to the base layer.
+The original `base` and `user` arrays remain available for provenance.
+The effective hints are advisory; they never override Hand authorization or
+execution policies.

@@ -508,6 +508,7 @@ async fn mcp_fixture_handler(engine: Engine) -> briareus_ghidra::mcp::Ghidra {
         session_settings: None,
         jobs: None,
         telemetry: mcp_fixture_telemetry(),
+        user_guidance: None,
     }
 }
 

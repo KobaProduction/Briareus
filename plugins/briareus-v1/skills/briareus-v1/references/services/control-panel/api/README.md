@@ -234,3 +234,16 @@ family/operation names are selected using its owner diagnostics mode.
 No native project data is persisted by the Panel. The integration fixture
 covers successful routing in both vocabulary modes and invalid input; it
 is not evidence of live Ghidra write/readback or authorization acceptance.
+
+### Hand guidance administration
+
+`GET|PUT /api/guidance/{hand}` is the authenticated, catalog-scoped Panel proxy
+for each Hand’s private guidance API, including `/base` prompt writes and `/settings` shared-budget reads/writes. The Hand owns
+the schema, shared Base prompts, packaged guide, tool selection and personal User data; the Panel forwards a verified user key,
+not browser-supplied identity. The Panel is not required for MCP `get_help`.
+
+`GET /api/guidance/{hand}/tools` includes the live catalog and retired entries
+for the shared layer and the signed-in user. To remove an obsolete layer, use
+`DELETE /api/guidance/{hand}/tools?target={encoded_key}&base=false` for personal
+entries or `base=true` for shared entries. The Hand rechecks the catalog and
+rejects active targets and the Hand-wide profile.

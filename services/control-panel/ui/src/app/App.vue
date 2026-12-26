@@ -46,6 +46,7 @@ import { discardConfirmations } from "@/shared/ui/confirmation"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import ToastHost from "@/shared/notifications/ToastHost.vue"
 import { useServiceCatalog } from "@/shared/services/store"
+import ServicePageTabs from "@/pages/services/ServicePageTabs.vue"
 import { serverSectionForRoute, serviceForRoute } from "@/shared/services/catalog"
 import { navigation } from "@/shared/navigation/router"
 import { coreRouteForPath, coreRoutes } from "@/shared/navigation/routes"
@@ -192,7 +193,7 @@ const selectedService = computed(() =>
     : undefined,
 )
 const serviceAvailable = computed(
-  () => !selectedServiceId.value || selectedService.value?.connected === true,
+  () => !selectedServiceId.value || selectedService.value?.connected === true || (import.meta.env.DEV && Boolean(import.meta.env.VITE_CONTROL_PANEL_DEV_BACKEND)),
 )
 const current = computed(() => {
   if (selectedServiceId.value) {
@@ -487,12 +488,10 @@ onBeforeUnmount(() => {
         {{ t("app.gatewayUnavailable") }} · {{ error }}
       </div>
       <div class="app-content mx-auto max-w-[1600px] p-2.5 sm:p-3 lg:p-4">
-        <component
-          v-if="serviceAvailable"
-          :is="current.component"
-          :key="current.id"
-          v-bind="current.props"
-        />
+        <ServicePageTabs v-if="selectedServiceId && serviceAvailable" :key="selectedServiceId" :hand="selectedServiceId">
+          <component :is="current.component" :key="current.id" v-bind="current.props" />
+        </ServicePageTabs>
+        <component v-else-if="serviceAvailable" :is="current.component" :key="current.id" v-bind="current.props" />
         <div v-else class="space-y-4">
           <p
             role="status"

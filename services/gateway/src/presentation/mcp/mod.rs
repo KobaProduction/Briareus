@@ -240,7 +240,7 @@ pub struct McpGateway {
     audit_telemetry: GatewayTelemetry,
     audit_journal: AuditJournal,
     details: detail::DetailStore,
-    guidance: Option<briareus_guidance::Authority>,
+    guidance: Option<(Arc<str>, Arc<str>)>,
 }
 
 fn failure(status: StatusCode, reason: ProxyFailure) -> Response {
@@ -668,8 +668,8 @@ impl McpGateway {
         })
     }
 
-    pub(crate) fn with_guidance(mut self, signer: Option<briareus_guidance::Authority>) -> Self {
-        self.guidance = signer;
+    pub(crate) fn with_guidance(mut self, credentials: Option<(String, String)>) -> Self {
+        self.guidance = credentials.map(|(token, environment)| (token.into(), environment.into()));
         self
     }
 
@@ -679,13 +679,12 @@ impl McpGateway {
         service: &str,
         method: &Method,
     ) -> Option<header::HeaderValue> {
-        if service != "analysis-g" || *method != Method::POST {
+        if *method != Method::POST {
             return None;
         }
-        let proof = self
-            .guidance
-            .as_ref()?
-            .issue(&principal.subject, principal.expires_at)?;
+        let (secret, environment) = self.guidance.as_ref()?;
+        let signer = briareus_guidance::Authority::new(secret, environment, service)?;
+        let proof = signer.issue(&principal.subject, principal.expires_at)?;
         let mut header = header::HeaderValue::from_str(&proof).ok()?;
         header.set_sensitive(true);
         Some(header)

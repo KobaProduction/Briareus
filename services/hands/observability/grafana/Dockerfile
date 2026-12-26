@@ -5,6 +5,8 @@ WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config && rm -rf /var/lib/apt/lists/*
 COPY contracts/grafana/Cargo.toml contracts/grafana/Cargo.toml
 COPY contracts/grafana/src/ contracts/grafana/src/
+COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
+COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/tool-permissions/Cargo.toml shared/tool-permissions/Cargo.toml
 COPY shared/tool-permissions/src/ shared/tool-permissions/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml

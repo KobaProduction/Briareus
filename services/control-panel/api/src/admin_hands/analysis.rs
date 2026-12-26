@@ -93,20 +93,52 @@ async fn active_project_contents(
     s: &AdminState,
     id: &str,
     folder: &str,
-) -> Result<(Value, Value), ApiError> {
-    let (files, programs) = tokio::try_join!(
-        s.hands.call(
+) -> (Value, Value, Vec<&'static str>) {
+    // Native operations on a single project worker are dispatched sequentially.
+    let (files, file_warning) = read_project_files(s, id, folder).await;
+    let (programs, program_warning) = read_active_programs(s, id).await;
+    let warnings = [file_warning, program_warning]
+        .into_iter()
+        .flatten()
+        .collect();
+    (files, programs, warnings)
+}
+
+async fn read_project_files(
+    s: &AdminState,
+    id: &str,
+    folder: &str,
+) -> (Value, Option<&'static str>) {
+    let result = s
+        .hands
+        .call(
             "analysis-g",
             "project_read",
-            json!({"operation":"list_project_files","project_id":id,"folder":folder})
+            json!({"operation":"list_project_files","project_id":id,"folder":folder}),
+        )
+        .await;
+    match result.ok().and_then(|v| object(v).ok()) {
+        Some(value) => (value, None),
+        None => (
+            json!({"files":[],"folders":[]}),
+            Some("project_files_unavailable"),
         ),
-        s.hands.call(
+    }
+}
+
+async fn read_active_programs(s: &AdminState, id: &str) -> (Value, Option<&'static str>) {
+    let result = s
+        .hands
+        .call(
             "analysis-g",
             "program_read",
-            json!({"operation":"list_active_programs","project_id":id})
+            json!({"operation":"list_active_programs","project_id":id}),
         )
-    )?;
-    Ok((object(files)?, project_programs(programs)?))
+        .await;
+    match result.ok().and_then(|v| project_programs(v).ok()) {
+        Some(value) => (value, None),
+        None => (json!([]), Some("programs_unavailable")),
+    }
 }
 
 async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
@@ -128,13 +160,13 @@ async fn project(
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
     let session = project_session(&s, &id).await?;
-    let (files, programs) = if session["session"] == "active" {
-        active_project_contents(&s, &id, &q.folder).await?
+    let (files, programs, warnings) = if session["session"] == "active" {
+        active_project_contents(&s, &id, &q.folder).await
     } else {
-        (json!({}), json!([]))
+        (json!({}), json!([]), Vec::new())
     };
     Ok(Json(
-        json!({"session":session,"files":files,"programs":programs,"folder":q.folder}),
+        json!({"session":session,"files":files,"programs":programs,"folder":q.folder,"warnings":warnings}),
     ))
 }
 

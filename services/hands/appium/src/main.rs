@@ -27,21 +27,79 @@ fn flag(key: &str, fallback: bool) -> Result<bool, Error> {
 }
 type RuntimeError = Box<dyn std::error::Error>;
 
+async fn load_admin(
+    token: &str,
+) -> Result<Option<briareus_guidance::admin::GuidanceAdmin>, RuntimeError> {
+    let tools = briareus_appium::mcp::mobile_tool_catalog()
+        .iter()
+        .map(briareus_guidance::help::choice)
+        .collect();
+    briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "appium_hand",
+        token,
+        "Call get_help for Appium guidance.",
+        include_str!("SKILL.md"),
+        tools,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+async fn prepare_guidance(
+    token: &str,
+) -> Result<
+    Option<(
+        briareus_guidance::storage::GuidanceRepository,
+        briareus_guidance::Authority,
+        Router,
+    )>,
+    RuntimeError,
+> {
+    let Some(admin) = load_admin(token).await? else {
+        return Ok(None);
+    };
+    let authority = briareus_guidance::Authority::new(
+        token,
+        &read("DEPLOYMENT_ENVIRONMENT", "local"),
+        "appium",
+    )
+    .ok_or(Error::Configuration)?;
+    Ok(Some((
+        admin.repository.clone(),
+        authority,
+        admin.router("/internal/appium/v1/guidance"),
+    )))
+}
+
+fn sessions_for(
+    registry: &RegistryStore,
+    profiles: Profiles,
+) -> Result<Arc<Sessions<HttpFactory>>, RuntimeError> {
+    let path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
+    Ok(Arc::new(
+        Sessions::with_state_file(profiles, HttpFactory, PathBuf::from(path))?
+            .with_probe_registry(registry.clone()),
+    ))
+}
+
 async fn hand_services() -> Result<(Mobile<HttpFactory>, Router), RuntimeError> {
     let (registry, snapshot) = RegistryStore::from_env()
         .await
         .map_err(|_| Error::Configuration)?;
     let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
-    let path = env::var_os("APPIUM_STATE_PATH").ok_or(Error::Configuration)?;
-    let sessions = Arc::new(
-        Sessions::with_state_file(profiles, HttpFactory, PathBuf::from(path))?
-            .with_probe_registry(registry.clone()),
-    );
+    let sessions = sessions_for(&registry, profiles)?;
     let token = env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?;
+    let guidance = prepare_guidance(&token).await?;
     let management = Management::new(registry, sessions.clone())
         .router(&token)
         .map_err(|_| Error::Configuration)?;
-    Ok((Mobile::from_shared(sessions), management))
+    Ok(match guidance {
+        Some((repository, authority, admin)) => (
+            Mobile::from_shared(sessions).with_guidance(repository, authority),
+            management.merge(admin),
+        ),
+        None => (Mobile::from_shared(sessions), management),
+    })
 }
 
 async fn listener() -> Result<tokio::net::TcpListener, RuntimeError> {

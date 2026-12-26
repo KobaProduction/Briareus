@@ -1,7 +1,7 @@
 import { request, jsonBody } from "./transport"
 
 export interface AnalysisState { overview: Record<string, unknown>; meta: Record<string, unknown> }
-export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string }
+export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[] }
 
 export const analysisApi = {
   analysis: (): Promise<AnalysisState> => request("/api/analysis"),

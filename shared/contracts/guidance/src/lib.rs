@@ -2,7 +2,12 @@
 //! or raw user identifier is sent to the Hand. Construct only after admission.
 #[cfg(feature = "mcp")]
 pub mod help;
+pub mod budget;
 pub mod instructions;
+#[cfg(feature = "admin")]
+pub mod admin;
+#[cfg(feature = "postgres")]
+pub mod storage;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};

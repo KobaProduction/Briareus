@@ -85,14 +85,29 @@ const FORWARDING_NEW: &str =
 const FORWARDING_RESULT: &str =
     r#"{ "jsonrpc":"2.0", "id":2,"result":{"resultType":"complete","unknown":"preserved"}}"#;
 
+async fn assert_guidance_proof(gateway: &McpGateway, url: &str, name: &str) {
+    let user = principal("alice", "fixture", 60);
+    let mut req = request(Method::POST, None, FORWARDING_INIT);
+    req.headers_mut().insert(
+        briareus_guidance::HEADER,
+        header::HeaderValue::from_static("forged"),
+    );
+    let service = ServiceIdentity::new(name, "Fixture", "svc").unwrap();
+    let response = gateway.handle(service, url.to_owned(), &user, req).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    let proof = std::str::from_utf8(&body).unwrap();
+    assert!(!proof.contains("alice"));
+    let authority = briareus_guidance::Authority::new("fixture-token", "fixture", name).unwrap();
+    assert!(authority.verify(proof).is_some());
+}
+
 #[tokio::test]
 async fn guidance_headers_only_reach_opted_in_hand_and_ignore_client_claims() {
-    let signer =
-        briareus_guidance::Authority::new("fixture-token", "fixture", "analysis-g").unwrap();
     let journal = TestJournalDir::new();
     let gateway = McpGateway::new(journal.path(), journal::MAX_BYTES)
         .unwrap()
-        .with_guidance(Some(signer.clone()));
+        .with_guidance(Some(("fixture-token".into(), "fixture".into())));
     let app = Router::new().route(
         "/mcp",
         any(|headers: HeaderMap| async move {
@@ -104,23 +119,7 @@ async fn guidance_headers_only_reach_opted_in_hand_and_ignore_client_claims() {
     );
     let (url, server) = server(app).await;
     for name in ["github", "analysis-g"] {
-        let user = principal("alice", "fixture", 60);
-        let mut req = request(Method::POST, None, FORWARDING_INIT);
-        req.headers_mut().insert(
-            briareus_guidance::HEADER,
-            header::HeaderValue::from_static("forged"),
-        );
-        let service = ServiceIdentity::new(name, "Fixture", "svc").unwrap();
-        let response = gateway.handle(service, url.clone(), &user, req).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        if name == "github" {
-            assert!(body.is_empty());
-        } else {
-            let proof = std::str::from_utf8(&body).unwrap();
-            assert!(!proof.contains("alice"));
-            assert!(signer.verify(proof).is_some());
-        }
+        assert_guidance_proof(&gateway, &url, name).await;
     }
     server.abort();
 }

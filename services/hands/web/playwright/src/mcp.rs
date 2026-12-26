@@ -10,6 +10,7 @@ use crate::{
     sessions::{SessionError, Sessions},
     tabs::TabError,
 };
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use briareus_hand_core::{HandError, PlaywrightFlowRecord, Telemetry, ToolOutcome};
 use rmcp::{
     ErrorData, ServerHandler,
@@ -25,6 +26,7 @@ pub struct Hand {
     pub browser: Browser,
     pub sessions: Option<Sessions>,
     pub telemetry: Telemetry,
+    pub user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 pub fn catalog() -> Vec<Tool> {
     serde_json::from_str(include_str!("tools.json")).expect("captured Playwright tool catalog")
@@ -1114,6 +1116,49 @@ fn apply_catalog_guidance(tools: &mut [Tool], guidance: &str) {
     }
 }
 
+async fn playwright_help(
+    hand: &Hand,
+    args: serde_json::Map<String, Value>,
+    context: &RequestContext<RoleServer>,
+) -> std::result::Result<Value, ErrorData> {
+    let mut tools = catalog();
+    let guidance = hand.guidance().await;
+    apply_catalog_guidance(&mut tools, &guidance);
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://playwright/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &tools,
+    )
+    .await
+}
+
+impl Hand {
+    async fn run_tool_worker(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> std::result::Result<CallToolResponse, ErrorData> {
+        let owner = self.clone();
+        let worker_context = context.clone();
+        tokio::spawn(async move {
+            if request.name.as_ref() == "browser_session_create" {
+                owner.create_via_mcp(request, worker_context).await
+            } else {
+                owner.execute(request).await
+            }
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
+    }
+}
+
 impl ServerHandler for Hand {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -1124,6 +1169,7 @@ impl ServerHandler for Hand {
                 .build(),
         )
         .with_server_info(Implementation::new("playwright", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Call get_help without arguments for the bundled Hand guide; use get_help with a published tool name for its schema. Developer guidance is read-only. User guidance is available only to verified callers when supported.")
     }
     async fn list_tools(
         &self,
@@ -1134,6 +1180,7 @@ impl ServerHandler for Hand {
         let guidance = self.guidance().await;
         apply_catalog_guidance(&mut tools, &guidance);
         self.record_catalog_discovery();
+        tools.push(unified_help::tool());
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn list_resources(
@@ -1197,16 +1244,19 @@ impl ServerHandler for Hand {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let owner = self.clone();
-        tokio::spawn(async move {
-            if request.name.as_ref() == "browser_session_create" {
-                owner.create_via_mcp(request, context).await
-            } else {
-                owner.execute(request).await
-            }
-        })
-        .await
-        .map_err(|_| ErrorData::internal_error("browser operation worker stopped", None))
+        if request.name.as_ref() == unified_help::TOOL {
+            let response =
+                playwright_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let mut response = self.run_tool_worker(request, context.clone()).await?;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 

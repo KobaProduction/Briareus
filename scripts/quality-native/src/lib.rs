@@ -505,7 +505,53 @@ fn project_artifact_checks(root: &Path) -> Result<()> {
     cargo(root, "run", compose, &["--", "--validate"])
 }
 
+fn postgres_fixture_bin() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("BRIAREUS_TEST_PG_BIN_DIR") {
+        return postgres_fixture_tools(PathBuf::from(path));
+    }
+    let output = Command::new("pg_config").arg("--bindir").output()
+        .context("Full suite requires disposable PostgreSQL tools: install PostgreSQL server/client or set BRIAREUS_TEST_PG_BIN_DIR to their bin directory")?;
+    ensure!(
+        output.status.success(),
+        "pg_config --bindir failed; set BRIAREUS_TEST_PG_BIN_DIR"
+    );
+    postgres_fixture_tools(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
+}
+
+fn postgres_fixture_tools(bin: PathBuf) -> Result<PathBuf> {
+    ensure!(
+        bin.is_absolute(),
+        "BRIAREUS_TEST_PG_BIN_DIR must be absolute"
+    );
+    for tool in ["initdb", "pg_ctl", "postgres", "psql"] {
+        check_postgres_fixture_tool(&bin.join(tool), tool)?;
+    }
+    Ok(bin)
+}
+
+fn check_postgres_fixture_tool(file: &Path, tool: &str) -> Result<()> {
+    ensure!(
+        file.is_file(),
+        "Disposable PostgreSQL fixture requires {} (missing {}). Install PostgreSQL server/client or set BRIAREUS_TEST_PG_BIN_DIR",
+        tool,
+        file.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            file.metadata()?.permissions().mode() & 0o111 != 0,
+            "Disposable PostgreSQL tool is not executable: {}",
+            file.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn full_tests(root: &Path, backend: Backend) -> Result<()> {
+    // Gateway native relay needs disposable PostgreSQL in every database mode.
+    // Fail before expensive builds rather than during the final runtime test.
+    let _pg_bin = postgres_fixture_bin()?;
     project_artifact_checks(root)?;
     native_runtime_contracts(root)?;
     // Shared Deny/Ask/Allow admission applies independently of provider rules.

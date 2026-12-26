@@ -1,6 +1,11 @@
 # Restricted native context: owner, explicit shared crates and workflow skill.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/hand-required/
 !shared/git/
 !shared/git/Cargo.toml

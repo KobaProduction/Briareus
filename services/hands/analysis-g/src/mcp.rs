@@ -21,7 +21,7 @@ use crate::{
     vocabulary::VocabularyMode,
 };
 
-pub(crate) const INSTRUCTIONS: &str = "Call get_help without arguments before using Analyzer-G. Use get_help with a tool and optional operation for exact inputs. Personal preferences are advisory. Only the Control Panel can edit them. Skill resource: skill://analyzer-g/SKILL.md.";
+pub(crate) const INSTRUCTIONS: &str = "Call get_help() first. Pass tool and optional operation for inputs and hints. Personal guidance is advisory.";
 pub(crate) const GUIDE: help::Guide = help::Guide {
     uri: "skill://analyzer-g/SKILL.md",
     markdown: include_str!("guidance/SKILL.md"),
@@ -213,10 +213,14 @@ impl Analyzer {
         let actor = self.guidance.actor(ctx)?;
         let query = crate::guidance::Query::parse(catalog, name, args.clone())?;
         let result = GUIDE.resolve(&query.selectors, |tool, op| catalog.help_for(tool, op))?;
-        let result = match actor {
-            Some(actor) => self.guidance.apply(&actor, query, result).await?,
+        let result = match actor.as_ref() {
+            Some(actor) => self.guidance.apply(actor, query.clone(), result).await?,
             None => result,
         };
+        let result = self
+            .guidance
+            .combine_help(actor.as_ref(), &query, result)
+            .await?;
         Ok(Some(CallToolResult::structured(result)))
     }
 
@@ -417,6 +421,54 @@ fn remove_internal_outcome_metadata(result: &mut CallToolResult) {
     }
 }
 
+impl Analyzer {
+    async fn annotate_hints(
+        &self,
+        name: &str,
+        arguments: &serde_json::Map<String, Value>,
+        context: &RequestContext<RoleServer>,
+        result: &mut CallToolResult,
+    ) {
+        if let Ok(catalog) = self.backend.catalog().await {
+            let _ = self
+                .guidance
+                .attach_call_hints(
+                    crate::guidance::CallHintRequest {
+                        catalog: &catalog,
+                        tool: name,
+                        args: arguments,
+                        context,
+                    },
+                    result,
+                )
+                .await;
+        }
+    }
+
+    async fn dispatch_with_hints(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let started = Instant::now();
+        let name = request.name.to_string();
+        let known = self
+            .backend
+            .catalog()
+            .await
+            .is_ok_and(|c| c.get(&name).is_some());
+        let metric = if known { name.as_str() } else { "unknown_tool" };
+        let arguments = request.arguments.clone().unwrap_or_default();
+        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
+        self.record_invocation(metric, started, &mut result, outcome);
+        if known && name != help::TOOL {
+            self.annotate_hints(&name, &arguments, &_context, &mut result)
+                .await;
+        }
+        Ok(CallToolResponse::Complete(result))
+    }
+}
+
 impl ServerHandler for Analyzer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -458,17 +510,7 @@ impl ServerHandler for Analyzer {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let started = Instant::now();
-        let name = request.name.to_string();
-        let known = self
-            .backend
-            .catalog()
-            .await
-            .is_ok_and(|c| c.get(&name).is_some());
-        let metric = if known { name.as_str() } else { "unknown_tool" };
-        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
-        self.record_invocation(metric, started, &mut result, outcome);
-        Ok(CallToolResponse::Complete(result))
+        self.dispatch_with_hints(request, _context).await
     }
 }
 

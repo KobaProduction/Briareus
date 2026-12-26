@@ -1479,6 +1479,7 @@ async fn start_corrupt_managed_hand(
             browser,
             sessions: Some(Sessions::new(store)),
             telemetry: owner_test_telemetry(),
+            user_guidance: None,
         },
         ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
         "test".into(),
@@ -1585,6 +1586,15 @@ fn owner_test_telemetry() -> briareus_hand_core::Telemetry {
     .unwrap()
 }
 
+async fn serve_mcp_fixture(
+    app: axum::Router,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, server)
+}
+
 async fn native_mcp_app(browser: &Browser) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     use briareus_hand_core::ServiceIdentity;
     use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
@@ -1594,16 +1604,14 @@ async fn native_mcp_app(browser: &Browser) -> (std::net::SocketAddr, tokio::task
             browser: browser.clone(),
             sessions: None,
             telemetry: owner_test_telemetry(),
+            user_guidance: None,
         },
         ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
         "test".into(),
         PrivateMcpSettings::from_csv(None, None),
     )
     .merge(operator::router(browser.clone(), "fixture-token".into()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (address, server)
+    serve_mcp_fixture(app).await
 }
 
 async fn assert_mcp_passive_status(
@@ -3085,6 +3093,7 @@ mod unified {
                 browser,
                 sessions: Some(sessions),
                 telemetry: unified_telemetry(),
+                user_guidance: None,
             },
             ServiceIdentity::new("playwright", "Playwright", "web").unwrap(),
             "test".into(),

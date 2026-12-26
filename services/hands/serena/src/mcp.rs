@@ -4,6 +4,7 @@ use crate::{
     projects::{INTERNAL_CATEGORY_KEY, INTERNAL_OUTCOME_KEY, INTERNAL_STAGE_KEY, Manager},
 };
 use anyhow::{Context, Result, ensure};
+use briareus_guidance::{Authority, help as unified_help, storage::GuidanceRepository};
 use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, HandError, ServiceIdentity, Telemetry, TelemetryConfig,
     ToolOutcome,
@@ -394,6 +395,7 @@ fn remove_string_argument(args: &mut JsonObject, key: &str) -> Option<String> {
 struct Hand {
     manager: Arc<Manager>,
     telemetry: Telemetry,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 }
 
 impl Hand {
@@ -525,10 +527,70 @@ impl Hand {
         Ok(self.finish_reply(name.as_ref(), safe, started, result))
     }
 }
+async fn help_tools(hand: &Hand, empty: bool) -> Result<Vec<rmcp::model::Tool>, ErrorData> {
+    let tools = if empty {
+        Vec::new()
+    } else {
+        hand.manager
+            .catalog()
+            .await
+            .and_then(scoped_catalog)
+            .map_err(|_| ErrorData::internal_error("Serena catalog unavailable", None))?
+    };
+    Ok(tools)
+}
+
+async fn get_help(
+    hand: &Hand,
+    args: serde_json::Map<String, serde_json::Value>,
+    context: &RequestContext<RoleServer>,
+) -> Result<serde_json::Value, ErrorData> {
+    let tools = help_tools(hand, args.is_empty()).await?;
+    unified_help::resolve_with_user(
+        unified_help::Guide {
+            uri: "skill://serena/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        },
+        args,
+        context,
+        hand.user_guidance
+            .as_ref()
+            .map(|(repo, authority)| (repo, authority)),
+        &tools,
+    )
+    .await
+}
+
 impl ServerHandler for Hand {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://serena/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            guide.resource(),
+        ]))
+    }
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let guide = unified_help::Guide {
+            uri: "skill://serena/SKILL.md",
+            markdown: include_str!("SKILL.md"),
+        };
+        Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("serena", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Call get_help without arguments for the bundled Hand guide; use get_help with a published tool name for its schema. Developer guidance is read-only. User guidance is available only to verified callers when supported.")
     }
     async fn list_tools(
         &self,
@@ -541,17 +603,33 @@ impl ServerHandler for Hand {
             .await
             .and_then(scoped_catalog)
             .map_err(|_| ErrorData::internal_error("Serena catalog unavailable", None))?;
-        Ok(ListToolsResult::with_all_items(tools))
+        Ok(ListToolsResult::with_all_items(
+            tools
+                .into_iter()
+                .chain(std::iter::once(unified_help::tool()))
+                .collect(),
+        ))
     }
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name.as_ref() == unified_help::TOOL {
+            let response = get_help(self, request.arguments.unwrap_or_default(), &context).await?;
+            return Ok(CallToolResponse::Complete(CallToolResult::structured(
+                response,
+            )));
+        }
+
+        let tool = request.name.to_string();
+        let arguments = request.arguments.clone().unwrap_or_default();
         let hand = self.clone();
-        tokio::spawn(async move { hand.execute(request).await })
+        let mut response = tokio::spawn(async move { hand.execute(request).await })
             .await
-            .map_err(|_| ErrorData::internal_error("Serena operation failed", None))?
+            .map_err(|_| ErrorData::internal_error("Serena operation failed", None))??;
+        briareus_guidance::apply_owner_hints!(self, &context, &tool, &arguments, &mut response);
+        Ok(response)
     }
 }
 fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
@@ -615,9 +693,14 @@ fn build_router(
     telemetry: Telemetry,
     identity: ServiceIdentity,
     environment: String,
+    user_guidance: Option<(GuidanceRepository, Authority)>,
 ) -> axum::Router {
     private_mcp_router(
-        Hand { manager, telemetry },
+        Hand {
+            manager,
+            telemetry,
+            user_guidance,
+        },
         identity,
         environment,
         private_mcp_settings(),
@@ -679,13 +762,96 @@ async fn serve_until_shutdown(
     Ok(())
 }
 
+fn serena_catalog_provider(manager: Arc<Manager>) -> briareus_guidance::admin::CatalogProvider {
+    let manager = manager.clone();
+    Arc::new(move || {
+        let manager = manager.clone();
+        Box::pin(async move {
+            let tools = manager
+                .catalog()
+                .await
+                .and_then(scoped_catalog)
+                .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+            Ok(tools
+                .iter()
+                .map(|tool| briareus_guidance::help::choice(tool))
+                .collect())
+        })
+    })
+}
+
+async fn serena_guidance(
+    manager: &Arc<Manager>,
+    token: &str,
+) -> Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
+    let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
+        "serena",
+        &token,
+        "Call get_help for Serena guidance.",
+        include_str!("SKILL.md"),
+        Vec::new(),
+    )
+    .await?;
+    if let Some(admin) = &mut guidance {
+        admin.catalog = Some(serena_catalog_provider(manager.clone()));
+    }
+    Ok(guidance)
+}
+
+fn compose_serena_app(
+    manager: Arc<Manager>,
+    telemetry: Telemetry,
+    identity: ServiceIdentity,
+    environment: String,
+    guidance: (
+        Option<(GuidanceRepository, Authority)>,
+        Option<briareus_guidance::admin::GuidanceAdmin>,
+    ),
+) -> axum::Router {
+    let (user_guidance, guidance) = guidance;
+    let app = build_router(
+        manager.clone(),
+        telemetry.clone(),
+        identity,
+        environment,
+        user_guidance,
+    );
+    let app = if let Some(admin) = guidance {
+        app.merge(admin.router("/internal/serena/v1/guidance"))
+    } else {
+        app
+    };
+    app
+}
+
+async fn serena_app(
+    manager: Arc<Manager>,
+    telemetry: Telemetry,
+    identity: ServiceIdentity,
+    environment: String,
+) -> Result<axum::Router> {
+    let token = config::read("BRIAREUS_SERVICE_TOKEN", "");
+    let guidance = serena_guidance(&manager, &token).await?;
+    let user_guidance = guidance.as_ref().and_then(|admin| {
+        Authority::new(&token, &environment, "serena")
+            .map(|authority| (admin.repository.clone(), authority))
+    });
+    Ok(compose_serena_app(
+        manager,
+        telemetry,
+        identity,
+        environment,
+        (user_guidance, guidance),
+    ))
+}
+
 pub async fn run() -> Result<()> {
     let manager = Arc::new(Manager::new(Settings::from_env()?)?);
     let environment = config::read("DEPLOYMENT_ENVIRONMENT", "");
     let telemetry = start_telemetry(&environment).await?;
     let identity = ServiceIdentity::new("serena", "Serena", "server")?;
     let discovery = discovery_registry(&environment, &identity)?;
-    let app = build_router(manager.clone(), telemetry.clone(), identity, environment);
+    let app = serena_app(manager.clone(), telemetry.clone(), identity, environment).await?;
     let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
     let discovery = announce_discovery(discovery).await?;
     let reaper = start_project_reaper(manager.clone());

@@ -317,6 +317,12 @@ async fn update_sqlite_registry(
     .map_err(|_| Failure::Storage)
 }
 impl RegistryStore {
+    pub fn guidance_pool(&self) -> Option<PgPool> {
+        match &self.backend {
+            Backend::Postgres(pool) => Some(pool.clone()),
+            Backend::Sqlite(_) => None,
+        }
+    }
     /// Owner PostgreSQL starts empty until verified administration adds a device.
     /// SQLite remains test-only; no external file seeds the registry.
     pub async fn from_env() -> Result<(Self, Snapshot), Failure> {
