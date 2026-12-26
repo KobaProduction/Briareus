@@ -157,15 +157,18 @@ impl Guidance {
             .iter()
             .map(|target| format!("base:{target}"))
             .collect();
-        let base = self
-            .repository
-            .read(
-                &Actor {
-                    key: "__base__".into(),
-                },
-                &base_keys,
-            )
-            .await?;
+        let actor = Actor {
+            key: "__base__".into(),
+        };
+        let mut base = self.repository.read(&actor, &base_keys).await?;
+        base.entry("base:".into()).or_insert_with(|| Snapshot {
+            entries: vec![Item {
+                name: "default".into(),
+                kind: Kind::Prompt,
+                text: crate::mcp::INSTRUCTIONS.into(),
+                enabled: true,
+            }],
+        });
         Ok(base)
     }
 
@@ -201,11 +204,6 @@ impl Guidance {
             .map(|target| format!("base:{target}"))
             .collect();
         let base_text = joined_text(&base, &base_keys);
-        let base_text = if base.contains_key("base:*") || !base_text.is_empty() {
-            base_text
-        } else {
-            crate::mcp::INSTRUCTIONS.to_string()
-        };
         let user_text = joined_text(&user, &targets);
         Ok((base_text, user_text))
     }
@@ -217,7 +215,9 @@ impl Guidance {
         mut result: Value,
     ) -> Result<Value, ErrorData> {
         let (base_text, user_text) = self.combined_text(actor, query).await?;
-        if base_text.chars().count() + user_text.chars().count() > self.repository.limit().await? {
+        if base_text.chars().count() + user_text.chars().count()
+            > briareus_guidance::budget::MAX_LIMIT
+        {
             return Err(ErrorData::internal_error(
                 "Combined guidance exceeds limit",
                 None,
@@ -227,7 +227,8 @@ impl Guidance {
             "Базовая инструкция:\n{base_text}\n\nПользовательская инструкция:\n{user_text}"
         ));
         result["hints"] = self.help_hints(actor, &query.targets).await?;
-        result["max_chars"] = json!(self.repository.limit().await?);
+        let target = query.targets.last().map(String::as_str).unwrap_or_default();
+        result["max_chars"] = json!(self.repository.target_limit(target).await?);
         Ok(result)
     }
 
@@ -241,7 +242,11 @@ impl Guidance {
             .iter()
             .map(|target| format!("base:{target}"))
             .collect();
-        Ok(json!({"base": hints_for(&base, &base_targets), "user": hints_for(&user, targets)}))
+        let base = hints_for(&base, &base_targets);
+        let user = hints_for(&user, targets);
+        Ok(
+            json!({"effective":briareus_guidance::help::effective_hints(&base,&user),"base":base,"user":user}),
+        )
     }
 
     async fn call_hints(

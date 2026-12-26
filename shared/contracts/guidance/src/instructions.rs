@@ -50,10 +50,18 @@ pub struct Selection {
     pub operation: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ToolChoice {
     pub name: String,
     pub operations: Vec<String>,
+    #[serde(skip)]
+    pub description: Option<String>,
+    #[serde(skip)]
+    pub native: Option<String>,
+    #[serde(skip)]
+    pub variants: std::collections::BTreeMap<String, String>,
+    #[serde(skip)]
+    pub descriptions: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,4 +106,47 @@ pub struct ToolGuidanceRow {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ToolGuidanceTable {
     pub tools: Vec<ToolGuidanceRow>,
+    #[serde(default)]
+    pub retired: Vec<ToolGuidanceRow>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredSelection {
+    pub target: String,
+    pub base: bool,
+}
+
+impl ToolChoice {
+    pub fn key(&self) -> String {
+        format!("tool:{}", self.native.as_ref().unwrap_or(&self.name))
+    }
+
+    pub fn variant_key(&self, op: &str) -> String {
+        self.variants.get(op).map_or_else(
+            || format!("operation:{}/{op}", self.name),
+            |id| format!("operation:{id}"),
+        )
+    }
+}
+
+/// Virtual defaults never overwrite an explicitly saved list, even an empty one.
+pub fn tool_defaults(key: &str) -> Snapshot {
+    let Some(name) = key.strip_prefix("tool:").filter(|name| !name.is_empty()) else {
+        return Snapshot::default();
+    };
+    let entry = |name: &str, kind, text| Item {
+        name: name.into(),
+        kind,
+        text,
+        enabled: true,
+    };
+    let prompt = format!("Check the input schema and required arguments before calling {name}.");
+    let hint = format!("Check the result of {name} for errors before using its output.");
+    Snapshot {
+        entries: vec![
+            entry("default", Kind::Prompt, prompt),
+            entry("result", Kind::Hint, hint),
+        ],
+    }
 }

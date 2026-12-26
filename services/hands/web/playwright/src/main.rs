@@ -142,7 +142,7 @@ impl OwnerRuntime {
             "playwright_hand",
             &self.token,
             "Call get_help for Playwright guidance.",
-            include_str!("../README.md"),
+            include_str!("SKILL.md"),
             tools,
         )
         .await?;

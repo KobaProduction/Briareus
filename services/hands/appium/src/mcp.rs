@@ -42,7 +42,7 @@ impl<F: Factory> Mobile<F> {
         let response = unified_help::resolve_with_user(
             unified_help::Guide {
                 uri: "skill://appium/SKILL.md",
-                markdown: include_str!("../README.md"),
+                markdown: include_str!("SKILL.md"),
             },
             args,
             context,
@@ -294,7 +294,7 @@ impl<F: Factory + 'static> ServerHandler for Mobile<F> {
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://appium/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
             guide.resource(),
@@ -307,7 +307,7 @@ impl<F: Factory + 'static> ServerHandler for Mobile<F> {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://appium/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
     }

@@ -4021,7 +4021,7 @@ async fn grafana_help(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://grafana/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,
@@ -4230,7 +4230,7 @@ async fn configure_grafana_guidance(
         "grafana_hand",
         token,
         "Call get_help for Grafana guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         Vec::new(),
     )
     .await?;

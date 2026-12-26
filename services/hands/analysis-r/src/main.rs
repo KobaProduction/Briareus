@@ -91,10 +91,10 @@ async fn prepare_guidance(
     let mut user_guidance = None;
     let token = std::env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
     let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
-        "analysis-r",
+        "analysis_r",
         &token,
         "Call get_help for Analyzer-R guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         Vec::new(),
     )
     .await?;

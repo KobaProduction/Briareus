@@ -84,7 +84,7 @@ async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>, ApiErr
         .await
         .map_err(|_| ApiError::unavailable())?
     {
-        if chunk.len() > 256 * 1024usize.saturating_sub(body.len()) {
+        if chunk.len() > (8 * 1024 * 1024usize).saturating_sub(body.len()) {
             return Err(ApiError::unavailable());
         }
         body.extend_from_slice(&chunk);
@@ -115,6 +115,29 @@ pub(super) async fn read_tools(
     send(
         super::analysis_vocabulary::client(&state.core.token)?
             .get(url)
+            .header(OWNER_HEADER, owner_key(&principal.subject)),
+    )
+    .await
+}
+
+pub(super) async fn delete_retired(
+    State(state): State<AdminState>,
+    Extension(principal): Extension<Principal>,
+    Path(hand): Path<String>,
+    Query(selection): Query<briareus_guidance::instructions::RetiredSelection>,
+) -> Result<Json<Snapshot>, ApiError> {
+    let root = Selection {
+        tool: None,
+        operation: None,
+    };
+    let mut url = guidance_url(&state, &hand, &root, false).await?;
+    url.set_path(&format!("/internal/{hand}/v1/guidance/tools"));
+    url.query_pairs_mut()
+        .append_pair("target", &selection.target)
+        .append_pair("base", if selection.base { "true" } else { "false" });
+    send(
+        super::analysis_vocabulary::client(&state.core.token)?
+            .delete(url)
             .header(OWNER_HEADER, owner_key(&principal.subject)),
     )
     .await

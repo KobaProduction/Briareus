@@ -111,30 +111,13 @@ impl GuidanceRepository {
             .bind(format!("base:{target}"))
             .fetch_all(&self.pool)
             .await?;
-        sum_target_usage(rows)
-    }
-
-    pub async fn target_other_user_usage(
-        &self,
-        target: &str,
-        owner: &str,
-    ) -> Result<usize, sqlx::Error> {
-        let sql = format!(
-            "SELECT entries FROM {} WHERE target=$1 AND owner_key<>$2 AND owner_key<>'__base__'",
-            self.table
-        );
-        let rows: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(sql.as_str()))
-            .bind(target)
-            .bind(owner)
-            .fetch_all(&self.pool)
-            .await?;
-        let mut largest = 0;
-        for (raw,) in rows {
-            let entries: Vec<Item> =
-                serde_json::from_str(&raw).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-            largest = largest.max(crate::budget::used(&entries));
+        let missing_base = !rows.iter().any(|(owner, _)| owner == "__base__");
+        let (base, user) = sum_target_usage(rows)?;
+        if missing_base {
+            let defaults = crate::instructions::tool_defaults(target);
+            return Ok((crate::budget::used(&defaults.entries), user));
         }
-        Ok(largest)
+        Ok((base, user))
     }
 
     pub async fn set_target_limit(&self, target: &str, value: usize) -> Result<(), sqlx::Error> {
@@ -185,7 +168,56 @@ impl GuidanceRepository {
             .bind(targets)
             .fetch_all(&self.pool)
             .await?;
+        let mut result = decode_guidance(rows)?;
+        if owner == "__base__" {
+            Self::fill_defaults(&mut result, targets);
+        }
+        Ok(result)
+    }
+
+    fn fill_defaults(result: &mut BTreeMap<String, Snapshot>, targets: &[String]) {
+        for target in targets {
+            if let Some(key) = target.strip_prefix("base:tool:") {
+                result
+                    .entry(target.clone())
+                    .or_insert_with(|| crate::instructions::tool_defaults(&format!("tool:{key}")));
+            }
+        }
+    }
+
+    pub async fn saved_targets(
+        &self,
+        owner: &str,
+    ) -> Result<BTreeMap<String, Snapshot>, sqlx::Error> {
+        let sql = format!(
+            "SELECT target,entries FROM {} WHERE owner_key=$1",
+            self.table
+        );
+        let rows = sqlx::query_as(AssertSqlSafe(sql.as_str()))
+            .bind(owner)
+            .fetch_all(&self.pool)
+            .await?;
         decode_guidance(rows)
+    }
+
+    pub async fn delete_saved(&self, owner: &str, target: &str) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let sql = format!(
+            "DELETE FROM {} WHERE owner_key=$1 AND target=$2",
+            self.table
+        );
+        let deleted = sqlx::query(AssertSqlSafe(sql.as_str()))
+            .bind(owner)
+            .bind(target)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+        if deleted {
+            self.persist_audit(&mut tx, owner, target, 0).await?;
+        }
+        tx.commit().await?;
+        Ok(deleted)
     }
 
     async fn persist_audit(

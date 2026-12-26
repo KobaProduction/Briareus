@@ -6,9 +6,9 @@ rust-version = "1.88"
 publish = false
 
 [features]
-mcp = ["dep:rmcp", "dep:serde_json", "dep:axum"]
+mcp = ["postgres", "dep:rmcp", "dep:serde_json", "dep:axum"]
 postgres = ["dep:sqlx", "dep:serde_json"]
-admin = ["postgres", "dep:axum", "dep:subtle", "dep:zeroize"]
+admin = ["mcp", "dep:axum", "dep:subtle", "dep:zeroize"]
 
 [dependencies]
 axum = { version = "0.8", optional = true }

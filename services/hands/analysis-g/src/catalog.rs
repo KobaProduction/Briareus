@@ -1104,17 +1104,31 @@ impl Catalog {
     pub fn guidance_tools(&self) -> Vec<briareus_guidance::instructions::ToolChoice> {
         self.0
             .iter()
-            .map(
-                |(name, entry)| briareus_guidance::instructions::ToolChoice {
-                    name: name.clone(),
-                    operations: entry
-                        .variants
-                        .as_ref()
-                        .map(|v| v.keys().cloned().collect())
-                        .unwrap_or_default(),
-                },
-            )
+            .map(|(name, entry)| Self::guidance_choice(name, entry))
             .collect()
+    }
+
+    fn guidance_choice(
+        name: &str,
+        entry: &CatalogEntry,
+    ) -> briareus_guidance::instructions::ToolChoice {
+        let mut choice = help::choice(&entry.tool);
+        choice.name = name.to_owned();
+        choice.native = (!entry.native_name.is_empty()).then(|| entry.native_name.clone());
+        if let Some(variants) = &entry.variants {
+            choice.operations = variants.keys().cloned().collect();
+            for (op, variant) in variants.iter() {
+                choice
+                    .variants
+                    .insert(op.clone(), variant.native_name.clone());
+                if let Some(text) = &variant.tool.description {
+                    choice
+                        .descriptions
+                        .insert(choice.variant_key(op), text.to_string());
+                }
+            }
+        }
+        choice
     }
 
     pub fn guidance_targets(

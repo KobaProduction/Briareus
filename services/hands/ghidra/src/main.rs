@@ -328,7 +328,7 @@ async fn configure_guidance(
         "ghidra",
         &token,
         "Call get_help for Ghidra guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         Vec::new(),
     )
     .await?;

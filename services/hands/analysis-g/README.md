@@ -152,8 +152,9 @@ Production uses the existing node PostgreSQL service, with
 `ANALYZER_G_SETTINGS_BACKEND=postgresql` and owner-managed
 `analysis_g` schema. On startup the owner transactionally upgrades schema
 version 1 to 2, removing the obsolete vocabulary revision column. The legacy
-`analysis_g.guidance` and `analysis_g.guidance_audit` tables are dropped without
-copying their contents. The universal `briareus-guidance` repository now owns
+`analysis_g.guidance` and `analysis_g.guidance_audit` tables are retired only after copying
+owner-scoped entries and audit events in the same transaction. Existing shared
+entries take precedence. The universal `briareus-guidance` repository now owns
 `agent_guidance` and `agent_guidance_events` in each Hand-owned schema.
 New installations create version 2 directly. This is a breaking schema/API
 change: deploy the Analyzer-G Hand and its Control Panel API/UI consumers as
@@ -178,13 +179,12 @@ refresh the inventory and never dispatches the operation being described.
 
 ### Personal guidance
 
-In Control Panel, open Settings → Interface, select Analyzer-G, then select
-the whole service, a tool or a
-specific operation. **Developer** displays the startup instructions, the
-bundled guide and any matching description. These come from code and are
-read-only. **User** lets the signed-in user add, reorder, disable or delete
-personal prompts and hints for that selection. Only a browser session can
-save changes through Control Panel. No MCP tool can edit either profile.
+In Control Panel, open Analyzer-G → Instructions. Help edits the Hand-wide
+prompt. Tool help and Hints use the published catalog and allow selection of
+a tool and its operations. Base entries are shared. Personal entries belong
+to the signed-in user. Saved entries for missing targets remain available
+for explicit removal. Only authenticated Panel requests can change these
+profiles. The bundled guide and tool schemas remain read-only.
 
 For example, select `firmware_read` and `get_firmware_guid_relations` and add a
 hint asking for the source of each relationship. When looking up that operation,

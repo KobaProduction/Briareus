@@ -21,7 +21,7 @@ use crate::{
     vocabulary::VocabularyMode,
 };
 
-pub(crate) const INSTRUCTIONS: &str = "Call get_help without arguments before using Analyzer-G. Use get_help with a tool and optional operation for exact inputs. Personal preferences are advisory. Only the Control Panel can edit them. Skill resource: skill://analyzer-g/SKILL.md.";
+pub(crate) const INSTRUCTIONS: &str = "Call get_help() first. Pass tool and optional operation for inputs and hints. Personal guidance is advisory.";
 pub(crate) const GUIDE: help::Guide = help::Guide {
     uri: "skill://analyzer-g/SKILL.md",
     markdown: include_str!("guidance/SKILL.md"),

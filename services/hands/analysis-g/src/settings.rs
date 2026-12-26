@@ -97,7 +97,7 @@ async fn prepare_postgres(pool: &PgPool, initial: VocabularyMode) -> anyhow::Res
     if exists {
         migrate_existing(&mut tx).await?;
     }
-    drop_legacy_guidance(&mut tx).await?;
+    migrate_legacy_guidance(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -110,16 +110,29 @@ async fn schema_exists(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> anyhow
     )
 }
 
-async fn drop_legacy_guidance(
+const MIGRATE_LEGACY_GUIDANCE: &str = "DO $migration$ BEGIN
+           IF to_regclass('analysis_g.guidance') IS NOT NULL THEN
+             INSERT INTO analysis_g.agent_guidance(owner_key,target,entries)
+             SELECT owner_key,CASE WHEN target='*' THEN '' ELSE target END,entries
+             FROM analysis_g.guidance ORDER BY target='*'
+             ON CONFLICT(owner_key,target) DO NOTHING;
+           END IF;
+           IF to_regclass('analysis_g.guidance_audit') IS NOT NULL THEN
+             INSERT INTO analysis_g.agent_guidance_events(changed_at,owner_key,target,entry_count)
+             SELECT changed_at,owner_key,CASE WHEN target='*' THEN '' ELSE target END,entry_count
+             FROM analysis_g.guidance_audit ORDER BY event_id;
+           END IF;
+         END $migration$;
+         DROP TABLE IF EXISTS analysis_g.guidance_audit;
+         DROP TABLE IF EXISTS analysis_g.guidance;";
+async fn migrate_legacy_guidance(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> anyhow::Result<()> {
-    // Explicit data reset: retired tables are not copied into the shared contract.
-    sqlx::raw_sql(
-        "DROP TABLE IF EXISTS analysis_g.guidance_audit;
-                   DROP TABLE IF EXISTS analysis_g.guidance;",
-    )
-    .execute(&mut **tx)
-    .await?;
+    // Copy before retiring the old tables in the same transaction. An existing
+    // entry in the new store always wins, including an explicit empty list.
+    sqlx::raw_sql(MIGRATE_LEGACY_GUIDANCE)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

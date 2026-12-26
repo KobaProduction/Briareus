@@ -41,9 +41,36 @@ fn guidance_routes() -> Router<Admin> {
         )
 }
 
+fn live_catalog(backend: Backend) -> briareus_guidance::admin::CatalogProvider {
+    std::sync::Arc::new(move || {
+        let backend = backend.clone();
+        Box::pin(async move {
+            let catalog = backend
+                .catalog()
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            Ok(catalog.guidance_tools())
+        })
+    })
+}
 impl Guidance {
     pub(crate) fn router(&self, backend: Backend, token: &str) -> Router {
         assert!(!token.is_empty());
+        if let Some(repository) = self.repository.shared() {
+            return briareus_guidance::admin::GuidanceAdmin {
+                repository,
+                service_token: token.into(),
+                developer_instructions: INSTRUCTIONS.into(),
+                developer_guide: GUIDE.markdown.into(),
+                tools: Vec::new().into(),
+                catalog: Some(live_catalog(backend)),
+            }
+            .router("/internal/analysis-g/v1/guidance");
+        }
+        self.fixture_router(backend, token)
+    }
+
+    fn fixture_router(&self, backend: Backend, token: &str) -> Router {
         let expected = Zeroizing::new(format!("Bearer {token}"));
         guidance_routes()
             .layer(DefaultBodyLimit::max(32 * 1024))

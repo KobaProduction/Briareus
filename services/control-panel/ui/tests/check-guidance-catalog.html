@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Guidance catalog test</title></head>
+<body><output id="result">Starting</output><div class="p-3" id="app"></div>
+<script type="module">
+import { createApp, h } from "vue"
+import "@/app/styles.css"
+if (!["server-mcp-hand", "127.0.0.1"].includes(location.hostname)) throw Error("Isolated browser fixture only")
+window.__BRIAREUS_CONTROL_PANEL_UI_CONFIG__ = { preview: true, telemetry: { enabled: false }, events: { mode: "mock" } }
+const { i18n } = await import("@/shared/i18n")
+const { settingsApi } = await import("@/shared/api/settings")
+const { default: Panel } = await import("@/pages/settings/interface/GuidancePanel.vue")
+const { default: Host } = await import("@/shared/ui/ConfirmationHost.vue")
+const url = new URL(location.href)
+i18n.global.locale.value = url.searchParams.get("lang") === "ru" ? "ru" : "en"
+document.documentElement.classList.toggle("dark", url.searchParams.has("dark"))
+const item = text => ({entries: [{name:"note", text, enabled:true, kind:"prompt"}]})
+const empty = {entries: []}
+const active = {name:"inspect",base:item("Inspect published metadata"),user:empty}
+const row = {name:"tool:retired",base:item("Shared rule"),user:item("Personal rule")}
+settingsApi.guidanceDefaultSettings = async () => ({max_chars:200})
+settingsApi.handGuidance = async () => ({developer:{description:"Tool description"},base:item("Hand instructions"),user:empty,tools:[{name:"inspect",operations:["read"]}],max_chars:200,base_used:17,user_used:0})
+settingsApi.handGuidanceTools = async () => ({tools:[active],retired:[row]})
+let deleted = 0
+settingsApi.deleteRetiredGuidance = async (hand, key, base) => {
+  if (hand !== "example" || key !== row.name || base) throw Error("Wrong target")
+  deleted++
+  row.user = empty
+}
+createApp({render:()=>[h(Panel,{hand:"example"}), h(Host)]}).use(i18n).mount("#app")
+async function until(test, label) {
+  for(let n=0;n<150;n++){if(test())return;await new Promise(r=>setTimeout(r,25))}
+  throw Error(label)
+}
+const select = s => document.querySelector(s)
+try {
+  await until(()=>document.body.innerText.includes("Hand instructions"),"Root")
+  document.querySelectorAll('[role=tab]')[1].dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))
+  await until(()=>select("details summary"),"Missing inactive row")
+  select("summary").click()
+  const remove = () => select("details").querySelectorAll("button")[1].click()
+  remove()
+  await until(()=>select("#confirmation-cancel"),"No confirmation")
+  select("#confirmation-cancel").click()
+  await until(()=>!select("#confirmation-cancel"),"Cancel")
+  if(deleted)throw Error("Deleted after cancel")
+  remove()
+  await until(()=>select("#confirmation-cancel"),"Retry")
+  select("#confirmation-cancel").nextElementSibling.click()
+  await until(()=>deleted===1 && select("details")?.querySelectorAll("button").length===1,"Removal")
+  if(!document.body.innerText.includes("inspect") || !document.body.textContent.includes("Shared rule"))throw Error("Other layer lost")
+  if(document.documentElement.scrollWidth>innerWidth+1) throw Error("Overflow")
+  select("#result").textContent="PASS guidance catalog "+innerWidth
+} catch (error) { select("#result").textContent="FAIL "+error }
+</script></body></html>

@@ -186,7 +186,7 @@ async fn skills_guidance(
         "skills_manager",
         &config.service_token,
         "Call get_help for Skills Manager guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         handler.guidance_tools(),
     )
     .await?;

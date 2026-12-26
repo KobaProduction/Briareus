@@ -1,6 +1,11 @@
 # Only the Coolify Hand and its shared Rust dependencies may enter the image.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/hand-required/
 !shared/telemetry/
 !shared/telemetry/Cargo.toml

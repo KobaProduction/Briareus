@@ -231,7 +231,7 @@ pub async fn apply_user(
 }
 
 fn declared_operations(tool: &Tool) -> Vec<String> {
-    let operations = tool
+    tool
         .input_schema
         .get("properties")
         .and_then(Value::as_object)
@@ -245,8 +245,7 @@ fn declared_operations(tool: &Tool) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default();
-    operations
+        .unwrap_or_default()
 }
 
 /// The public schema is the source of truth for named operation selectors.
@@ -255,6 +254,10 @@ pub fn choice(tool: &Tool) -> crate::instructions::ToolChoice {
     let operations = declared_operations(tool);
     crate::instructions::ToolChoice {
         name: tool.name.to_string(),
+        description: tool.description.as_deref().map(str::to_owned),
+        native: None,
+        variants: Default::default(),
+        descriptions: Default::default(),
         operations,
     }
 }
@@ -275,8 +278,6 @@ pub fn describe_tool(tool: &Tool, operation: Option<&str>) -> Result<Value, Erro
     Ok(detail)
 }
 
-#[cfg(feature = "postgres")]
-#[cfg(feature = "postgres")]
 #[cfg(feature = "postgres")]
 async fn read_base_entries(
     repository: &crate::storage::GuidanceRepository,
@@ -308,7 +309,7 @@ async fn read_user_entries(
     let mut user_entries = Vec::new();
     if let Some(actor) = verified_guidance_actor(authority, context)? {
         let rows = repository
-            .read(&actor.key, &targets)
+            .read(&actor.key, targets)
             .await
             .map_err(|_| ErrorData::internal_error("User guidance unavailable", None))?;
         user_entries = targets
@@ -332,27 +333,20 @@ async fn read_effective_entries(
     ),
     ErrorData,
 > {
-    let targets = guidance_targets(&args);
+    let targets = guidance_targets(args);
     let base_entries = read_base_entries(repository, &targets).await?;
     let user_entries = read_user_entries(repository, authority, context, &targets).await?;
     Ok((base_entries, user_entries))
 }
 
 #[cfg(feature = "postgres")]
-#[cfg(feature = "postgres")]
 fn validate_combined_budget(
     base_entries: &[crate::instructions::Item],
     user_entries: &[crate::instructions::Item],
     limit: usize,
 ) -> Result<(), ErrorData> {
-    let base_chars: usize = base_entries
-        .iter()
-        .map(|item| item.text.chars().count())
-        .sum();
-    let user_chars: usize = user_entries
-        .iter()
-        .map(|item| item.text.chars().count())
-        .sum();
+    let base_chars = crate::budget::used(base_entries);
+    let user_chars = crate::budget::used(user_entries);
     if base_chars.saturating_add(user_chars) > limit {
         return Err(ErrorData::internal_error(
             "Combined guidance exceeds configured limit",
@@ -364,14 +358,13 @@ fn validate_combined_budget(
 
 #[cfg(feature = "postgres")]
 fn format_combined(base: &str, user: &str) -> String {
-    let effective = if user.is_empty() {
+    if user.is_empty() {
         base.to_owned()
     } else if base.is_empty() {
         user.to_owned()
     } else {
         format!("Базовая инструкция:\n{base}\n\nПользовательская инструкция:\n{user}")
-    };
-    effective
+    }
 }
 
 fn combine_effective_entries(
@@ -459,11 +452,7 @@ async fn selected_guidance_limit(
     repository: &crate::storage::GuidanceRepository,
     args: &Map<String, Value>,
 ) -> Result<usize, ErrorData> {
-    let target = args
-        .get("tool")
-        .and_then(Value::as_str)
-        .map(|name| format!("tool:{name}"))
-        .unwrap_or_default();
+    let target = guidance_targets(args).pop().unwrap_or_default();
     repository
         .limit_for(&target)
         .await
@@ -479,7 +468,7 @@ async fn attach_guidance(
     result: Value,
 ) -> Result<Value, ErrorData> {
     let (base_entries, user_entries) =
-        read_effective_entries(repository, authority, context, &args).await?;
+        read_effective_entries(repository, authority, context, args).await?;
     let limit = selected_guidance_limit(repository, args).await?;
     let effective =
         combine_effective_entries(&base_entries, &user_entries, crate::budget::MAX_LIMIT)?;
@@ -495,9 +484,12 @@ async fn attach_guidance(
 #[cfg(feature = "postgres")]
 fn insert_hint_metadata(
     response: &mut rmcp::model::CallToolResponse,
-    base: &[&crate::instructions::Item],
-    user: &[&crate::instructions::Item],
+    base: &[crate::instructions::Item],
+    user: &[crate::instructions::Item],
 ) {
+    let effective = effective_hints(base, user);
+    let base = hint_entries(base);
+    let user = hint_entries(user);
     if base.is_empty() && user.is_empty() {
         return;
     }
@@ -505,7 +497,7 @@ fn insert_hint_metadata(
         let meta = result.meta.get_or_insert_with(rmcp::model::MetaObject::new);
         meta.0.insert(
             "briareus.guidance.hints".into(),
-            json!({"base":base,"user":user}),
+            json!({"base":base,"user":user, "effective": effective}),
         );
     }
 }
@@ -566,7 +558,7 @@ pub async fn attach_call_hints(
     };
     let args = guidance_selector(tool, arguments);
     let (base, user) = read_effective_entries(repository, authority, context, &args).await?;
-    insert_hint_metadata(response, &hint_entries(&base), &hint_entries(&user));
+    insert_hint_metadata(response, &base, &user);
     Ok(())
 }
 
@@ -611,7 +603,7 @@ mod hint_mapping_tests {
             item(Kind::Prompt, "base instruction"),
         ];
         let user = [item(Kind::Hint, "user hint")];
-        let text = combine_effective_entries(&base, &user, 100).unwrap();
+        let text = combine_effective_entries(&base, &user, 16).unwrap();
         assert_eq!(text, "base instruction");
     }
 
@@ -621,7 +613,7 @@ mod hint_mapping_tests {
         let mut response = rmcp::model::CallToolResponse::Complete(
             rmcp::model::CallToolResult::structured(json!({"result": 42})),
         );
-        insert_hint_metadata(&mut response, &[&hint], &[]);
+        insert_hint_metadata(&mut response, &[hint], &[]);
         let rmcp::model::CallToolResponse::Complete(result) = response else {
             panic!("expected result")
         };

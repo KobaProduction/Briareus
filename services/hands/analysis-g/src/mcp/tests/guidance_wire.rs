@@ -295,12 +295,7 @@ async fn only_caller_preferences_can_change_and_developer_guide_is_immutable() {
 #[tokio::test]
 #[ignore = "explicit disposable PostgreSQL fixture only"]
 async fn guidance_postgres_roundtrip() {
-    assert_eq!(std::env::var("POSTGRES_DATABASE").unwrap(), "test_guidance");
-    assert_eq!(std::env::var("POSTGRES_HOST").unwrap(), "127.0.0.1");
-    assert_eq!(
-        std::env::var("ANALYZER_G_SETTINGS_BACKEND").unwrap(),
-        "postgresql"
-    );
+    check_disposable_database();
     let open = || Store::from_env("test", VocabularyMode::Command);
     exercise(open().await.unwrap()).await;
     let reopened = open().await.unwrap();
@@ -313,6 +308,16 @@ async fn guidance_postgres_roundtrip() {
         .unwrap();
     assert_eq!(count, 6);
     verify_reopened_guidance(&reopened).await;
+    verify_retired_guidance(&reopened, pool).await;
+}
+
+fn check_disposable_database() {
+    assert_eq!(std::env::var("POSTGRES_DATABASE").unwrap(), "test_guidance");
+    assert_eq!(std::env::var("POSTGRES_HOST").unwrap(), "127.0.0.1");
+    assert_eq!(
+        std::env::var("ANALYZER_G_SETTINGS_BACKEND").unwrap(),
+        "postgresql"
+    );
 }
 
 async fn verify_reopened_guidance(reopened: &Store) {
@@ -333,4 +338,97 @@ async fn verify_reopened_guidance(reopened: &Store) {
     server.abort();
     backend.close().await;
     upstream.abort();
+}
+
+async fn guidance_table(url: &str, user: &str) -> Value {
+    panel(url, reqwest::Method::GET, user, "/tools")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn verify_retired_guidance(store: &Store, pool: &sqlx::PgPool) {
+    let (url, backend, upstream, server, _) = setup(store).await;
+    let repo =
+        briareus_guidance::storage::GuidanceRepository::new(pool.clone(), "analysis_g").unwrap();
+    seed_retired(&repo).await;
+    verify_catalog(&url).await;
+    verify_removal(&url).await;
+    verify_personal_budget(&url, &repo).await;
+    server.abort();
+    backend.close().await;
+    upstream.abort();
+}
+
+fn prompts(text: &str) -> Vec<briareus_guidance::instructions::Item> {
+    serde_json::from_value(json!([entry(text)])).unwrap()
+}
+
+async fn seed_retired(repo: &briareus_guidance::storage::GuidanceRepository) {
+    let bob = briareus_guidance::owner_key("bob");
+    let entries = prompts("saved");
+    repo.replace(&bob, "tool:gone", &entries).await.unwrap();
+    repo.replace("__base__", "base:tool:gone", &entries)
+        .await
+        .unwrap();
+}
+
+async fn verify_catalog(url: &str) {
+    let alice = guidance_table(url, "alice").await;
+    let other = &alice["retired"][0];
+    assert_eq!(other["name"], "tool:gone");
+    assert_eq!(other["user"]["entries"], json!([]));
+    let before = guidance_table(url, "bob").await;
+    assert_eq!(before["retired"][0]["user"]["entries"][0]["text"], "saved");
+    assert!(
+        before["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "firmware_read"
+                && row["base"]["entries"].as_array().unwrap().len() == 2)
+    );
+}
+async fn verify_removal(url: &str) {
+    let remove = |key| {
+        panel(
+            url,
+            reqwest::Method::DELETE,
+            "bob",
+            &format!("/tools?target={key}&base=false"),
+        )
+    };
+    assert_eq!(
+        remove("tool:diagnostics").send().await.unwrap().status(),
+        422
+    );
+    assert_eq!(remove("tool:gone").send().await.unwrap().status(), 200);
+    let after = guidance_table(url, "bob").await;
+    assert_eq!(after["retired"][0]["user"]["entries"], json!([]));
+    assert_eq!(after["retired"][0]["base"]["entries"][0]["text"], "saved");
+}
+
+async fn verify_personal_budget(url: &str, repo: &briareus_guidance::storage::GuidanceRepository) {
+    // Limits include generated defaults, even before a base layer is saved.
+    assert!(repo.set_target_limit("tool:diagnostics", 1).await.is_err());
+    let owner = briareus_guidance::owner_key("alice");
+    let entries = prompts(&"a".repeat(220));
+    repo.replace(&owner, "tool:diagnostics", &entries)
+        .await
+        .unwrap();
+    assert_eq!(
+        save(url, "?tool=diagnostics", json!([entry("short")])).await,
+        200
+    );
+    let response = panel(url, reqwest::Method::PUT, "bob", "/base?tool=diagnostics")
+        .json(&json!({"entries": [entry("shared")]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
 }

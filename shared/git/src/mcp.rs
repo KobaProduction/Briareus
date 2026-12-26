@@ -85,6 +85,7 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         catalog(provider)
             .into_iter()
             .filter(|tool| self.supported_operations().any(|name| name == tool.name))
+            .chain(std::iter::once(workflow::tool()))
             .map(|tool| briareus_guidance::help::choice(&tool))
             .collect()
     }
@@ -303,6 +304,7 @@ async fn git_help_tools<D: AccountDirectory + 'static, P: SourceControlProvider 
         let policy = hand.current_policy(None).await.unwrap_or_default();
         apply_policy_descriptions(&mut tools, &policy, provider);
     }
+    tools.push(workflow::tool());
     tools
 }
 

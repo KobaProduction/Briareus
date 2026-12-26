@@ -1,6 +1,8 @@
 # Native source-control Hand; retains the canonical service identity and workspace.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
+COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/git/Cargo.toml shared/git/Cargo.toml
 COPY shared/git/src/ shared/git/src/
 COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml

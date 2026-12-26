@@ -265,7 +265,7 @@ fn resolve_signoz_help<D: AccountDirectory + 'static>(
 ) -> Result<Json<Value>, String> {
     let guide = unified_help::Guide {
         uri: "skill://signoz/SKILL.md",
-        markdown: include_str!("../README.md"),
+        markdown: include_str!("SKILL.md"),
     };
     guide
         .resolve(&args, |name, operation| {
@@ -804,7 +804,7 @@ async fn signoz_help<D: AccountDirectory + 'static>(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://signoz/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,
@@ -825,7 +825,7 @@ impl<D: AccountDirectory + 'static> ServerHandler for SigNozHand<D> {
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://signoz/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
             guide.resource(),
@@ -838,7 +838,7 @@ impl<D: AccountDirectory + 'static> ServerHandler for SigNozHand<D> {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://signoz/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
     }
@@ -929,7 +929,7 @@ async fn attach_signoz_guidance(
         "signoz_hand",
         &token,
         "Call get_help for SigNoz guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         server.guidance_tools(),
     )
     .await?;

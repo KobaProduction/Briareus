@@ -1127,7 +1127,7 @@ async fn playwright_help(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://playwright/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,

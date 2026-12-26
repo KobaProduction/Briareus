@@ -124,30 +124,33 @@ The shared `briareus-guidance` contract keeps two distinct layers:
 Each Hand stores user guidance and its change journal as `agent_guidance` and
 `agent_guidance_events` in its **own PostgreSQL schema**. The common library
 provides the typed storage and authenticated private API; it does not own a
-central database or an independent service. The Panel exposes one editor under
-Settings → Interface, with a Hand selector, editable Base and User views. It calls `/api/guidance/{hand}`; the Panel API forwards to
-the authenticated owner endpoint `/internal/{hand}/v1/guidance`. Neither Panel
-component is on the MCP execution path.
+central database or an independent service. Each Hand has an Instructions tab
+in Control Panel. The Panel forwards authenticated requests from
+`/api/guidance/{hand}` to `/internal/{hand}/v1/guidance` on the owner.
+Neither Panel component is on the MCP execution path.
 
-The former `analysis_g.guidance` and `analysis_g.guidance_audit` tables are
-retired and dropped by the Analyzer-G owner migration without copying rows.
-This is an intentional data reset, not a transparent migration. Production
-rollout must coordinate owner schema permissions and the Panel/Gateway/Hand
-contract changes before enabling the new editor.
+The editor reads the published tool catalog with both guidance layers. A new
+tool inherits a generated prompt and hint until its base layer is explicitly
+saved. An empty saved layer suppresses these defaults. If a tool or operation
+disappears, its saved entries remain available in the retired list. Restoring
+the same key reactivates them. A confirmed deletion removes only the chosen
+layer after the Hand rechecks the catalog.
+
+Analyzer-G copies legacy guidance and audit rows into the shared format before
+dropping the old tables in the same transaction. An existing row in the new
+store takes precedence. Storage uses stable native keys across display aliases.
 
 ### Base and user prompt budget
 
-The shared character budget is persisted in the singleton PostgreSQL table
-`public.agent_guidance_configuration` (`max_chars`, default **8000 Unicode
-characters**, not model tokens). It is edited in Control Panel → Settings →
-Interface → Instructions, without environment variables or service restarts.
-All Hands read the same authoritative database value when producing `get_help`
-and when accepting prompt edits. For example, 5000 characters of enabled base
-prompts leave at most 3000 for enabled personal prompts.
-The base layer is editable by authenticated Control Panel users with server
-access (administrator roles are not yet modeled); the personal layer remains
-bound to the authenticated MCP caller. `get_help` returns the combined effective
-instruction in one structured tool response. Disabled entries do not consume
-the budget. The shared setting is loaded on demand, not polled. A reduction below existing
-prompt usage is rejected. The database role used by Hands must have access
-to the shared configuration table.
+The shared PostgreSQL setting `public.agent_guidance_configuration.default_chars`
+defaults to 200 Unicode characters per target. Per-Hand target overrides live
+in `public.agent_guidance_target_limits`. The Instructions tab edits the
+shared default and individual limits. Enabled base prompts and the signed-in
+user’s enabled prompts share each target’s budget. Hints and disabled entries
+do not count. Reducing the default preserves existing entries. Raise the
+target limit or shorten the text before saving an over-budget profile.
+
+Authenticated Panel users with server access can change shared base prompts.
+Personal entries are always bound to the authenticated caller. The Hand
+combines applicable Hand, tool and operation prompts in `get_help` and returns
+hints separately as advisory metadata.

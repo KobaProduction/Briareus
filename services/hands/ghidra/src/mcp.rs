@@ -1266,7 +1266,7 @@ async fn get_help(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://ghidra/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,
@@ -1300,7 +1300,7 @@ impl ServerHandler for Ghidra {
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://ghidra/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
             guide.resource(),
@@ -1313,7 +1313,7 @@ impl ServerHandler for Ghidra {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://ghidra/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
     }

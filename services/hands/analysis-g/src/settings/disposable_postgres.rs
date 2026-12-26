@@ -275,7 +275,7 @@ const LEGACY_GUIDANCE_SCHEMA: &str = "CREATE SCHEMA analysis_g;
                owner_key TEXT NOT NULL, target TEXT NOT NULL,
                revision BIGINT NOT NULL CHECK(revision > 0), entries TEXT NOT NULL,
                PRIMARY KEY(owner_key,target));
-             INSERT INTO analysis_g.guidance VALUES('fixture-owner','*',4,'[]');
+             INSERT INTO analysis_g.guidance VALUES('fixture-owner','*',4,'[{\"name\":\"old\",\"kind\":\"prompt\",\"text\":\"saved\",\"enabled\":true}]');
              CREATE TABLE analysis_g.guidance_audit(
                changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                owner_key TEXT NOT NULL, target TEXT NOT NULL,
@@ -306,7 +306,7 @@ async fn assert_no_revision_columns(pool: &PgPool) {
     }
 }
 
-async fn assert_migrated_guidance(pool: &PgPool, phase: &str) {
+async fn assert_retired_tables_absent(pool: &PgPool) {
     let retired: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_tables WHERE schemaname='analysis_g'
          AND tablename IN ('guidance','guidance_audit')",
@@ -315,12 +315,23 @@ async fn assert_migrated_guidance(pool: &PgPool, phase: &str) {
     .await
     .unwrap();
     assert_eq!(retired, 0);
+}
+async fn assert_migrated_guidance(pool: &PgPool, phase: &str) {
+    assert_retired_tables_absent(pool).await;
+    let text: String = sqlx::query_scalar(
+        "SELECT entries::jsonb->0->>'text' FROM analysis_g.agent_guidance
+         WHERE owner_key='fixture-owner' AND target=''",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(text, "saved");
     let audit_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM analysis_g.agent_guidance_events")
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(audit_count, if phase == "save" { 0 } else { 2 });
+    assert_eq!(audit_count, if phase == "save" { 1 } else { 3 });
 }
 
 async fn assert_migrated_schema(pool: &PgPool, phase: &str) {
@@ -340,7 +351,7 @@ async fn assert_migrated_writes(pool: &PgPool, store: &Store) {
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(audit_count, 2);
+    assert_eq!(audit_count, 3);
 }
 
 async fn run_postgres_phase(phase: &str) {

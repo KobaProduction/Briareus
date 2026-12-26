@@ -11,6 +11,7 @@ import NumberInput from "@/shared/ui/NumberInput.vue"
 import TextInput from "@/shared/ui/TextInput.vue"
 import MarkdownEditorDialog from "@/shared/ui/MarkdownEditorDialog.vue"
 import MarkdownPreview from "@/shared/ui/MarkdownPreview.vue"
+import { confirmAction } from "@/shared/ui/confirmation"
 import GuidanceToolTable from "./GuidanceToolTable.vue"
 
 const props = defineProps<{ hand: string; embedded?: boolean }>()
@@ -56,7 +57,7 @@ const valid = computed(() => {
     const name = item.name.toLowerCase()
     if (!name.trim() || name.trim() !== name || names.has(name) || bytes(item.name) > 96 || /\p{Cc}/u.test(name)) return false
     names.add(name)
-    return !!item.text.trim() && (scope.value === "hints" || [...item.text].length <= (profile.value?.max_chars ?? 200)) && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
+    return !!item.text.trim() && (item.kind === "hint" || [...item.text].length <= (profile.value?.max_chars ?? 200)) && !/\p{Cc}/u.test(item.text.replace(/[\n\r\t]/g, ""))
   })
 })
 const selection = () => ({ tool: tool.value, operation: operation.value })
@@ -64,6 +65,16 @@ const editorOpen = computed(() => editing.value !== null)
 const entryKind = computed<"prompt" | "hint">(() => scope.value === "hints" ? "hint" : "prompt")
 const openingTool = ref(false)
 const toolRows = ref<GuidanceToolRow[]>([])
+const retired = ref<GuidanceToolRow[]>([])
+const layers = ["base", "user"] as const
+async function removeRetired(row: GuidanceToolRow, layer: typeof layers[number]) {
+  const hand = props.hand
+  await confirmAction(t("analyzerG.guidance.confirmRemove", { target: row.name, layer: label(layer) }), async () => {
+    if (hand !== props.hand) return
+    await settingsApi.deleteRetiredGuidance(hand, row.name, layer === "base")
+    if (hand === props.hand) await loadToolRows()
+  })
+}
 const toolRowsLoading = ref(false)
 const toolRowsError = ref(false)
 let toolRowsGeneration = 0
@@ -73,7 +84,10 @@ async function loadToolRows() {
   toolRowsError.value = false
   try {
     const result = await settingsApi.handGuidanceTools(props.hand)
-    if (current === toolRowsGeneration) toolRows.value = result.tools
+    if (current === toolRowsGeneration) {
+      toolRows.value = result.tools
+      retired.value = result.retired ?? []
+    }
   } catch {
     if (current === toolRowsGeneration) toolRowsError.value = true
   } finally {
@@ -99,10 +113,13 @@ function changeScope(next: string) {
 async function openToolEditor(name: string, layer: "base" | "user") {
   if (busy.value || openingTool.value || hasUnsavedChanges.value) return
   openingTool.value = true
+  const oldLayer = tab.value
   tab.value = layer
   await load(name, "")
+  if (error.value) tab.value = oldLayer
   openingTool.value = false
   if (!profile.value || error.value) return
+  if (!draft.value.some(entry => entry.kind === entryKind.value) && draft.value.length === 8) return
   if (!draft.value.some(entry => entry.kind === entryKind.value)) draft.value.push({ name: entryKind.value === "hint" ? `hint-${layer}` : layer, kind: entryKind.value, text: "", enabled: true })
   editing.value = draft.value.findIndex(entry => entry.kind === entryKind.value)
 }
@@ -153,7 +170,7 @@ async function saveLimit() {
   limitSaving.value = true
   limitError.value = false
   try {
-    const result = await settingsApi.saveGuidanceSettings(props.hand, limitDraft.value, tool.value ? { tool: tool.value } : {})
+    const result = await settingsApi.saveGuidanceSettings(props.hand, limitDraft.value, selection())
     limitPersisted.value = result.max_chars
     limitDraft.value = result.max_chars
     if (profile.value) profile.value.max_chars = result.max_chars
@@ -175,10 +192,11 @@ async function save() {
     const result = tab.value === "base"
       ? await settingsApi.saveBaseGuidance(props.hand, selection(), draft.value)
       : await settingsApi.saveHandGuidance(props.hand, selection(), draft.value)
+    if (current !== profile.value) return
     if (tab.value === "base") { current.base_used = baseUsed.value; current.base = result }
     else { current.user_used = userUsed.value; current.user = result }
     reset(result)
-    if (tool.value && scope.value !== "help") {
+    if (tool.value && !operation.value && scope.value !== "help") {
       toolRows.value = toolRows.value.map(row => row.name === tool.value ? { ...row, [tab.value]: result } : row)
     }
     saved.value = true
@@ -193,6 +211,7 @@ watch(() => props.hand, () => {
   profile.value = undefined
   scope.value = "help"
   toolRows.value = []
+  retired.value = []
   ++toolRowsGeneration
   void load("", "")
   void loadDefaultLimit()
@@ -233,9 +252,32 @@ onMounted(() => { void load(); void loadDefaultLimit() })
             <p v-if="toolRowsLoading" role="status" class="text-xs text-muted-foreground">{{ t('analyzerG.loading') }}</p>
             <p v-if="toolRowsError" role="alert" class="text-xs text-destructive">{{ label('failure') }} <Button size="sm" variant="outline" @click="loadToolRows">{{ label('reload') }}</Button></p>
             <GuidanceToolTable v-if="!toolRowsLoading && !toolRowsError" :tools="toolRows" :kind="entryKind" :tool-label="label('tool')" :base-label="label(scope === 'hints' ? 'baseHint' : 'base')" :user-label="label(scope === 'hints' ? 'userHint' : 'user')" :edit-label="label('editMarkdown')" :empty-label="label('noTools')" :busy="busy || openingTool || hasUnsavedChanges" :selected-tool="tool" :selected-layer="tab" @edit="openToolEditor" />
-            <div v-if="tool && !editing" class="rounded-lg border border-border p-4">
+            <section v-if="retired.length && !toolRowsLoading && !toolRowsError" class="space-y-3 rounded-lg border border-border p-3">
+              <h3 class="text-sm font-semibold">{{ label("retired") }}</h3>
+              <p class="text-xs text-muted-foreground">{{ label("retiredInfo") }}</p>
+              <details v-for="row in retired" :key="row.name" class="text-sm">
+                <summary class="cursor-pointer break-all font-mono text-xs">{{ row.name }}</summary>
+                <template v-for="layer in layers" :key="layer">
+                  <div v-if="row[layer].entries.length" class="mt-2 space-y-2 border-t pt-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <strong>{{ label(layer) }}</strong>
+                      <Button size="sm" variant="outline" :disabled="busy || hasUnsavedChanges" @click="removeRetired(row, layer)">
+                        <Trash2 class="mr-1 size-4" />{{ label('removeSaved') }}
+                      </Button>
+                    </div>
+                    <div v-for="entry in row[layer].entries" :key="entry.name" class="break-words">
+                      <span class="text-xs font-medium">{{ entry.name }} · {{ label(entry.kind) }}</span>
+                      <p class="whitespace-pre-wrap text-xs text-muted-foreground">{{ entry.text }}</p>
+                    </div>
+                  </div>
+                </template>
+              </details>
+            </section>
+            <div v-if="tool && editing === null" class="rounded-lg border border-border p-4">
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
 
+              <p v-if="profile.developer.description" class="mt-2 text-xs text-muted-foreground">{{ profile.developer.description }}</p>
+              <AppSelect v-if="operations.length > 1" class="mt-3" :model-value="operation || '*'" :options="operations" :ariaLabel="label('operation')" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
               <div v-if="scope === 'help-tools'" class="mt-3 flex flex-wrap items-end gap-2"><label class="text-xs font-medium">{{ label('sharedLimit') }}<NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /></label><Button size="sm" variant="outline" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>
               <div v-for="(entry, index) in draft" v-show="entry.kind === entryKind" :key="index" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2"><Switch v-model="entry.enabled" :disabled="busy" /><TextInput v-model="entry.name" class="min-w-32 flex-1" :disabled="busy" /><Button size="sm" variant="outline" @click="editing = index">{{ label('editMarkdown') }}</Button><Button size="icon" variant="ghost" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button></div>
               <Button size="sm" variant="outline" class="mt-3" :disabled="busy || draft.length >= 8" @click="draft.push({ name: `${entryKind}-${draft.length + 1}`, kind: entryKind, text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>

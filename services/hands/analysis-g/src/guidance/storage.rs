@@ -36,6 +36,19 @@ impl Repository {
         }
     }
 
+    pub(super) fn shared(&self) -> Option<GuidanceRepository> {
+        self.pool.clone().map(|pool| {
+            GuidanceRepository::new(pool, "analysis_g").expect("static Analyzer-G schema")
+        })
+    }
+
+    pub async fn target_limit(&self, target: &str) -> Result<usize, ErrorData> {
+        match self.shared() {
+            Some(repo) => repo.limit_for(target).await.map_err(|_| unavailable()),
+            None => self.limit().await,
+        }
+    }
+
     pub async fn limit(&self) -> Result<usize, ErrorData> {
         let Some(pool) = &self.pool else {
             return Ok(briareus_guidance::budget::DEFAULT_LIMIT);

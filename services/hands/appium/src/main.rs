@@ -38,7 +38,7 @@ async fn load_admin(
         "appium_hand",
         token,
         "Call get_help for Appium guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         tools,
     )
     .await

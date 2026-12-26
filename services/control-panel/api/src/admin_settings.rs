@@ -205,7 +205,7 @@ fn guidance_routes() -> Router<AdminState> {
     guidance_settings_routes()
         .route(
             "/admin/api/guidance/{hand}/tools",
-            get(hand_guidance::read_tools),
+            get(hand_guidance::read_tools).delete(hand_guidance::delete_retired),
         )
         .route(
             "/admin/api/guidance/{hand}/base",

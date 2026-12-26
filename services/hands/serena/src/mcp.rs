@@ -549,7 +549,7 @@ async fn get_help(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://serena/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,
@@ -569,7 +569,7 @@ impl ServerHandler for Hand {
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://serena/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
             guide.resource(),
@@ -582,7 +582,7 @@ impl ServerHandler for Hand {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://serena/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
     }
@@ -788,7 +788,7 @@ async fn serena_guidance(
         "serena",
         &token,
         "Call get_help for Serena guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         Vec::new(),
     )
     .await?;

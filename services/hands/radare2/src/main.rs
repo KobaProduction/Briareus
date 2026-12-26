@@ -91,7 +91,7 @@ async fn prepare_guidance(
         "radare2",
         &token,
         "Call get_help for radare2 guidance.",
-        include_str!("../README.md"),
+        include_str!("SKILL.md"),
         Vec::new(),
     )
     .await?;

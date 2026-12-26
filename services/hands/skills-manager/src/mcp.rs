@@ -232,7 +232,7 @@ fn resolve_skills_help(
 ) -> Result<Json<Value>, String> {
     unified_help::Guide {
         uri: "skill://skills-manager/SKILL.md",
-        markdown: include_str!("../README.md"),
+        markdown: include_str!("SKILL.md"),
     }
     .resolve(&args, |name, operation| {
         let tool = hand
@@ -408,7 +408,7 @@ async fn skills_help(
     unified_help::resolve_with_user(
         unified_help::Guide {
             uri: "skill://skills-manager/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         },
         args,
         context,
@@ -429,7 +429,7 @@ impl ServerHandler for SkillsManager {
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://skills-manager/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
             guide.resource(),
@@ -442,7 +442,7 @@ impl ServerHandler for SkillsManager {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let guide = unified_help::Guide {
             uri: "skill://skills-manager/SKILL.md",
-            markdown: include_str!("../README.md"),
+            markdown: include_str!("SKILL.md"),
         };
         Ok(rmcp::model::ReadResourceResult::new(vec![guide.read(&request.uri)?]).into())
     }

@@ -701,10 +701,15 @@ Guidance is now presented as three scopes within the shared Instructions tab:
 **Help** (the root `get_help` guide), **Tool help** (additional `get_help`
 content for a selected published tool), and **Hints** (advisory metadata on
 matching MCP calls). `get_help` itself is not a configurable tool row; it
-remains a built-in MCP read-only utility. Operations are not separately
-selectable in the new editor. Tool help and hints share the owner's existing
-persisted target rows but edit their respective `prompt` and `hint` kinds
-without discarding the other kind. Each row has base and caller-owned layers.
+remains a built-in MCP read-only utility. When the published catalog declares
+operations, the editor also offers a selector for operation-specific entries.
+Editing a prompt preserves the hints on the same target and vice versa.
+
+A newly published tool starts with a generated base prompt and hint until
+someone saves its base layer. An explicitly empty layer stays empty. Saved
+entries for missing tools and operations remain visible separately. They become
+active again if the same storage key returns. Deleting a retired layer requires
+confirmation and preserves the other layer and other users’ personal entries.
 
 The shared PostgreSQL configuration now supplies a **200-character default**
 for each help target, and owner-specific target overrides can be set independently

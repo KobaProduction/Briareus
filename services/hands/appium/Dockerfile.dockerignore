@@ -1,6 +1,11 @@
 # Keep the independent Appium image free of other applications and secrets.
 **
 !shared/
+!shared/contracts/
+!shared/contracts/guidance/
+!shared/contracts/guidance/Cargo.toml
+!shared/contracts/guidance/src/
+!shared/contracts/guidance/src/**
 !shared/hand-required/
 !shared/hand-required/service-discovery/
 !shared/hand-required/service-discovery/Cargo.toml
