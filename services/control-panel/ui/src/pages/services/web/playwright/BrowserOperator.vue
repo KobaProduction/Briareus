@@ -47,6 +47,7 @@ import {
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { browserViewPreferences } from "./browser-view-preferences"
+import { devicePresets, deviceViewport } from "./device-presets"
 import { browserDisplayScale, scaledFrameSize } from "@/shared/lib/browser-display"
 
 import {
@@ -108,6 +109,13 @@ const viewportPending = ref("")
 const viewportError = ref("")
 const scaleDraft = ref<number | string>(100)
 const displayScale = browserViewPreferences.scale
+const pinnedDevices = browserViewPreferences.pinnedDevices
+const quickDevices = computed(() => devicePresets.filter(device => pinnedDevices.value.includes(device.id)))
+function toggleDevicePin(id: string): void {
+  pinnedDevices.value = pinnedDevices.value.includes(id)
+    ? pinnedDevices.value.filter(value => value !== id)
+    : pinnedDevices.value.length < 5 ? [...pinnedDevices.value, id] : pinnedDevices.value
+}
 const themePreset = ref<"system" | "light" | "dark">("dark")
 const screen = ref<HTMLImageElement | null>(null)
 const dims = ref({ w: 1280, h: 720 })
@@ -199,21 +207,13 @@ function capabilityEnabled(name: string): boolean {
 }
 const canSetViewport = computed(() => capabilityEnabled("set_viewport"))
 const canSetTheme = computed(() => capabilityEnabled("set_theme"))
-const viewportOptions = computed(() => [
-  { label: `${t("browser.mobile")} · 360 × 800`, value: "360x800" },
-  { label: `${t("browser.mobile")} · 390 × 844`, value: "390x844" },
-  { label: `${t("browser.mobile")} · 412 × 915`, value: "412x915" },
-  { label: `${t("browser.tablet")} · 768 × 1024`, value: "768x1024" },
-  { label: `${t("browser.tablet")} · 1024 × 768`, value: "1024x768" },
-  { label: "1280 × 720", value: "1280x720" },
-  { label: "1440 × 900", value: "1440x900" },
-  { label: "1920 × 1080", value: "1920x1080" },
-  { label: "2560 × 1440", value: "2560x1440" },
-])
+const viewportOptions = computed(() => devicePresets.map(device => ({
+  label: `${device.label} · ${device.width} × ${device.height}`,
+  value: device.id,
+})))
 const viewportPreset = computed(() => {
   if (customViewport.value || !actualViewport.value) return "custom"
-  const value = `${actualViewport.value.width}x${actualViewport.value.height}`
-  return viewportOptions.value.some(option => option.value === value) ? value : "custom"
+  return devicePresets.find(device => device.width === actualViewport.value?.width && device.height === actualViewport.value?.height)?.id ?? "custom"
 })
 const viewportChoices = computed(() => [...viewportOptions.value, { label: t("browser.customViewport"), value: "custom" }])
 const viewportReady = computed(() => live.value && canSetViewport.value && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value && Boolean(selectedId.value) && !viewportPending.value)
@@ -675,8 +675,8 @@ function setViewportPreset(value: string): void {
     viewportHeight.value = actualViewport.value?.height ?? ""
     return
   }
-  const [width, height] = value.split("x").map(Number)
-  void applyViewport(width, height)
+  const device = deviceViewport(value)
+  if (device) void applyViewport(device.width, device.height)
 }
 async function applyViewport(width: unknown, height: unknown): Promise<void> {
   if (!viewportReady.value) return
@@ -993,6 +993,12 @@ onBeforeUnmount(() => {
       {{ t("browser.agentDeveloper") }}
       <Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" />
     </label>
+    <div class="flex min-w-0 flex-wrap gap-1" data-browser-quick-devices>
+      <Button v-for="device in quickDevices" :key="device.id" type="button" size="sm"
+        :variant="viewportPreset === device.id ? 'default' : 'outline'" class="h-7 px-2 text-xs"
+        :disabled="!viewportReady" :title="`${device.width} × ${device.height}`"
+        @click="setViewportPreset(device.id)">{{ device.label }}</Button>
+    </div>
     <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs whitespace-nowrap" data-browser-restart
         :title="t('services.restartBrowser')" :aria-label="t('services.restartBrowser')" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')">
@@ -1011,6 +1017,15 @@ onBeforeUnmount(() => {
           <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
           <div class="w-52 max-w-[55vw]"><AppSelect :model-value="viewportPreset" :options="viewportChoices" :ariaLabel="t('browser.viewport')"
             :disabled="!viewportReady" @update:model-value="setViewportPreset" /></div>
+        </div>
+        <div class="flex flex-wrap gap-1" data-browser-device-pins>
+          <Button v-for="device in devicePresets" :key="device.id" type="button" size="sm"
+            :variant="pinnedDevices.includes(device.id) ? 'default' : 'outline'"
+            :aria-pressed="pinnedDevices.includes(device.id)" :disabled="!pinnedDevices.includes(device.id) && pinnedDevices.length >= 5"
+            :title="`${device.width} × ${device.height}`" @click="toggleDevicePin(device.id)">
+            {{ pinnedDevices.includes(device.id) ? '★' : '☆' }} {{ device.label }}
+          </Button>
+          <span class="self-center text-muted-foreground">{{ t('browser.pinDevicesHint') }}</span>
         </div>
         <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
         <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
