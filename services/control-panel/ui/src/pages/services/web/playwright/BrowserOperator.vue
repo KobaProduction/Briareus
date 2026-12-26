@@ -70,7 +70,7 @@ import { pageActivity } from "@/shared/lib/page-activity"
 import { notifications } from "@/shared/notifications/bus"
 import { frontendTelemetry } from "@/shared/telemetry/client"
 
-import type { BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage, BrowserConnectionDetails } from "@/shared/api/browser-contracts"
+import type { SiteRequest, SiteRow, BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage, BrowserConnectionDetails } from "@/shared/api/browser-contracts"
 
 const { t } = useI18n()
 const state = ref<BrowserOperatorState>({})
@@ -183,15 +183,35 @@ function showTabCookies() {
   openPreferences()
   settingsTab.value = "auth"
 }
+const siteRequests = new Map<string, (rows?: SiteRow[]) => void>()
+const loadSites: SiteRequest = async (row, action = "list", minutes = 0) => {
+  if (capabilityEnabled("local_runtime")) {
+    return request<SiteRow[]>("/api/browser/local-tabs", row ? {
+      method: "POST", body: jsonBody({ id: row.id, page: row.page, host: row.host, action, minutes }),
+    } : {})
+  }
+  const request_id = createUuid()
+  return new Promise<SiteRow[]>((resolve, reject) => {
+    const timer = window.setTimeout(() => finish(), 15000)
+    function finish(rows?: SiteRow[]) {
+      clearTimeout(timer)
+      siteRequests.delete(request_id)
+      if (rows) resolve(rows)
+      else reject(new Error(t("browser.sessionError")))
+    }
+    siteRequests.set(request_id, finish)
+    if (!send({ type: "site_cookies", request_id, page_id: row?.page, host: row?.host, action, minutes })) finish()
+  })
+}
 async function clearCurrentCookies() {
   const page = selectedId.value
   try {
-    const rows = await request<{id:string; page:string; host:string; title:string; count:number}[]>("/api/browser/local-tabs")
+    const rows = await loadSites()
     const row = rows.find(item => item.page === page)
     if (!row || selectedId.value !== page) return
     if (!row.count) { showTabCookies(); return }
     await confirmAction(t("browser.cookiesConfirm", {host:row.host,title:row.title}), async () => {
-      await request("/api/browser/local-tabs",{method:"POST",body:jsonBody({id:row.id,page,host:row.host,action:"cookies"})})
+      await loadSites(row, "cookies")
     })
   } catch { browserError.value = t("browser.sessionError") }
 }
@@ -405,6 +425,7 @@ async function connect(): Promise<void> {
     }
     current.onclose = (event) => {
       if (!isCurrent()) return
+      for (const finish of siteRequests.values()) finish()
       clearSelection()
       actualViewport.value = null
       resetViewportRevision()
@@ -450,6 +471,14 @@ async function connect(): Promise<void> {
     current.onmessage = (event) => {
       if (!isCurrent()) return
       const payload = JSON.parse(event.data) as BrowserOperatorMessage
+      if (payload.type === "site_cookies") {
+        siteRequests.get(payload.request_id)?.(payload.rows)
+        return
+      }
+      if (payload.type === "error" && payload.request_id && siteRequests.has(payload.request_id)) {
+        siteRequests.get(payload.request_id)?.()
+        return
+      }
       if (payload.type === "state") {
         const restore = reopening.value
         if (restore && (payload.request_id === restore.requestId ||
@@ -1088,7 +1117,7 @@ onBeforeUnmount(() => {
         <template #heading>
           <DialogTitle class="shrink-0 max-[420px]:text-sm">{{ t('browser.playwrightSettings') }}</DialogTitle>
         </template>
-        <TabSessions @select="page => { preferencesOpen = false; selectPage(page) }" v-if="settingsTab === 'auth' && capabilityEnabled('session_controls')" />
+        <TabSessions :load-sites="loadSites" @select="page => { preferencesOpen = false; selectPage(page) }" v-if="settingsTab === 'auth' && capabilityEnabled('session_controls')" />
         <template v-else>
           <div class="mb-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2 border-b border-border pb-3">
             <Button data-browser-restart class="w-full" variant="outline" size="sm" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')">

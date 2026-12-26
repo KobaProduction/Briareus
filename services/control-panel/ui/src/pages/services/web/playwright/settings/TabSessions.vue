@@ -6,10 +6,10 @@ import { computed, onMounted, onBeforeUnmount, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { Clock3, Eraser } from "lucide-vue-next"
 import Button from "@/shared/ui/Button.vue"
-import { request, jsonBody } from "@/shared/api/transport"
+import type { SiteRequest, SiteRow as TabRow } from "@/shared/api/browser-contracts"
 import { confirmAction } from "@/shared/ui/confirmation"
 
-type TabRow = {lastActivity?:number; managed?:boolean; id:string; page:string; host:string; title:string; active:boolean; count:number; expires:number; shared:number}
+const props = defineProps<{ loadSites: SiteRequest }>()
 const emit = defineEmits<{select:[page:string]}>()
 const { t, locale } = useI18n()
 const activityTime = computed(() => new Intl.DateTimeFormat(locale.value, {
@@ -33,7 +33,6 @@ const busy = ref(false)
 const offline = ref(false)
 const error = ref(false)
 const message = ref("")
-const endpoint = "/api/browser/local-tabs"
 const durations = computed(() => [15, 30, 60, 120, 240].map(n => ({
   value: String(n),
   label: n < 60 ? t("browser.minutesShort", { n }) : t("browser.hoursShort", { n: n / 60 }),
@@ -53,7 +52,7 @@ async function refresh() {
   if (busy.value) return
   const version = ++sequence
   try {
-    const data = await request<TabRow[]>(endpoint)
+    const data = await props.loadSites()
     if (version === sequence) { rows.value = data; offline.value = false }
   } catch { if (version === sequence) offline.value = true }
 }
@@ -65,7 +64,7 @@ async function change(row: TabRow, action: "cookies" | "timer", minutes = 0) {
     message.value = ""
     error.value = false
     try {
-      rows.value = await request<TabRow[]>(endpoint, {method:"POST",body:jsonBody({id:row.id,page:row.page,host:row.host,action,minutes})})
+      rows.value = await props.loadSites(row, action, minutes)
       now.value = Date.now()
       message.value = t(action === "cookies" ? "browser.cookiesCleared" : minutes ? "browser.timerSet" : "browser.timerOff")
     } catch (e) { error.value = true; if (action !== "timer") throw e }

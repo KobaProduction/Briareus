@@ -266,6 +266,11 @@ enum Command {
         request_id: String,
         url: String,
     },
+    SiteCookies {
+        request_id: String,
+        #[serde(flatten)]
+        site: crate::browser::SiteRequest,
+    },
     ClipboardRead {
         #[serde(default)]
         page_id: String,
@@ -284,6 +289,7 @@ impl Command {
             | Self::Navigate { request_id, .. }
             | Self::SelectPage { request_id, .. }
             | Self::ReopenClosedPage { request_id }
+            | Self::SiteCookies { request_id, .. }
             | Self::ClipboardRead { request_id, .. }
             | Self::ConnectionInfo { request_id, .. } => request_id,
             _ => "",
@@ -1087,6 +1093,7 @@ async fn clipboard_read(
 
 #[derive(Clone, Copy)]
 enum OperatorAction {
+    Cookies,
     Input,
     Read,
     Navigation,
@@ -1099,6 +1106,7 @@ impl Command {
     fn action(&self) -> OperatorAction {
         match self {
             Self::Mouse(_) | Self::Key { .. } | Self::Text { .. } => OperatorAction::Input,
+            Self::SiteCookies { .. } => OperatorAction::Cookies,
             Self::ConnectionInfo { .. } | Self::ClipboardRead { .. } => OperatorAction::Read,
             Self::SelectPage { .. }
             | Self::NewPage { .. }
@@ -1115,29 +1123,42 @@ impl Command {
     }
 }
 
+async fn operator_cookies(
+    owner: &Owner,
+    command: &Command,
+    controls: &Outbox,
+) -> std::result::Result<(), BrowserError> {
+    let Command::SiteCookies { request_id, site } = command else {
+        unreachable!()
+    };
+    let rows = owner.browser.site_cookies(&owner.token, site).await?;
+    let _ = send(
+        controls,
+        json!({"type":"site_cookies","request_id":request_id,"rows":rows}),
+    )
+    .await;
+    Ok(())
+}
+
 async fn dispatch_operator_action(
     owner: &Owner,
     command: &Command,
     controls: &Outbox,
 ) -> std::result::Result<bool, BrowserError> {
-    match command.action() {
+    let action = command.action();
+    match action {
         OperatorAction::Input => input_command(owner, command).await?,
+        OperatorAction::Cookies => operator_cookies(owner, command, controls).await?,
         OperatorAction::Read => operator_read(owner, command, controls).await?,
-        OperatorAction::Navigation => {
-            operator_navigation(owner, command, controls).await?;
-            return Ok(true);
-        }
-        OperatorAction::Page => {
-            page_management(owner, command).await?;
-            return Ok(true);
-        }
-        OperatorAction::Settings => {
-            operator_settings(owner, command).await?;
-            return Ok(true);
-        }
+        OperatorAction::Navigation => operator_navigation(owner, command, controls).await?,
+        OperatorAction::Page => page_management(owner, command).await?,
+        OperatorAction::Settings => operator_settings(owner, command).await?,
         OperatorAction::Ignore => {}
     }
-    Ok(false)
+    Ok(matches!(
+        action,
+        OperatorAction::Navigation | OperatorAction::Page | OperatorAction::Settings
+    ))
 }
 
 async fn command(
