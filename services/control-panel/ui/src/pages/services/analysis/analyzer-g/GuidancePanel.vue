@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { ArrowDown, ArrowUp, LockKeyhole, Plus, Trash2 } from "lucide-vue-next"
 import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser } from "@/shared/api/settings"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
@@ -102,13 +102,25 @@ onMounted(() => { void load() })
     <div v-if="profile" class="mb-4 grid min-w-0 gap-3 sm:grid-cols-2">
       <div class="min-w-0 space-y-1">
         <label for="guidance-tool" class="text-xs text-muted-foreground">{{ label("tool") }}</label>
-        <AppSelect id="guidance-tool" :model-value="tool || '*'" :ariaLabel="label('tool')" :options="tools"
-          :disabled="busy || dirty" @update:model-value="select($event)" />
+        <Select :model-value="tool || '*'" @update:model-value="select(String($event))" :disabled="busy || dirty">
+          <SelectTrigger id="guidance-tool" :aria-label="label('tool')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in tools" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       <div v-if="operations.length > 1" class="min-w-0 space-y-1">
         <label for="guidance-operation" class="text-xs text-muted-foreground">{{ label("operation") }}</label>
-        <AppSelect id="guidance-operation" :model-value="operation || '*'" :ariaLabel="label('operation')" :options="operations"
-          :disabled="busy || dirty" @update:model-value="select($event, true)" />
+        <Select :model-value="operation || '*'" @update:model-value="select(String($event), true)" :disabled="busy || dirty">
+          <SelectTrigger id="guidance-operation" :aria-label="label('operation')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in operations" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
     </div>
     <p v-if="loading" role="status" class="text-sm">{{ t("analyzerG.loading") }}</p>
@@ -151,8 +163,14 @@ onMounted(() => { void load() })
             </label>
             <div class="space-y-1">
               <label :for="'guidance-kind-' + index">{{ label("kind") }}</label>
-              <AppSelect :id="'guidance-kind-' + index" :model-value="entry.kind" :options="kinds" :ariaLabel="label('kind')" :disabled="busy"
-                @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" />
+              <Select :model-value="entry.kind" @update:model-value="entry.kind = $event === 'hint' ? 'hint' : 'prompt'" :disabled="busy">
+                <SelectTrigger :id="'guidance-kind-' + index" :aria-label="label('kind')" class="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectItem v-for="option in kinds" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
           <label class="block space-y-1">{{ label("text") }}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AccountPayload } from "@/shared/api/accounts"
@@ -67,7 +68,10 @@ onBeforeUnmount(() => { cancelRead(); emit("invalid", false) })
       <div class="font-medium">{{ label }} <span v-if="keepExisting" class="font-normal text-muted-foreground">({{ t('accounts.leaveBlank') }})</span></div>
       <input type="file" accept=".pem,.key,application/x-pem-file" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 text-sm file:mr-3 file:rounded file:border-0 file:bg-accent file:px-2 file:py-1 file:text-foreground" :aria-label="t('accounts.choosePrivateKey')" @change="readKey" />
       <div v-if="fileName" class="flex min-w-0 items-center gap-2">
-        <span class="min-w-0 truncate text-muted-foreground" :title="fileName">{{ fileName }}</span>
+        <Tooltip :disabled="!(fileName)">
+          <TooltipTrigger as-child><span class="min-w-0 truncate text-muted-foreground">{{ fileName }}</span></TooltipTrigger>
+          <TooltipContent>{{ fileName }}</TooltipContent>
+        </Tooltip>
         <Button size="sm" variant="ghost" @click="change('')">{{ t('accounts.clearPrivateKey') }}</Button>
       </div>
       <Button size="sm" variant="outline" :aria-expanded="pasteOpen" @click="pasteOpen = !pasteOpen">{{ t(pasteOpen ? 'accounts.hidePrivateKey' : 'accounts.pastePrivateKey') }}</Button>

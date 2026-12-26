@@ -1,3 +1,19 @@
+/** Add a scheme only to bare hosts. The browser service owns explicit scheme policy. */
+export function navigationAddress(input: string): string | null {
+  const value = input.trim()
+  if (!value) return null
+  const hostPort = /^[^/:?#]+:\d+(?:[/?#]|$)/.test(value)
+  if (!hostPort && /^[a-z][a-z0-9+.-]*:/i.test(value)) return value
+  try {
+    const url = new URL(value.startsWith("//") ? "https:" + value : "https://" + value)
+    if (url.username || url.password) return null
+    if (/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname)) url.protocol = "http:"
+    return url.href
+  } catch {
+    return null
+  }
+}
+
 /** Keep a user's address draft authoritative while it is being edited or submitted. */
 export function reconciledAddress(
   draft: string,
@@ -208,4 +224,12 @@ export function navigationConfirmed(pending: {requestId: string; pageId: string}
  * its own frames and failures may affect the currently selected target. */
 export function browserStreamMatches(selected: string, stream: string | null, page: string, incoming?: string): boolean {
   return Boolean(selected) && selected === page && (stream === null ? incoming === undefined : incoming === stream)
+}
+
+// Only normalize shortcuts. Text entry must keep the active keyboard layout.
+export function shortcutKey(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey">): string {
+  if (!event.ctrlKey && !event.metaKey) return event.key
+  if (/^Key[A-Z]$/.test(event.code)) return event.code.slice(3).toLowerCase()
+  if (/^Digit[0-9]$/.test(event.code)) return event.code.slice(5)
+  return event.key.length === 1 ? event.key.toLowerCase() : event.key
 }

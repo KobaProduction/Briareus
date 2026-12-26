@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import NumberInput from "@/shared/ui/NumberInput.vue"
 import { useI18n } from "vue-i18n"
 import { controlPanelApi, type BrowserManagedConfiguration, type BrowserManagedSession, type BrowserManagedPages, type BrowserSessionRights, type BrowserLeasePolicy, type BrowserManagedRuntime } from "@/shared/api/control-panel"
 import Button from "@/shared/ui/Button.vue"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import LoadingSkeleton from "@/shared/ui/LoadingSkeleton.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import { eventBus } from "@/shared/events/bus"
@@ -318,46 +319,54 @@ onBeforeUnmount(() => { disposed = true; stopEvents?.(); clearTimeout(expiryTime
       </div>
     </template>
 
-    <AppDialog :open="Boolean(selectedId) && Boolean(draft)" :busy="draftSaving" :title="t('managedSessions.edit')" width="800px" :close-label="t('managedSessions.close')" @close="closeSession">
-      <div v-if="draft" class="space-y-4">
-        <p v-if="draftError" role="alert" class="break-words text-sm text-destructive">{{ draftError }}</p>
-        <label class="block space-y-1 text-sm"><span class="font-medium">{{ t("managedSessions.sessionLabel") }}</span>
-          <input v-model="draft.label" maxlength="120" :disabled="working" class="w-full rounded-md border border-border bg-background px-3 py-2" @input="draftDirty = true" />
-        </label>
-        <p class="break-all text-xs text-muted-foreground">{{ draft.id }}</p>
-        <fieldset class="grid gap-2 sm:grid-cols-2" :disabled="working">
-          <legend class="mb-1 text-sm font-medium">{{ t("managedSessions.sessionPermissions") }}</legend>
-          <label v-for="permission in permissions" :key="permission.key" class="flex items-start gap-2 text-sm" :title="permission.hint">
-            <input v-model="draft.rights[permission.key]" type="checkbox" class="mt-1" @change="draftDirty = true" />
-            <span>{{ permission.label }}<small class="block text-muted-foreground">{{ permission.hint }}</small></span>
-          </label>
-        </fieldset>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-sm font-medium">{{ t("managedSessions.externalTabs") }}</span>
-          <Button size="sm" variant="outline" :disabled="working" @click="loadTabs">{{ t("managedSessions.listTabs") }}</Button>
-        </div>
-        <div v-if="pages[draft.id]" class="space-y-1">
-          <p v-if="staleOverrides" role="alert" class="rounded-md border border-destructive/50 p-2 text-xs text-destructive">{{ t("managedSessions.tabIdentityChanged") }}</p>
-          <p v-if="!pages[draft.id].pages.length" role="status" class="text-xs text-muted-foreground">{{ t("managedSessions.noTabs") }}</p>
-          <div v-for="page in pages[draft.id].pages" :key="page.page_id" class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2 text-xs">
-            <div class="min-w-0 flex-1"><b class="break-words">{{ page.title || page.url }}</b><p class="truncate text-muted-foreground">{{ page.url }}</p></div>
-            <Button v-if="!draft.tabs.some((tab) => tab.page_id === page.page_id)" size="sm" variant="outline" :disabled="working" @click="addTab(page.page_id)">{{ t("managedSessions.override") }}</Button>
+    <Dialog :open="Boolean(selectedId) && Boolean(draft)" @update:open="($event) => { if (!$event && !(draftSaving)) closeSession() }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[800px]" :busy="draftSaving" :close-label="t('managedSessions.close')">
+        <DialogHeader class="pr-6"><DialogTitle>{{ t('managedSessions.edit') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <div v-if="draft" class="space-y-4">
+            <p v-if="draftError" role="alert" class="break-words text-sm text-destructive">{{ draftError }}</p>
+            <label class="block space-y-1 text-sm"><span class="font-medium">{{ t("managedSessions.sessionLabel") }}</span>
+              <input v-model="draft.label" maxlength="120" :disabled="working" class="w-full rounded-md border border-border bg-background px-3 py-2" @input="draftDirty = true" />
+            </label>
+            <p class="break-all text-xs text-muted-foreground">{{ draft.id }}</p>
+            <fieldset class="grid gap-2 sm:grid-cols-2" :disabled="working">
+              <legend class="mb-1 text-sm font-medium">{{ t("managedSessions.sessionPermissions") }}</legend>
+              <Tooltip v-for="permission in permissions" :key="permission.key" :disabled="!(permission.hint)">
+                <TooltipTrigger as-child><label class="flex items-start gap-2 text-sm">
+                <input v-model="draft.rights[permission.key]" type="checkbox" class="mt-1" @change="draftDirty = true" />
+                <span>{{ permission.label }}<small class="block text-muted-foreground">{{ permission.hint }}</small></span>
+              </label></TooltipTrigger>
+                <TooltipContent>{{ permission.hint }}</TooltipContent>
+              </Tooltip>
+            </fieldset>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-medium">{{ t("managedSessions.externalTabs") }}</span>
+              <Button size="sm" variant="outline" :disabled="working" @click="loadTabs">{{ t("managedSessions.listTabs") }}</Button>
+            </div>
+            <div v-if="pages[draft.id]" class="space-y-1">
+              <p v-if="staleOverrides" role="alert" class="rounded-md border border-destructive/50 p-2 text-xs text-destructive">{{ t("managedSessions.tabIdentityChanged") }}</p>
+              <p v-if="!pages[draft.id].pages.length" role="status" class="text-xs text-muted-foreground">{{ t("managedSessions.noTabs") }}</p>
+              <div v-for="page in pages[draft.id].pages" :key="page.page_id" class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2 text-xs">
+                <div class="min-w-0 flex-1"><b class="break-words">{{ page.title || page.url }}</b><p class="truncate text-muted-foreground">{{ page.url }}</p></div>
+                <Button v-if="!draft.tabs.some((tab) => tab.page_id === page.page_id)" size="sm" variant="outline" :disabled="working" @click="addTab(page.page_id)">{{ t("managedSessions.override") }}</Button>
+              </div>
+            </div>
+            <div v-for="tab in draft.tabs" :key="tab.page_id" class="space-y-2 border-t border-border pt-2">
+              <div class="flex flex-wrap items-center justify-between gap-2"><code class="break-all text-xs">{{ tab.page_id }}</code><Button size="sm" variant="outline" :disabled="working" @click="removeTab(tab.page_id)">{{ t("managedSessions.removeOverride") }}</Button></div>
+              <fieldset class="grid gap-2 sm:grid-cols-3" :disabled="working">
+                <legend class="text-xs text-muted-foreground">{{ t("managedSessions.tabPermissions") }}</legend>
+                <label v-for="permission in permissions" :key="permission.key" class="flex items-center gap-2 text-xs">
+                  <input v-model="tab.rights[permission.key]" type="checkbox" :disabled="!draft.rights[permission.key]" @change="draftDirty = true" />{{ permission.label }}
+                </label>
+              </fieldset>
+            </div>
           </div>
         </div>
-        <div v-for="tab in draft.tabs" :key="tab.page_id" class="space-y-2 border-t border-border pt-2">
-          <div class="flex flex-wrap items-center justify-between gap-2"><code class="break-all text-xs">{{ tab.page_id }}</code><Button size="sm" variant="outline" :disabled="working" @click="removeTab(tab.page_id)">{{ t("managedSessions.removeOverride") }}</Button></div>
-          <fieldset class="grid gap-2 sm:grid-cols-3" :disabled="working">
-            <legend class="text-xs text-muted-foreground">{{ t("managedSessions.tabPermissions") }}</legend>
-            <label v-for="permission in permissions" :key="permission.key" class="flex items-center gap-2 text-xs">
-              <input v-model="tab.rights[permission.key]" type="checkbox" :disabled="!draft.rights[permission.key]" @change="draftDirty = true" />{{ permission.label }}
-            </label>
-          </fieldset>
-        </div>
-      </div>
-      <template #footer>
+        <DialogFooter>
         <Button size="sm" variant="outline" :disabled="draftSaving" @click="closeSession">{{ t("managedSessions.close") }}</Button>
         <Button size="sm" :disabled="!draftDirty || working || !draft?.label.trim()" @click="saveSession">{{ t(draftSaving ? "managedSessions.saving" : "managedSessions.save") }}</Button>
-      </template>
-    </AppDialog>
+      </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </section>
 </template>

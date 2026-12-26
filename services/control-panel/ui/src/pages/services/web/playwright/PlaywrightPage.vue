@@ -17,6 +17,7 @@ const useMode = defineStore("playwright-ui", {
   },
 })
 const mode = useMode(panelPinia)
+if (mode.mode === "cookies") mode.mode = "internal"
 const modes = computed(() => [
   { id: "internal", label: t("services.internalBrowser") },
   { id: "external", label: t("settings.externalBrowser") },

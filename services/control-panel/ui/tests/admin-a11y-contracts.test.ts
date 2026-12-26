@@ -58,9 +58,9 @@ describe("shared admin accessibility contract (#598)", () => {
 
   test("browser address and browser-theme selector have accessible labels", () => {
     const source = template("pages/services/web/playwright/BrowserOperator.vue")
-    const theme = elements(source, "AppSelect").find(node => boundValue(node, "model-value") === "themePreset")
+    const theme = elements(source, "SelectTrigger").find(node => node.props?.some(p => p.name === "id" && p.value?.content === "browser-theme-select"))
     expect(theme).toBeTruthy()
-    expect(boundValue(theme!, "ariaLabel")).toBe("t('browser.browserTheme')")
+    expect(boundValue(theme!, "aria-label")).toBe("t('browser.browserTheme')")
     expect((theme!.props ?? []).find(p => p.name === "id")?.value?.content).toBe("browser-theme-select")
     expect(elements(source, "label").some(label => (label.props ?? []).some(p => p.name === "for" && p.value?.content === "browser-theme-select"))).toBe(true)
     const input = elements(source, "input").find(node =>

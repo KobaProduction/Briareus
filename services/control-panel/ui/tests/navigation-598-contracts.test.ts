@@ -31,8 +31,10 @@ describe("Control Panel route and preview contracts (#598)", () => {
   test("preview never offers a working SSO switch or logout", () => {
     const { source, script } = sfc("app/App.vue")
     expect(script).toContain("if (runtimeConfig.preview) return")
-    expect(source).toContain('<Tooltip v-if="!runtimeConfig.preview" :label="t(\'app.switchAccount\')"')
-    expect(source).toContain('<Tooltip v-if="!runtimeConfig.preview" :label="t(\'app.signOut\')"')
+    const guarded = source.split('<Tooltip v-if="!runtimeConfig.preview">').slice(1).map(block => block.split("</Tooltip>")[0])
+    for (const action of ["app.switchAccount", "app.signOut"]) {
+      expect(guarded.some(block => block.includes("t('" + action + "')") && block.includes("<TooltipTrigger"))).toBe(true)
+    }
   })
 
   test("Analyzer-G and Analyzer-R use the same named generic provider page", () => {

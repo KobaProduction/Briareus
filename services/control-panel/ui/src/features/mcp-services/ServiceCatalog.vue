@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, ref } from "vue"
 import { Cable, Copy } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
@@ -7,14 +8,13 @@ import { serviceConnectionUrl } from "@/shared/services/catalog"
 import type { McpServiceDescriptor } from "@/shared/services/types"
 import type { DataTableColumn } from "@/shared/ui/table"
 import { notifications } from "@/shared/notifications/bus"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog"
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import RefreshAction from "@/shared/ui/RefreshAction.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import ServiceLogo from "@/shared/ui/ServiceLogo.vue"
-import Tooltip from "@/shared/ui/Tooltip.vue"
 const { t, te } = useI18n()
 const catalog = useServiceCatalog()
 const selectedId = ref<string | null>(null)
@@ -65,8 +65,14 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
             <div class="flex min-w-0 items-start gap-3">
               <ServiceLogo :service-id="record.id" />
               <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-medium" :title="record.name">{{ record.name }}</p>
-                <p class="truncate text-xs text-muted-foreground" :title="groupLabel(record.group)">{{ groupLabel(record.group) }}</p>
+                <Tooltip>
+                  <TooltipTrigger as-child><p class="truncate text-sm font-medium">{{ record.name }}</p></TooltipTrigger>
+                  <TooltipContent>{{ record.name }}</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger as-child><p class="truncate text-xs text-muted-foreground">{{ groupLabel(record.group) }}</p></TooltipTrigger>
+                  <TooltipContent>{{ groupLabel(record.group) }}</TooltipContent>
+                </Tooltip>
                 <span class="mt-1 inline-flex items-center gap-1.5 text-xs" :class="record.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'">
                   <span class="size-1.5 shrink-0 rounded-full" :class="record.connected ? 'bg-emerald-500' : 'bg-muted-foreground/50'" />
                   {{ t(record.connected ? "common.connected" : "common.disconnected") }}
@@ -77,7 +83,10 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
               <Button variant="outline" size="sm" class="min-w-0 flex-1" :disabled="!record.connected || !url(record)" @click="selectedId = record.id">
                 <Cable class="mr-2 size-3.5 shrink-0" />{{ t("services.connect") }}
               </Button>
-              <Button variant="ghost" size="icon" class="size-8 shrink-0" :title="t('services.copyAddress', { name: record.name })" :aria-label="t('services.copyAddress', { name: record.name })" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button>
+              <Tooltip>
+                <TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-8 shrink-0" :aria-label="t('services.copyAddress', { name: record.name })" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button></TooltipTrigger>
+                <TooltipContent>{{ t('services.copyAddress', { name: record.name }) }}</TooltipContent>
+              </Tooltip>
             </div>
           </li>
         </ul>
@@ -91,21 +100,32 @@ async function copy(service: McpServiceDescriptor): Promise<void> {
               <span class="size-1.5 rounded-full" :class="record.connected ? 'bg-emerald-500' : 'bg-muted-foreground/50'" />
               {{ t(record.connected ? 'common.connected' : 'common.disconnected') }}
             </span>
-            <code v-else-if="column.key === 'address'" class="block truncate text-xs text-muted-foreground" :title="url(record) ?? undefined">{{ url(record) ?? '—' }}</code>
+            <Tooltip v-else-if="column.key === 'address'" :disabled="!(url(record) ?? undefined)">
+              <TooltipTrigger as-child><code class="block truncate text-xs text-muted-foreground">{{ url(record) ?? '—' }}</code></TooltipTrigger>
+              <TooltipContent>{{ url(record) ?? undefined }}</TooltipContent>
+            </Tooltip>
             <div v-else-if="column.key === 'actions'" class="flex items-center justify-end gap-1">
-              <Tooltip :label="t('services.copyAddress', {name: record.name})"><Button variant="ghost" size="sm" :aria-label="t('services.copyAddress', {name: record.name})" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button></Tooltip>
+              <Tooltip>
+                <TooltipTrigger as-child><Button variant="ghost" size="sm" :aria-label="t('services.copyAddress', {name: record.name})" :disabled="!record.connected || !url(record)" @click="copy(record)"><Copy class="size-3.5" /></Button></TooltipTrigger>
+                <TooltipContent>{{ t('services.copyAddress', {name: record.name}) }}</TooltipContent>
+              </Tooltip>
               <Button variant="outline" size="sm" :disabled="!record.connected || !url(record)" @click="selectedId = record.id"><Cable class="mr-2 size-3.5" />{{ t("services.connect") }}</Button>
             </div>
           </template>
         </DataTable>
       </div>
     </section>
-    <AppDialog :open="!!selected" :title="t('services.connectService', {name:selected?.name ?? ''})" @close="selectedId = null" :close-label="t('common.close')">
-      <div v-if="selected" class="space-y-4">
-        <p class="text-sm text-muted-foreground">{{ t("services.connectHint") }}</p>
-        <label class="block space-y-2 text-sm"><span>{{ t("services.address") }}</span><input readonly :value="url(selected) ?? ''" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 font-mono text-xs" @focus="($event.target as HTMLInputElement).select()" /></label>
-        <Button :disabled="!selected.connected" @click="copy(selected)"><Copy class="mr-2 size-4" />{{ t("jsonView.copy") }}</Button>
-      </div>
-    </AppDialog>
+    <Dialog :open="!!selected" @update:open="($event) => { if (!$event) selectedId = null }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]" :close-label="t('common.close')">
+        <DialogHeader class="pr-6"><DialogTitle>{{ t('services.connectService', {name:selected?.name ?? ''}) }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <div v-if="selected" class="space-y-4">
+            <p class="text-sm text-muted-foreground">{{ t("services.connectHint") }}</p>
+            <label class="block space-y-2 text-sm"><span>{{ t("services.address") }}</span><input readonly :value="url(selected) ?? ''" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 font-mono text-xs" @focus="($event.target as HTMLInputElement).select()" /></label>
+            <Button :disabled="!selected.connected" @click="copy(selected)"><Copy class="mr-2 size-4" />{{ t("jsonView.copy") }}</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

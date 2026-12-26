@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import { useI18n } from "vue-i18n"
 import { setLocale } from "@/shared/i18n"
 import { uiPreferences } from "@/shared/lib/preferences"
@@ -30,27 +30,38 @@ function locale(value: unknown): void {
         ><span
           ><b>{{ t("settings.language") }}</b
           ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.languageHint") }}</small></span
-        ><AppSelect
-          :model-value="uiPreferences.locale.value"
-          :ariaLabel="t('settings.language')"
-          :options="languages"
-          @update:model-value="locale" /></label
+        ><Select :model-value="uiPreferences.locale.value" @update:model-value="locale(String($event))">
+          <SelectTrigger :aria-label="t('settings.language')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in languages" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select></label
       ><label class="flex min-h-13 flex-wrap items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("settings.theme") }}</b
           ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.themeHint") }}</small></span
-        ><AppSelect
-          v-model="uiPreferences.theme.value"
-          :ariaLabel="t('settings.theme')"
-          :options="themes" /></label
+        ><Select v-model="uiPreferences.theme.value">
+          <SelectTrigger :aria-label="t('settings.theme')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in themes" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select></label
       ><label class="flex min-h-13 flex-wrap items-center justify-between gap-4 border-t border-border py-3 text-sm"
         ><span
           ><b>{{ t("settings.density") }}</b
           ><small class="mt-1 block font-normal text-muted-foreground">{{ t("settings.densityHint") }}</small></span
-        ><AppSelect
-          v-model="uiPreferences.density.value"
-          :ariaLabel="t('settings.density')"
-          :options="densities" /></label>
+        ><Select v-model="uiPreferences.density.value">
+          <SelectTrigger :aria-label="t('settings.density')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in densities" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select></label>
     </section>
   </div>
 </template>

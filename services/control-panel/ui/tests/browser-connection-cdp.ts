@@ -192,8 +192,8 @@ async function checkToolbar(browser: CdpDriver): Promise<void> {
   ), "Fixture locale control not ready")
   await until(() => schemeIs(browser, "https"), "Operator not ready")
   const locales: [string, string[]][] = [
-    ["en", ["Agents", "Agent developer mode", "Restart", "Settings"]],
-    ["ru", ["Агенты", "Developer для агентов", "Перезапуск", "Настройки"]],
+    ["en", ["Agents", "Agent developer mode", "Presets", "Settings"]],
+    ["ru", ["Агенты", "Dev Mode", "Пресеты", "Настройки"]],
   ]
   for (const [locale, labels] of locales) {
     await browser.evaluate(`connectionFixture.setLocale(${JSON.stringify(locale)})`)
@@ -208,7 +208,7 @@ async function checkToolbar(browser: CdpDriver): Promise<void> {
         const bar = document.querySelector('.browser-access-toolbar');
         const box = bar.getBoundingClientRect();
         const items = ['[data-browser-toolbar-access]', '[data-browser-toolbar-developer]',
-          '[data-browser-restart]', '[data-browser-settings]'].map(selector => {
+          '[data-browser-presets]', '[data-browser-settings]'].map(selector => {
           const el = document.querySelector(selector), r = el.getBoundingClientRect();
           return { text: el.textContent.trim().replace(/\\s+/g,' '), x:r.x,
             y:r.y, w:r.width, h:r.height, right:r.right, bottom:r.bottom };

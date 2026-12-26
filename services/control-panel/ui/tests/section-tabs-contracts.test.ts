@@ -56,7 +56,7 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
   test("Skills Manager intentionally uses one direct catalog screen", () => {
     const { source, template } = vue("pages/services/knowledge/skills-manager/SkillsManagerPage.vue")
     expect(find(template, "SectionTabs")).toHaveLength(0)
-    expect(find(template, "AppSelect")).toHaveLength(1)
+    expect(find(template, "Select")).toHaveLength(1)
     expect(source).not.toContain("SkillPermissionsPanel")
   })
 })

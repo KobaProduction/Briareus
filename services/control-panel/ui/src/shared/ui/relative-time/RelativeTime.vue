@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from "vue"
 
 import { formatDate } from "@/shared/lib/format"
@@ -43,4 +44,7 @@ onMounted(() => {
 onBeforeUnmount(() => unsubscribeClock?.())
 </script>
 
-<template><span :title="Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—'" :aria-label="compact ? label : undefined">{{ compact ? compactLabel : label }}</span></template>
+<template><Tooltip>
+  <TooltipTrigger as-child><span :aria-label="compact ? label : undefined">{{ compact ? compactLabel : label }}</span></TooltipTrigger>
+  <TooltipContent>{{ Number.isFinite(timestamp) ? formatDate(new Date(timestamp).toISOString()) : '—' }}</TooltipContent>
+</Tooltip></template>

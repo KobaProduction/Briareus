@@ -9,6 +9,8 @@ import {
   LatestFrameQueue,
   TabFramePreviews,
   selectionConfirmed,
+  shortcutKey,
+  navigationAddress,
   reconciledAddress,
   browserConnectionScheme, viewportDimensions, requestedViewport, tabMatches, navigationConfirmed,
 } from "../src/pages/services/web/playwright/browser-operator-input"
@@ -254,5 +256,30 @@ describe("browser stream generation isolation", () => {
     expect(browserStreamMatches("a", "third", "a")).toBe(false)
     expect(browserStreamMatches("a", null, "a")).toBe(true)
     expect(browserStreamMatches("", null, "")).toBe(false)
+  })
+})
+
+describe("address bar scheme completion", () => {
+  test("normalizes bare web addresses with paths, ports and fragments", () => {
+    expect(navigationAddress(" example.org:8443/path?q=a b#top ")).toBe("https://example.org:8443/path?q=a%20b#top")
+    expect(navigationAddress("//example.org")).toBe("https://example.org/")
+    expect(navigationAddress("example.org")).toBe("https://example.org/")
+    expect(navigationAddress("bad host")).toBeNull()
+  })
+  test("supports local development and preserves explicit schemes", () => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]"])
+      expect(navigationAddress(host + ":5189/admin/")).toBe("http://" + host + ":5189/admin/")
+    for (const url of ["https://localhost:9000", "http://example.org", "chrome://extensions", "about:blank"])
+      expect(navigationAddress(url)).toBe(url)
+  })
+})
+
+describe("operator keyboard layout", () => {
+  test("maps physical shortcuts but leaves ordinary input alone", () => {
+    for (const [key, code, expected] of [["с","KeyC","c"],["м","KeyV","v"],["ч","KeyX","x"],["ф","KeyA","a"],["Е","KeyT","t"],["ω","KeyV","v"],["!","Digit1","1"],["Enter","Enter","Enter"]]) {
+      expect(shortcutKey({key,code,ctrlKey:true,metaKey:false})).toBe(expected)
+      expect(shortcutKey({key,code,ctrlKey:false,metaKey:true})).toBe(expected)
+      expect(shortcutKey({key,code,ctrlKey:false,metaKey:false})).toBe(key)
+    }
   })
 })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { statusLabelKey } from "@/shared/i18n/status-labels"
@@ -40,8 +41,14 @@ function authChange(event: Event): void {
       <div class="text-sm font-medium">{{ t('git.commitIdentity') }}</div>
       <p class="text-xs text-muted-foreground">{{ t('git.commitIdentityHint') }}</p>
       <div class="grid gap-3 sm:grid-cols-2">
-        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitName') }}</span><input :value="form.commit_identity.name" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" maxlength="256" :aria-label="t('git.commitName')" autocomplete="off" :placeholder="defaultIdentity?.name ?? identityFallback" :title="defaultIdentity?.name" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: text($event), email: form.commit_identity?.email ?? '' } })" /></label>
-        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitEmail') }}</span><input :value="form.commit_identity.email" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" maxlength="320" :aria-label="t('git.commitEmail')" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="defaultIdentity?.email ?? identityFallback" :title="defaultIdentity?.email" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: form.commit_identity?.name ?? '', email: text($event) } })" /></label>
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitName') }}</span><Tooltip :disabled="!(defaultIdentity?.name)">
+          <TooltipTrigger as-child><input :value="form.commit_identity.name" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" maxlength="256" :aria-label="t('git.commitName')" autocomplete="off" :placeholder="defaultIdentity?.name ?? identityFallback" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: text($event), email: form.commit_identity?.email ?? '' } })" /></TooltipTrigger>
+          <TooltipContent>{{ defaultIdentity?.name }}</TooltipContent>
+        </Tooltip></label>
+        <label class="min-w-0 space-y-1 text-sm"><span>{{ t('git.commitEmail') }}</span><Tooltip :disabled="!(defaultIdentity?.email)">
+          <TooltipTrigger as-child><input :value="form.commit_identity.email" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" maxlength="320" :aria-label="t('git.commitEmail')" inputmode="email" autocomplete="off" spellcheck="false" :placeholder="defaultIdentity?.email ?? identityFallback" :aria-invalid="!validCommitIdentity(form.commit_identity)" @input="emit('patch', { commit_identity: { name: form.commit_identity?.name ?? '', email: text($event) } })" /></TooltipTrigger>
+          <TooltipContent>{{ defaultIdentity?.email }}</TooltipContent>
+        </Tooltip></label>
       </div>
     </div>
     <label v-if="form.provider !== 'github'" class="space-y-1 text-sm sm:col-span-2"><span>{{ t("accounts.baseUrl") }}</span><input :value="form.base_url" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" placeholder="https://…" @input="emit('patch', { base_url: text($event) })" /></label>

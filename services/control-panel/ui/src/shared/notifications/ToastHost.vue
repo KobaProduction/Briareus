@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from "lucide-vue-next"
 import { notifications } from "./bus"
 import { useI18n } from "vue-i18n"
@@ -28,7 +29,10 @@ const { t } = useI18n()
             <p v-if="item.description" class="mt-1 break-words text-xs text-muted-foreground">{{ item.description }}</p>
             <button v-if="item.action&&item.actionLabel" class="mt-2 text-xs font-medium underline" @click="item.action">{{item.actionLabel}}</button>
           </div>
-          <Button variant="ghost" size="icon" class="size-7 shrink-0" :aria-label="t('common.close') + ': ' + item.title" :title="t('common.close')" @click="notifications.remove(item.id)"><X class="size-3.5" aria-hidden="true" /></Button>
+          <Tooltip>
+            <TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-7 shrink-0" :aria-label="t('common.close') + ': ' + item.title" @click="notifications.remove(item.id)"><X class="size-3.5" aria-hidden="true" /></Button></TooltipTrigger>
+            <TooltipContent>{{ t('common.close') }}</TooltipContent>
+          </Tooltip>
         </div>
       </article>
     </transition-group>

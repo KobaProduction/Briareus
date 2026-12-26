@@ -2,12 +2,14 @@ import type { BrowserTabPolicy } from "./browser"
 
 export interface BrowserPage {
   page_id: string
+  favicon?: string
   label?: string
   title?: string
   url?: string
   page_agent_access?: boolean
 }
 export interface BrowserOperatorState {
+  running?: boolean
   tab_policy?: BrowserTabPolicy
   selected_page_id?: string
   pages?: BrowserPage[]
