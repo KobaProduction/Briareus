@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, reactive, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { ExternalLink, Link2, Plus, RefreshCw, ShieldCheck } from "lucide-vue-next"
@@ -7,9 +8,8 @@ import type { SourceSpec } from "@/shared/api/skills"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
-import AppSelect from "@/shared/ui/AppSelect.vue"
-import Tooltip from "@/shared/ui/Tooltip.vue"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog"
 import { skillLabel, normalizeSkillSearch } from "./skill-presentation"
 import { useSkillsManager } from "./useSkillsManager"
 import SkillWebhookPanel from "./SkillWebhookPanel.vue"
@@ -60,8 +60,14 @@ async function submitSource(): Promise<void> {
 <template>
   <div class="min-w-0 space-y-4">
     <PageHeader :title="t('skills.title')">
-      <Tooltip :label="t('skills.connection')"><Button size="icon" variant="ghost" :aria-label="t('skills.connection')" @click="navigation.navigate('connections')"><Link2 class="size-4" /></Button></Tooltip>
-      <Tooltip :label="t('skills.refresh')"><Button size="icon" variant="ghost" :aria-label="t('skills.refresh')" :disabled="m.busy || m.preview" @click="m.refresh()"><RefreshCw class="size-4" :class="m.busy && 'animate-spin'" /></Button></Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child><Button size="icon" variant="ghost" :aria-label="t('skills.connection')" @click="navigation.navigate('connections')"><Link2 class="size-4" /></Button></TooltipTrigger>
+        <TooltipContent>{{ t('skills.connection') }}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child><Button size="icon" variant="ghost" :aria-label="t('skills.refresh')" :disabled="m.busy || m.preview" @click="m.refresh()"><RefreshCw class="size-4" :class="m.busy && 'animate-spin'" /></Button></TooltipTrigger>
+        <TooltipContent>{{ t('skills.refresh') }}</TooltipContent>
+      </Tooltip>
     </PageHeader>
 
     <p v-if="m.preview" class="text-sm text-muted-foreground">{{ t('skills.preview') }}</p>
@@ -71,7 +77,14 @@ async function submitSource(): Promise<void> {
     <div class="flex min-w-0 flex-wrap items-end gap-2">
       <div class="min-w-0 w-full sm:max-w-72">
         <label for="skills-library-select" class="mb-1.5 block text-xs font-medium text-muted-foreground">{{ t('skills.sources') }}</label>
-        <AppSelect id="skills-library-select" :model-value="m.sourceId" :options="sourceOptions" :aria-label="t('skills.sources')" :ariaLabel="t('skills.sources')" :placeholder="t('skills.emptySources')" :disabled="m.busy || !sourceOptions.length" @update:model-value="value => m.selectSource(value)" />
+        <Select :model-value="m.sourceId" @update:model-value="m.selectSource(String($event))" :disabled="m.busy || !sourceOptions.length">
+          <SelectTrigger id="skills-library-select" :aria-label="t('skills.sources')" class="w-full min-w-0">
+            <SelectValue :placeholder="t('skills.emptySources')" />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in sourceOptions" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       <Button size="sm" variant="outline" :disabled="!m.writable" @click="createOpen = true"><Plus class="mr-1.5 size-4" />{{ t('skills.connectGithubLibrary') }}</Button>
       <div v-if="m.source?.active" class="ml-auto flex items-center gap-2 text-sm">
@@ -79,21 +92,26 @@ async function submitSource(): Promise<void> {
       </div>
     </div>
 
-    <AppDialog :open="createOpen" :busy="m.busy" :title="t('skills.connectGithubLibrary')" :close-label="t('common.close')" @close="createOpen = false">
-      <form class="space-y-4" @submit.prevent="submitSource">
-        <p class="text-sm text-muted-foreground">{{ t('skills.connectGithubHint') }}</p>
-        <label class="block space-y-1.5 text-sm"><span>{{ t('skills.repository') }}</span><input v-model.trim="repository" :class="inputClass" placeholder="owner/repository" maxlength="201" required :disabled="!m.writable" /></label>
-        <details class="rounded-md border border-border p-3 text-sm">
-          <summary class="cursor-pointer font-medium">{{ t('skills.advancedSourceSettings') }}</summary>
-          <div class="mt-3 space-y-3">
-            <label class="block space-y-1"><span>{{ t('skills.sourceId') }}</span><input v-model.trim="sourceId" :class="inputClass" :placeholder="suggestedId || 'agent-workflows'" maxlength="64" :disabled="!m.writable" /></label>
-            <label class="block space-y-1"><span>{{ t('skills.marketplaceRoot') }}</span><input v-model.trim="marketplaceRoot" :class="inputClass" maxlength="512" :disabled="!m.writable" /></label>
-          </div>
-        </details>
-        <p v-if="m.error" role="alert" class="break-words text-sm text-destructive">{{ m.error }}<span v-if="m.refreshRequired"> {{ t('skills.refreshRequired') }}</span></p>
-        <div class="flex flex-wrap gap-2"><Button size="sm" type="submit" :disabled="!m.writable || !validSource">{{ t('skills.connectAndImport') }}</Button><Button size="sm" variant="outline" :disabled="m.busy" @click="createOpen = false">{{ t('skills.cancel') }}</Button></div>
-      </form>
-    </AppDialog>
+    <Dialog :open="createOpen" @update:open="($event) => { if (!$event && !(m.busy)) createOpen = false }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]" :busy="m.busy" :close-label="t('common.close')">
+        <DialogHeader class="pr-6"><DialogTitle>{{ t('skills.connectGithubLibrary') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <form class="space-y-4" @submit.prevent="submitSource">
+            <p class="text-sm text-muted-foreground">{{ t('skills.connectGithubHint') }}</p>
+            <label class="block space-y-1.5 text-sm"><span>{{ t('skills.repository') }}</span><input v-model.trim="repository" :class="inputClass" placeholder="owner/repository" maxlength="201" required :disabled="!m.writable" /></label>
+            <details class="rounded-md border border-border p-3 text-sm">
+              <summary class="cursor-pointer font-medium">{{ t('skills.advancedSourceSettings') }}</summary>
+              <div class="mt-3 space-y-3">
+                <label class="block space-y-1"><span>{{ t('skills.sourceId') }}</span><input v-model.trim="sourceId" :class="inputClass" :placeholder="suggestedId || 'agent-workflows'" maxlength="64" :disabled="!m.writable" /></label>
+                <label class="block space-y-1"><span>{{ t('skills.marketplaceRoot') }}</span><input v-model.trim="marketplaceRoot" :class="inputClass" maxlength="512" :disabled="!m.writable" /></label>
+              </div>
+            </details>
+            <p v-if="m.error" role="alert" class="break-words text-sm text-destructive">{{ m.error }}<span v-if="m.refreshRequired"> {{ t('skills.refreshRequired') }}</span></p>
+            <div class="flex flex-wrap gap-2"><Button size="sm" type="submit" :disabled="!m.writable || !validSource">{{ t('skills.connectAndImport') }}</Button><Button size="sm" variant="outline" :disabled="m.busy" @click="createOpen = false">{{ t('skills.cancel') }}</Button></div>
+          </form>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     <div v-if="!m.source && !m.busy" class="rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">{{ t('skills.emptySources') }}</div>
     <template v-if="m.source">
@@ -104,7 +122,7 @@ async function submitSource(): Promise<void> {
           <p class="text-xs text-muted-foreground">{{ m.source.active ? t('skills.inventoryActive', { count: visibleCount, total: m.skills.length }) : t('skills.notImported') }}</p>
         </div>
         <div class="flex min-w-0 flex-wrap gap-2">
-          <a v-if="githubUrl" :href="githubUrl" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><ExternalLink class="size-4" />{{ t('skills.openInGithub') }}</a>
+          <a v-if="githubUrl" :href="githubUrl" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium ui-hover focus-visible:ring-2 focus-visible:ring-ring"><ExternalLink class="size-4" />{{ t('skills.openInGithub') }}</a>
           <Button v-if="m.source.source.kind === 'github' && !m.source.active" size="sm" :disabled="!m.writable" @click="m.importGithub()">{{ t('skills.importLibrary') }}</Button>
           <Button v-else-if="m.source.source.kind === 'github'" size="sm" variant="outline" :disabled="!m.writable || !m.source.settings.enabled" @click="m.sync()"><RefreshCw class="mr-1.5 size-4" :class="m.busy && 'animate-spin'" />{{ t('skills.updateLibrary') }}</Button>
         </div>
@@ -126,7 +144,10 @@ async function submitSource(): Promise<void> {
         <div v-if="!groups.length" class="rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">{{ t('skills.emptySkills') }}</div>
         <section v-for="group in groups" :key="group.name" class="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
           <div class="flex min-w-0 items-center justify-between gap-3 border-b border-border bg-muted/25 px-3 py-2.5">
-            <div class="min-w-0"><h3 class="truncate text-sm font-semibold" :title="skillLabel(group.name)">{{ skillLabel(group.name) }}</h3><span class="text-xs text-muted-foreground">{{ t('skills.packageInventory', { enabled: group.enabled, total: group.skills.length }) }}</span></div>
+            <div class="min-w-0"><Tooltip>
+              <TooltipTrigger as-child><h3 class="truncate text-sm font-semibold">{{ skillLabel(group.name) }}</h3></TooltipTrigger>
+              <TooltipContent>{{ skillLabel(group.name) }}</TooltipContent>
+            </Tooltip><span class="text-xs text-muted-foreground">{{ t('skills.packageInventory', { enabled: group.enabled, total: group.skills.length }) }}</span></div>
             <Switch :model-value="m.packageEnabled(group.name)" :disabled="!m.writable" :aria-label="t('skills.enablePackage', { name: skillLabel(group.name) })" @update:model-value="enabled => m.toggle({ kind: 'package', package: group.name }, enabled)" />
           </div>
           <div class="divide-y divide-border">

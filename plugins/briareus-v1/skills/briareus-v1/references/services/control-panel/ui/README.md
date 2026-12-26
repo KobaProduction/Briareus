@@ -73,12 +73,15 @@ The current UI Kit uses these provenances (the `components.json` shadcn-vue file
 | UI family | Existing implementation / scope |
 | --- | --- |
 | Button | Repository-owned native `shared/ui/Button.vue` with semantic Tailwind tokens and variants; not a generated shadcn-vue Button |
-| Tabs, Switch, Tooltip, Dialog, AlertDialog, Popover, Collapsible | Reka UI primitives with thin shared or app-level compositions |
-| Select, InputNumber, Modal, Tag, some Switch instances | Ant Design Vue imported by specialized screens; remaining mixed Switch consumers need behavior-preserving review before unification |
+| Tabs, Switch, AlertDialog, Popover, Collapsible | Reka UI primitives with thin shared or app-level compositions |
+| Tooltip | [shadcn-vue New York v4](https://www.shadcn-vue.com/r/styles/new-york-v4/tooltip.json) with one provider in App.vue. Use TooltipTrigger as-child and TooltipContent for hints. Preserve accessible names on icon buttons. |
+| Select and Dialog | shadcn-vue New York v4 registry [select](https://www.shadcn-vue.com/r/styles/new-york-v4/select.json) and [dialog](https://www.shadcn-vue.com/r/styles/new-york-v4/dialog.json) under shared/ui/select and shared/ui/dialog. Use named exports. Keep project icon imports, cn, Button and overlay layers when updating. DialogContent also handles localized close labels, busy writes and focus return. |
 | Dense data tables | TanStack Table + TanStack Virtual with repository-owned `DataTable`, `PaginatedTable`, `VirtualInfiniteTable` UI |
-| Inputs and forms | Native labelled HTML controls or existing Ant components, no separate generic form runtime |
+| Inputs and forms | Native labelled HTML controls and shared NumberInput |
 
-The `shared/api`, `shared/services` and i18n catalogs contain cross-cutting
+Remaining native select controls occur in AccountFields (2), GrafanaPolicyPanel (3), DashboardPage (1), GhidraProgramWorkbench (1) and AppiumPage (1). When migrating them, preserve typed values, permissions, disabled states and keyboard navigation. Review raw buttons separately since table headers and icon triggers have distinct semantics. Keep confirmation handling in ConfirmationHost and virtualization in the table layer.
+
+The shared/api, `shared/services` and i18n catalogs contain cross-cutting
 contracts used by multiple UI features. Keep domain-specific state with its
 owning entity/feature where practical, and preserve Gateway identity and
 account/permission boundaries when changing these shared interfaces.
@@ -131,7 +134,7 @@ Hand-owned revisioned PostgreSQL profile catalog through authenticated
 Appium Server/device pairs without restarting the Rust Hand. Changed or
 removed profiles are rejected while reserved or uncertain; stale revisions
 return a conflict and defer reconciliation until unsaved modal edits are
-closed. Add and Edit reuse the existing `AppDialog` with busy-safe focus and
+closed. Add and Edit reuse the existing `Dialog` with busy-safe focus and
 errors, matching provider account administration. New devices and changes to connection-critical fields require the Hand's
 real WebDriver create/UI/delete probe before Save is enabled. Editing only
 the display name needs no repeated WebDriver session; it preserves the
@@ -221,7 +224,7 @@ are sent as session events.
 
 ### Modal form errors and in-flight writes (#598)
 
-`shared/ui/AppDialog` is the existing Reka UI dialog composition, with focus return
+`shared/ui/dialog` provides shadcn-vue Dialog components, with focus return
 to its originating action. Its optional `busy` state retains the controlled
 dialog, disables the close trigger, prevents Escape/outside dismissal, and
 announces `aria-busy` while a mutation is unresolved. The default dialog

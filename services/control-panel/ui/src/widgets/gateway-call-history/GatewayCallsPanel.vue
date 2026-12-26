@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import { ArrowUpRight, Eye, SlidersHorizontal, X } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
@@ -11,9 +12,9 @@ import { useCallActors } from "./use-call-actors"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import { callState, defaultCallFilters, filterCalls, nextCallSort, validDurationRange, type CallFilters } from "./call-filters"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 
 const props = withDefaults(defineProps<{ compact?: boolean; recent?: GatewayRecentPage | null }>(), { compact: false })
@@ -172,15 +173,24 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       </div>
       <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2" :class="compact ? 'mt-1.5' : ''">
         <div v-if="snapshot && (recentFailures || recentProcessing || recentAuditErrors)" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums">
-        <span v-if="recentFailures" class="whitespace-nowrap text-destructive" :title="t('calls.recentFailures', { count: formatNumber(recentFailures) })">{{ t('calls.gatewayFailure') }}: {{ formatNumber(recentFailures) }}</span>
+        <Tooltip v-if="recentFailures">
+          <TooltipTrigger as-child><span class="whitespace-nowrap text-destructive">{{ t('calls.gatewayFailure') }}: {{ formatNumber(recentFailures) }}</span></TooltipTrigger>
+          <TooltipContent>{{ t('calls.recentFailures', { count: formatNumber(recentFailures) }) }}</TooltipContent>
+        </Tooltip>
         <span v-if="recentProcessing" class="whitespace-nowrap text-amber-600 dark:text-amber-400">{{ t('calls.gatewayProcessing') }}: {{ formatNumber(recentProcessing) }}</span>
-        <span v-if="recentAuditErrors" class="whitespace-nowrap text-muted-foreground" :title="t('calls.gatewayHttpHint')">{{ t('calls.gatewayUnknown') }}: {{ formatNumber(recentAuditErrors) }}</span>
+        <Tooltip v-if="recentAuditErrors">
+          <TooltipTrigger as-child><span class="whitespace-nowrap text-muted-foreground">{{ t('calls.gatewayUnknown') }}: {{ formatNumber(recentAuditErrors) }}</span></TooltipTrigger>
+          <TooltipContent>{{ t('calls.gatewayHttpHint') }}</TooltipContent>
+        </Tooltip>
         </div>
         <div v-if="!compact" class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs">
           <div v-if="activeFilters.length" class="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="active-call-filters">
-            <button v-for="item in activeFilters" :key="item.key" type="button" class="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-1 text-xs text-foreground hover:bg-accent" :title="t('calls.removeFilter')" @click="filters[item.key] = ''">
+            <Tooltip v-for="item in activeFilters" :key="item.key">
+              <TooltipTrigger as-child><button type="button" class="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-1 text-xs text-foreground ui-hover" :aria-label="t('calls.removeFilter')" @click="filters[item.key] = ''">
               <span class="max-w-52 truncate">{{ item.label }}: {{ item.value }}</span><X class="size-3 shrink-0" aria-hidden="true" />
-            </button>
+            </button></TooltipTrigger>
+              <TooltipContent>{{ t('calls.removeFilter') }}</TooltipContent>
+            </Tooltip>
           </div>
           <Button size="sm" variant="outline" class="h-8 shrink-0 gap-1.5" data-testid="call-filters-trigger" @click="openFilters">
             <SlidersHorizontal class="size-3.5" aria-hidden="true" />{{ t('calls.filters') }}<span v-if="activeFilters.length" class="rounded-full bg-primary/10 px-1.5 text-[11px] text-primary">{{ activeFilters.length }}</span>
@@ -188,30 +198,63 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
         </div>
       </div>
     </div>
-    <AppDialog :open="filterOpen" :title="t('calls.filters')" @close="filterOpen = false">
-      <div class="space-y-4" data-testid="call-filters">
-        <section class="space-y-2" aria-labelledby="call-filter-criteria">
-          <h3 id="call-filter-criteria" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t('calls.filterCriteria') }}</h3>
-          <div class="grid grid-cols-1 gap-x-3 gap-y-3 rounded-lg border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.module') }}</span><AppSelect v-model="draftFilters.module" :ariaLabel="t('calls.module')" :options="modules" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.tool') }}</span><AppSelect v-model="draftFilters.tool" :ariaLabel="t('calls.tool')" :options="tools" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('common.status') }}</span><AppSelect v-model="draftFilters.status" :ariaLabel="t('common.status')" :options="statuses" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.accountLabel') }}</span><AppSelect v-model="draftFilters.account" :ariaLabel="t('calls.accountLabel')" :options="accounts" :disabled="!showActors" /></label>
-            <div class="col-span-full border-t border-border/60 pt-1 text-xs font-medium text-muted-foreground">{{ t('calls.filterRange') }}</div>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.fromTime') }}</span><input v-model="draftFilters.from" type="datetime-local" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.toTime') }}</span><input v-model="draftFilters.to" type="datetime-local" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.minDuration') }}</span><input v-model="draftFilters.minDuration" type="number" min="0" step="any" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
-            <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.maxDuration') }}</span><input v-model="draftFilters.maxDuration" type="number" min="0" step="any" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
+    <Dialog :open="filterOpen" @update:open="($event) => { if (!$event) filterOpen = false }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]">
+        <DialogHeader class="pr-6"><DialogTitle>{{ t('calls.filters') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <div class="space-y-4" data-testid="call-filters">
+            <section class="space-y-2" aria-labelledby="call-filter-criteria">
+              <h3 id="call-filter-criteria" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t('calls.filterCriteria') }}</h3>
+              <div class="grid grid-cols-1 gap-x-3 gap-y-3 rounded-lg border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.module') }}</span><Select :model-value="draftFilters.module || '__all__'" @update:model-value="draftFilters.module = $event === '__all__' ? '' : String($event)">
+                  <SelectTrigger :aria-label="t('calls.module')" class="w-full min-w-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem v-for="option in modules" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
+                  </SelectContent>
+                </Select></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.tool') }}</span><Select :model-value="draftFilters.tool || '__all__'" @update:model-value="draftFilters.tool = $event === '__all__' ? '' : String($event)">
+                  <SelectTrigger :aria-label="t('calls.tool')" class="w-full min-w-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem v-for="option in tools" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
+                  </SelectContent>
+                </Select></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('common.status') }}</span><Select :model-value="draftFilters.status || '__all__'" @update:model-value="draftFilters.status = $event === '__all__' ? '' : String($event)">
+                  <SelectTrigger :aria-label="t('common.status')" class="w-full min-w-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem v-for="option in statuses" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
+                  </SelectContent>
+                </Select></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.accountLabel') }}</span><Select :model-value="draftFilters.account || '__all__'" @update:model-value="draftFilters.account = $event === '__all__' ? '' : String($event)" :disabled="!showActors">
+                  <SelectTrigger :aria-label="t('calls.accountLabel')" class="w-full min-w-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem v-for="option in accounts" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
+                  </SelectContent>
+                </Select></label>
+                <div class="col-span-full border-t border-border/60 pt-1 text-xs font-medium text-muted-foreground">{{ t('calls.filterRange') }}</div>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.fromTime') }}</span><input v-model="draftFilters.from" type="datetime-local" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.toTime') }}</span><input v-model="draftFilters.to" type="datetime-local" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.minDuration') }}</span><input v-model="draftFilters.minDuration" type="number" min="0" step="any" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.maxDuration') }}</span><input v-model="draftFilters.maxDuration" type="number" min="0" step="any" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 min-w-0" /></label>
+              </div>
+            </section>
+            <section class="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 p-3" aria-labelledby="call-filter-caller">
+              <div class="min-w-0"><h3 id="call-filter-caller" class="text-sm font-medium">{{ t('calls.showCaller') }}</h3><p class="mt-0.5 text-xs text-muted-foreground">{{ t('calls.callerHint') }}</p><p v-if="actorError" role="status" class="text-xs text-destructive">{{ t('calls.actorUnavailable') }}</p></div>
+              <Switch v-model="showActors" data-testid="toggle-call-actors" :aria-label="t('calls.showCaller')" />
+            </section>
           </div>
-        </section>
-        <section class="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 p-3" aria-labelledby="call-filter-caller">
-          <div class="min-w-0"><h3 id="call-filter-caller" class="text-sm font-medium">{{ t('calls.showCaller') }}</h3><p class="mt-0.5 text-xs text-muted-foreground">{{ t('calls.callerHint') }}</p><p v-if="actorError" role="status" class="text-xs text-destructive">{{ t('calls.actorUnavailable') }}</p></div>
-          <Switch v-model="showActors" data-testid="toggle-call-actors" :aria-label="t('calls.showCaller')" />
-        </section>
-      </div>
-      <p v-if="!validDurationRange(draftFilters)" role="alert" class="mt-2 text-destructive">{{ t('calls.invalidDuration') }}</p>
-      <template #footer><Button variant="ghost" @click="draftFilters = { ...defaultCallFilters(), sort: filters.sort }">{{ t('calls.resetFilters') }}</Button><Button variant="default" data-testid="apply-call-filters" :disabled="!validDurationRange(draftFilters)" @click="applyFilters">{{ t('calls.applyFilters') }}</Button></template>
-    </AppDialog>
+          <p v-if="!validDurationRange(draftFilters)" role="alert" class="mt-2 text-destructive">{{ t('calls.invalidDuration') }}</p>
+        </div>
+        <DialogFooter><Button variant="ghost" @click="draftFilters = { ...defaultCallFilters(), sort: filters.sort }">{{ t('calls.resetFilters') }}</Button><Button variant="default" data-testid="apply-call-filters" :disabled="!validDurationRange(draftFilters)" @click="applyFilters">{{ t('calls.applyFilters') }}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
     <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
     <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
     <VirtualInfiniteTable
@@ -235,15 +278,27 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
     >
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="block truncate whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" compact /><span v-else>—</span></template>
-        <template v-else-if="column.key === 'status'"><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'" :title="lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined">{{ status(record) }}</span></template>
-        <template v-else-if="column.key === 'actor'"><span class="block truncate font-mono" :title="actors.get(record.id)?.login ?? actors.get(record.id)?.label">{{ actors.get(record.id)?.login ?? actors.get(record.id)?.label ?? (actors.has(record.id) ? t("calls.actorNotRecorded") : "—") }}</span></template>
+        <template v-else-if="column.key === 'status'"><Tooltip :disabled="!(lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined)">
+          <TooltipTrigger as-child><span :class="lifecycle(record) === 'succeeded' ? 'text-emerald-600 dark:text-emerald-400' : lifecycle(record) === 'failed' || lifecycle(record) === 'interrupted' ? 'text-destructive' : lifecycle(record) === 'processing' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'">{{ status(record) }}</span></TooltipTrigger>
+          <TooltipContent>{{ lifecycle(record) === 'audit_failure' ? t('calls.gatewayHttpHint') : undefined }}</TooltipContent>
+        </Tooltip></template>
+        <template v-else-if="column.key === 'actor'"><Tooltip :disabled="!(actors.get(record.id)?.login ?? actors.get(record.id)?.label)">
+          <TooltipTrigger as-child><span class="block truncate font-mono">{{ actors.get(record.id)?.login ?? actors.get(record.id)?.label ?? (actors.has(record.id) ? t("calls.actorNotRecorded") : "—") }}</span></TooltipTrigger>
+          <TooltipContent>{{ actors.get(record.id)?.login ?? actors.get(record.id)?.label }}</TooltipContent>
+        </Tooltip></template>
         <template v-else-if="column.key === 'duration'"><span class="tabular-nums">{{ record.duration_ms === null ? '—' : formatDuration(record.duration_ms) }}</span></template>
         <template v-else-if="column.key === 'details'">
-          <Button variant="ghost" size="icon" class="size-8" :aria-label="t('calls.details')" :title="t('calls.details')" @click.stop="openCall(record)">
+          <Tooltip>
+            <TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-8" :aria-label="t('calls.details')" @click.stop="openCall(record)">
             <Eye class="size-4" aria-hidden="true" />
-          </Button>
+          </Button></TooltipTrigger>
+            <TooltipContent>{{ t('calls.details') }}</TooltipContent>
+          </Tooltip>
         </template>
-        <template v-else><span class="block truncate" :title="value == null ? undefined : String(value)">{{ value ?? '—' }}</span></template>
+        <template v-else><Tooltip :disabled="!(value == null ? undefined : String(value))">
+          <TooltipTrigger as-child><span class="block truncate">{{ value ?? '—' }}</span></TooltipTrigger>
+          <TooltipContent>{{ value == null ? undefined : String(value) }}</TooltipContent>
+        </Tooltip></template>
       </template>
     </VirtualInfiniteTable>
     <CallDetailDialog :record="selected" :status="selected ? status(selected) : ''" @close="selectedId = null" />

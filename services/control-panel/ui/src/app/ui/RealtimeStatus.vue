@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed } from "vue"
 import { Activity, Circle, Wifi, WifiOff } from "lucide-vue-next"
-import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
+import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
 
 import { eventBus } from "@/shared/events/bus"
@@ -18,18 +19,24 @@ const statusLabel = computed(() => t(statusLabelKey("connection", partial.value 
 
 <template>
   <PopoverRoot>
-    <PopoverTrigger as-child>
-      <button
-        type="button"
-        class="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        :title="String(`${t('realtime.title')}: ${statusLabel}`)"
-        :aria-label="String(`${t('realtime.title')}: ${statusLabel}`)"
-      >
-        <Wifi v-if="live" class="size-4 text-emerald-500" />
-        <Activity v-else-if="connecting" class="size-4 animate-pulse text-amber-500" />
-        <WifiOff v-else class="size-4" />
-      </button>
-    </PopoverTrigger>
+    <PopoverAnchor as="span" class="inline-flex shrink-0">
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              class="grid size-8 place-items-center rounded-md text-muted-foreground transition-colors ui-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :aria-label="String(`${t('realtime.title')}: ${statusLabel}`)"
+            >
+              <Wifi v-if="live" class="size-4 text-emerald-500" />
+              <Activity v-else-if="connecting" class="size-4 animate-pulse text-amber-500" />
+              <WifiOff v-else class="size-4" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{{ String(`${t('realtime.title')}: ${statusLabel}`) }}</TooltipContent>
+      </Tooltip>
+    </PopoverAnchor>
     <PopoverPortal>
       <PopoverContent
         align="end"

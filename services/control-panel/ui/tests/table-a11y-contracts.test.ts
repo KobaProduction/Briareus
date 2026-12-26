@@ -53,7 +53,7 @@ describe("DataTable accessible semantics (#598)", () => {
   test("virtual and nonvirtual row paths both expose stable row/cell indexes", () => {
     expect(component).toContain('(rowIndexOffset ?? 0) + virtualRow.index + 2')
     expect(component).toContain('(rowIndexOffset ?? 0) + rowIndex + 2')
-    expect(component.match(/role="cell"/g)).toHaveLength(3)
+    expect(descriptor.descriptor.template!.content.match(/role="cell"/g)).toHaveLength(3)
     expect(component.match(/:aria-colindex="columnIndex \+ 1"/g)).toHaveLength(2)
     expect(component).toContain('props.totalRows === -1')
     expect(component).toContain('getItemKey: (index: number) => originalKey(')

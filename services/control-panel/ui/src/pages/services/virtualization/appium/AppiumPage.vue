@@ -9,7 +9,7 @@ import AppiumActions from "./AppiumActions.vue"
 import AppiumStatus from "./AppiumStatus.vue"
 import { eventBus } from "@/shared/events/bus"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
 import type { DataTableColumn } from "@/shared/ui/table"
@@ -293,42 +293,46 @@ onBeforeUnmount(() => {
         </article>
       </div>
     </section>
-    <AppDialog :open="formOpen" :busy="saving || verifying" :title="editing ? t('appium.edit') : t('appium.add')" width="720px" :close-label="t('appium.cancel')" @close="closeEditor">
-      <form class="space-y-4" @submit.prevent="save">
-        <p class="text-sm text-muted-foreground">{{ t("appium.formHint") }}</p>
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label class="space-y-1 text-sm"><span>{{ t("appium.profileId") }}</span>
-            <input v-model.trim="draft.id" :disabled="saving || verifying" required maxlength="64" pattern="[a-z0-9_-]+" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
-          <label class="space-y-1 text-sm"><span>{{ t("appium.platform") }}</span>
-            <select v-model="draft.platform" :disabled="saving || verifying" class="w-full rounded-md border border-input bg-background px-3 py-2"><option value="android">Android</option><option value="ios">iOS</option></select>
-          </label>
-          <label class="space-y-1 text-sm"><span>{{ t("appium.deviceName") }}</span>
-            <input v-model.trim="draft.device_name" :disabled="saving || verifying" required maxlength="256" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
-          <label class="space-y-1 text-sm"><span>{{ t("appium.deviceId") }}</span>
-            <input v-model.trim="draft.device_id" :disabled="saving || verifying" required maxlength="256" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
-          <label class="space-y-1 text-sm"><span>{{ t("appium.serverUrl") }}</span>
-            <input v-model.trim="draft.server_url" :disabled="saving || verifying" type="url" required maxlength="512" placeholder="http://192.168.1.11:4723" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
-          <label class="space-y-1 text-sm"><span>{{ t("appium.appId") }}</span>
-            <input v-model.trim="draft.app_id" :disabled="saving || verifying" required maxlength="256" placeholder="com.android.settings" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
-          <label v-if="draft.platform === 'android'" class="space-y-1 text-sm"><span>{{ t("appium.activity") }}</span>
-            <input v-model.trim="draft.activity" :disabled="saving || verifying" required maxlength="256" placeholder=".Settings" class="w-full rounded-md border border-input bg-background px-3 py-2" />
-          </label>
+    <Dialog :open="formOpen" @update:open="($event) => { if (!$event && !(saving || verifying)) closeEditor() }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[720px]" :busy="saving || verifying" :close-label="t('appium.cancel')">
+        <DialogHeader class="pr-6"><DialogTitle>{{ editing ? t('appium.edit') : t('appium.add') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <form class="space-y-4" @submit.prevent="save">
+            <p class="text-sm text-muted-foreground">{{ t("appium.formHint") }}</p>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="space-y-1 text-sm"><span>{{ t("appium.profileId") }}</span>
+                <input v-model.trim="draft.id" :disabled="saving || verifying" required maxlength="64" pattern="[a-z0-9_-]+" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+              <label class="space-y-1 text-sm"><span>{{ t("appium.platform") }}</span>
+                <select v-model="draft.platform" :disabled="saving || verifying" class="w-full rounded-md border border-input bg-background px-3 py-2"><option value="android">Android</option><option value="ios">iOS</option></select>
+              </label>
+              <label class="space-y-1 text-sm"><span>{{ t("appium.deviceName") }}</span>
+                <input v-model.trim="draft.device_name" :disabled="saving || verifying" required maxlength="256" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+              <label class="space-y-1 text-sm"><span>{{ t("appium.deviceId") }}</span>
+                <input v-model.trim="draft.device_id" :disabled="saving || verifying" required maxlength="256" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+              <label class="space-y-1 text-sm"><span>{{ t("appium.serverUrl") }}</span>
+                <input v-model.trim="draft.server_url" :disabled="saving || verifying" type="url" required maxlength="512" placeholder="http://192.168.1.11:4723" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+              <label class="space-y-1 text-sm"><span>{{ t("appium.appId") }}</span>
+                <input v-model.trim="draft.app_id" :disabled="saving || verifying" required maxlength="256" placeholder="com.android.settings" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+              <label v-if="draft.platform === 'android'" class="space-y-1 text-sm"><span>{{ t("appium.activity") }}</span>
+                <input v-model.trim="draft.activity" :disabled="saving || verifying" required maxlength="256" placeholder=".Settings" class="w-full rounded-md border border-input bg-background px-3 py-2" />
+              </label>
+            </div>
+            <p v-if="duplicate" role="alert" class="text-sm text-destructive">{{ t("appium.duplicate") }}</p>
+            <p v-else-if="!valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.invalid") }}</p>
+            <p v-if="verifying" role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin" />{{ t("appium.verifyingDevice") }}</p>
+            <p v-else-if="verified" role="status" class="flex items-center gap-2 text-sm text-emerald-500"><CircleCheck class="size-4" />{{ t("appium.deviceVerified") }}</p>
+            <p v-else-if="requiresVerification && dirty && valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.verificationRequired") }}</p>
+            <p v-if="verifyError" role="alert" class="text-sm text-destructive">{{ verifyError }}</p>
+            <p v-if="formError" role="alert" class="text-sm text-destructive">{{ formError }}</p>
+            <p v-if="requiresVerification" class="text-xs text-muted-foreground">{{ t("appium.verificationHint") }}</p>
+          </form>
         </div>
-        <p v-if="duplicate" role="alert" class="text-sm text-destructive">{{ t("appium.duplicate") }}</p>
-        <p v-else-if="!valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.invalid") }}</p>
-        <p v-if="verifying" role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle class="size-4 animate-spin" />{{ t("appium.verifyingDevice") }}</p>
-        <p v-else-if="verified" role="status" class="flex items-center gap-2 text-sm text-emerald-500"><CircleCheck class="size-4" />{{ t("appium.deviceVerified") }}</p>
-        <p v-else-if="requiresVerification && dirty && valid(draft)" class="text-sm text-muted-foreground">{{ t("appium.verificationRequired") }}</p>
-        <p v-if="verifyError" role="alert" class="text-sm text-destructive">{{ verifyError }}</p>
-        <p v-if="formError" role="alert" class="text-sm text-destructive">{{ formError }}</p>
-        <p v-if="requiresVerification" class="text-xs text-muted-foreground">{{ t("appium.verificationHint") }}</p>
-      </form>
-      <template #footer>
+        <DialogFooter>
         <Button variant="ghost" :disabled="saving || verifying" @click="closeEditor">{{ t("appium.cancel") }}</Button>
         <Button v-if="requiresVerification" variant="outline" :disabled="!canVerify" @click="verifyCandidate">
           <LoaderCircle v-if="verifying" class="mr-2 size-4 animate-spin" />
@@ -336,7 +340,8 @@ onBeforeUnmount(() => {
           {{ t("appium.verifyDevice") }}
         </Button>
         <Button :disabled="!canSave" @click="save">{{ saving ? t("appium.saving") : t("appium.save") }}</Button>
-      </template>
-    </AppDialog>
+      </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

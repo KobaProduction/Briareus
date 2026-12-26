@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, onBeforeUnmount, ref } from "vue"
-import AppDialog from "@/shared/ui/AppDialog.vue"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import NumberInput from "@/shared/ui/NumberInput.vue"
 import { RefreshCw, Save, Trash2 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
@@ -304,7 +304,14 @@ onBeforeUnmount(() => clearInterval(poll))
       >
     </div>
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t("terminal.jobs") }}</h2><div class="w-48"><AppSelect v-model="jobFilter" :ariaLabel="t('terminal.jobFilter')" :options="[{value:'all',label:t('terminal.allJobs')},{value:'active',label:t('terminal.activeJobs')},{value:'finished',label:t('terminal.finishedJobs')}]" /></div></div>
+      <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t("terminal.jobs") }}</h2><div class="w-48"><Select v-model="jobFilter">
+        <SelectTrigger :aria-label="t('terminal.jobFilter')" class="w-full min-w-0">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper">
+          <SelectItem v-for="option in [{value:'all',label:t('terminal.allJobs')},{value:'active',label:t('terminal.activeJobs')},{value:'finished',label:t('terminal.finishedJobs')}]" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+        </SelectContent>
+      </Select></div></div>
       <DataTable
         :columns="jobColumns"
         :table-label="t('terminal.jobs')"
@@ -356,12 +363,10 @@ onBeforeUnmount(() => clearInterval(poll))
         ></DataTable
       >
     </div>
-    <AppDialog
-      :open="Boolean(selected)"
-      :title="t('terminal.jobTitle')"
-      width="900px"
-      @close="closeJob"
-      ><div v-if="selected" class="space-y-4 text-sm">
+    <Dialog :open="Boolean(selected)" @update:open="!$event && closeJob()">
+      <DialogContent class="sm:max-w-[900px]">
+        <DialogHeader><DialogTitle>{{ t("terminal.jobTitle") }}</DialogTitle></DialogHeader>
+        <div v-if="selected" class="space-y-4 text-sm">
         <div class="grid gap-3 sm:grid-cols-3">
           <div>
             <span class="text-muted-foreground">{{ t("terminal.state") }}</span>
@@ -384,7 +389,8 @@ onBeforeUnmount(() => clearInterval(poll))
           class="max-h-[55vh] overflow-auto rounded-lg bg-black p-4 text-xs text-zinc-200 whitespace-pre-wrap"
           >{{ textValue(selected.tail.output) }}</pre
         >
-      </div></AppDialog
-    >
+      </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

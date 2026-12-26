@@ -9,7 +9,7 @@ import { frontendTelemetry, type FrontendTelemetryEvent } from "@/shared/telemet
 import { statusLabelKey } from "@/shared/i18n/status-labels"
 import { formatDate, formatDuration } from "@/shared/lib/format"
 import { uiPreferences } from "@/shared/lib/preferences"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog"
 import DataTable from "@/shared/ui/DataTable.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import StatCard from "@/shared/ui/StatCard.vue"
@@ -92,16 +92,21 @@ function inspect(record: unknown): void {
       </template>
     </DataTable>
 
-    <AppDialog :open="Boolean(selected)" :title="selected?.name || t('telemetry.detailTitle')" width="840px" :close-label="String(t('common.close'))" @close="selected = null">
-      <div v-if="selected" class="space-y-4 text-sm">
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.time") }}</div><div class="mt-1 text-xs">{{ formatDate(selected.occurredAt) }}</div></div>
-          <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.level") }}</div><div class="mt-1 text-xs">{{ t(statusLabelKey("level", selected.level)) }}</div></div>
-          <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.route") }}</div><div class="mt-1 break-all font-mono text-xs">{{ selected.route }}</div></div>
-          <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.duration") }}</div><div class="mt-1 text-xs">{{ formatDuration(selected.durationMs) }}</div></div>
+    <Dialog :open="Boolean(selected)" @update:open="($event) => { if (!$event) selected = null }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[840px]" :close-label="String(t('common.close'))">
+        <DialogHeader class="pr-6"><DialogTitle>{{ selected?.name || t('telemetry.detailTitle') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <div v-if="selected" class="space-y-4 text-sm">
+            <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.time") }}</div><div class="mt-1 text-xs">{{ formatDate(selected.occurredAt) }}</div></div>
+              <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.level") }}</div><div class="mt-1 text-xs">{{ t(statusLabelKey("level", selected.level)) }}</div></div>
+              <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.route") }}</div><div class="mt-1 break-all font-mono text-xs">{{ selected.route }}</div></div>
+              <div class="rounded-lg bg-muted/60 p-3"><div class="text-[10px] uppercase text-muted-foreground">{{ t("telemetry.duration") }}</div><div class="mt-1 text-xs">{{ formatDuration(selected.durationMs) }}</div></div>
+            </div>
+            <div><div class="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Activity class="size-3.5" />{{ t("telemetry.attributes") }}</div><pre class="max-h-[50vh] overflow-auto rounded-lg border border-border/60 bg-muted/60 p-3 text-xs whitespace-pre-wrap">{{ JSON.stringify(selected.attributes, null, 2) }}</pre></div>
+          </div>
         </div>
-        <div><div class="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Activity class="size-3.5" />{{ t("telemetry.attributes") }}</div><pre class="max-h-[50vh] overflow-auto rounded-lg border border-border/60 bg-muted/60 p-3 text-xs whitespace-pre-wrap">{{ JSON.stringify(selected.attributes, null, 2) }}</pre></div>
-      </div>
-    </AppDialog>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

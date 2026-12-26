@@ -16,8 +16,8 @@ describe("Appium owner-backed dynamic administration (#558)", () => {
   test("shared modal for add/edit retains accessible progress and localized feedback", () => {
     expect(parse(page).errors).toEqual([])
     expect(shell).toContain('appium: defineAsyncComponent(')
-    expect(page).toContain("<AppDialog")
-    expect(page).toContain('@close="closeEditor"')
+    expect(page).toContain("<Dialog")
+    expect(page).toContain('@update:open="($event) => { if (!$event && !(saving || verifying)) closeEditor() }"')
     expect(page).toContain('role="alert"')
     expect(page).toContain('const canSave = computed(() => formOpen.value && Boolean(snapshot.value)')
     expect(page).toContain('(!requiresVerification.value || verified.value)')

@@ -23,13 +23,13 @@ describe("Skills Manager focused GitHub catalog", () => {
     }
   })
   test("source selection uses managed Reka/select rather than a hardcoded native select", () => {
-    expect(page).toContain("<AppSelect")
+    expect(page).toContain("<Select")
     expect(page).toContain("sourceOptions")
     expect(page).not.toContain("<select ")
-    const select = readFileSync(new URL("../src/shared/ui/AppSelect.vue", import.meta.url), "utf8")
+    const select = readFileSync(new URL("../src/shared/ui/select/Select.vue", import.meta.url), "utf8")
     expect(select).toContain("SelectRoot")
-    expect(select).toContain("SelectItem")
-    expect(select).toContain("SelectTrigger")
+    expect(page).toContain("<SelectItem")
+    expect(page).toContain("<SelectTrigger")
   })
   test("RU/EN cover import, visibility, synchronization, read-only MCP", () => {
     for (const locale of [ru, en]) {
