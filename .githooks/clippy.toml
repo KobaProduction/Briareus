@@ -1,2 +1,3 @@
 # Local staged pre-commit; intentionally separate from default CI lint configuration.
 cognitive-complexity-threshold = 15
+type-complexity-threshold = 150

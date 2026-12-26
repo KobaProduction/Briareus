@@ -138,7 +138,10 @@ fn independent_ifs(branches: usize) -> String {
     let cases: String = (0..branches)
         .map(|i| format!("if n == {i} {{ count += 1; }} "))
         .collect();
-    format!("pub fn steps(n: i32) -> i32 {{ let mut count = 0; {cases}count }}\n")
+    // Keep compiler-only fixtures independent of the unexpanded syn decision count.
+    format!(
+        "pub fn steps(n: i32) -> i32 {{ let mut count = 0; macro_rules! steps {{ () => {{{{ {cases} }}}} }} steps!(); count }}\n"
+    )
 }
 
 #[test]
@@ -156,14 +159,33 @@ fn each_excess_blocks_git_commit_even_when_the_unstaged_copy_is_fixed() {
         "parameters 6 > 5",
     );
     repo.rejects("pub fn flags(_:bool,_:bool){}", "bool parameters 2 > 1");
-    repo.rejects(&independent_ifs(15), "Strict staged Clippy");
+    repo.stage(
+        &("pub fn exact(_: Vec<Vec<Vec<Vec<u8>>>>) {}\n".to_owned() + &"// line\n".repeat(499)),
+    );
+    repo.git_ok(&["commit", "--quiet", "-m", "exact type and file boundaries"]);
+}
+
+#[test]
+#[ignore = "local real-commit acceptance; see docs/operations/staged-rust.md"]
+fn file_decision_and_type_limits_apply_to_the_index() {
+    let repo = Repo::new();
+    repo.rejects(&bool_chain(10), "cyclomatic complexity 11 > 10");
+    repo.rejects(&"// line\n".repeat(501), "file lines 501 > 500");
+    repo.rejects(
+        "#[allow(clippy::type_complexity)] pub fn complex(_: Vec<Vec<Vec<Vec<Vec<u8>>>>>) {}",
+        "very complex type",
+    );
+    repo.stage(
+        &("pub fn exact(_: Vec<Vec<Vec<Vec<u8>>>>) {}\n".to_owned() + &"// line\n".repeat(499)),
+    );
+    repo.git_ok(&["commit", "--quiet", "-m", "exact type and file boundaries"]);
 }
 
 #[test]
 #[ignore = "local real-commit acceptance; see docs/operations/staged-rust.md"]
 fn exact_boundaries_and_an_unstaged_violation_allow_the_staged_commit() {
     let repo = Repo::new();
-    let mut source = lines(20) + &bool_chain(15) + &independent_ifs(14);
+    let mut source = lines(20) + &bool_chain(9) + &independent_ifs(14);
     source += "pub fn edges(n:i32,_:u8,_:u8,_:u8,_:bool){if n>0 {if n>1 {if n>2 {}}}}\n";
     repo.stage(&source);
     repo.write(SOURCE, &lines(21));

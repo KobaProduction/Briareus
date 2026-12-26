@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const LINT: &str = "clippy::cognitive_complexity";
+const LINTS: [&str; 2] = ["clippy::cognitive_complexity", "clippy::type_complexity"];
 
 fn target(snapshot: &Snapshot) -> Result<PathBuf> {
     let absolute = PathBuf::from(
@@ -44,8 +44,10 @@ pub(super) fn policy(source: &str) -> Result<()> {
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|l| !l.is_empty());
     ensure!(
-        entries.next() == Some("cognitive-complexity-threshold = 15") && entries.next().is_none(),
-        "Expected staged Clippy cognitive-complexity-threshold = 15 and no overrides"
+        entries.next() == Some("cognitive-complexity-threshold = 15")
+            && entries.next() == Some("type-complexity-threshold = 150")
+            && entries.next().is_none(),
+        "Expected staged Clippy cognitive-complexity-threshold = 15, type-complexity-threshold = 150 and no overrides"
     );
     Ok(())
 }
@@ -67,7 +69,8 @@ fn invocation(snapshot: &Snapshot, plan: &Plan) -> Result<std::process::Output> 
     cmd.args(CARGO_FLAGS);
     let workspace = plan.configure(snapshot, &mut cmd)?;
     let output = cmd
-        .args(["--", "--force-warn=clippy::cognitive_complexity"])
+        .arg("--")
+        .args(LINTS.map(|lint| format!("--force-warn={lint}")))
         .output()
         .context("Run actual cargo clippy")?;
     if let Some(view) = workspace {
@@ -165,7 +168,7 @@ impl Report {
         if msg["level"] == "error" {
             self.errors.push(msg["message"].to_string());
         }
-        if msg["code"]["code"] != LINT {
+        if !LINTS.iter().any(|lint| msg["code"]["code"] == *lint) {
             return Ok(());
         }
         let paths = diagnostic_files(roots, event, msg)?;

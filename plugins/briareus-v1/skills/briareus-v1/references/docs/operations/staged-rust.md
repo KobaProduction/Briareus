@@ -14,7 +14,7 @@ does not approve a push or release.
 
 * Every added or modified staged `.rs` file is checked, including test
   modules; renames are treated as additions. Removed files have no remaining
-  body. No schema-1 exception, baseline or test relaxation is applied.
+  body. Each staged Rust file is limited to 500 physical lines. No schema-1 exception, baseline or test relaxation is applied.
 * Free functions, inherent/trait methods with bodies, and local functions use
   at most 20 physical lines from the opening through the closing brace,
   counting both braces, comments and blank lines inside. AST branch score
@@ -24,9 +24,12 @@ does not approve a push or release.
   inputs (including a receiver): maximum 5, with at most one explicit
   primitive `bool` argument. Macro token bodies are not expanded by syn;
   trait declarations without a body have no body metrics.
+* Cyclomatic complexity is limited to 10 per function. Start at one and
+  add one per if, while, for, try operator, short-circuit operator, match
+  guard and match arm after the first. An unconditional loop adds no decision.
 * Separately, actual Clippy runs on the staged Cargo package's compiled
   targets with all features and all targets. The isolated `.githooks/clippy.toml`
-  sets cognitive complexity to 15. `--force-warn` enables that specific
+  sets cognitive complexity to 15 and type complexity to 150. `--force-warn` enables each
   diagnostic even if a source-level allow is present; its JSON warning in
   a staged source is a hard failure. Rust compilation or command failures
   also block the commit. This is compiler Clippy, not the AST score.
@@ -35,7 +38,7 @@ does not approve a push or release.
   The hook requires each staged file to appear as a target source or in
   the dep-info of an artifact reported by this Clippy invocation; an orphan
   file or an unresolvable path is a failure, not a pass. Aliased paths are
-  normalized against the staged tree. Existing cognitive warnings outside
+  normalized against the staged tree. Existing complexity warnings outside
   staged files are counted and reported, not used to reject this particular
   commit. An old violation in a **staged file** still blocks even when the
   offending lines did not change. The fixed cognitive threshold is checked
