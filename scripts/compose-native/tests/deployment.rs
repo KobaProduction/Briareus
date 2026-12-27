@@ -67,7 +67,8 @@ fn every_owned_entrypoint_is_current_and_round_trips() {
 type SharedVolumeNames = BTreeMap<String, BTreeSet<String>>;
 type WorkspaceMount = (String, String, String, bool);
 
-const SHARED_VOLUMES: [&str; 3] = ["workspace", "browser-profile", "browser-transfers"];
+// Browser volumes are checked per provider because their physical names must differ.
+const SHARED_VOLUMES: [&str; 1] = ["workspace"];
 
 #[test]
 fn volume_names_workspace_paths_and_external_ownership() {
@@ -198,14 +199,46 @@ fn assert_owner_workspace_mounts(generic: &Value, model: &Value, consumers: &mut
     for (name, service) in object(&model["services"]).unwrap() {
         let expected = expected_workspace_mounts(&generic["services"][name]);
         assert_eq!(mounts(service), expected, "{name}");
-        assert_eq!(
-            service["environment"]["DEPLOYMENT_ENVIRONMENT"],
-            "${DEPLOYMENT_ENVIRONMENT:?}"
-        );
+        assert_deployment_namespace(name, service, generic, model);
+        if matches!(name.as_str(), "playwright-mcp-hand" | "chromium-provider") {
+            assert_browser_mounts(model, &expected);
+        }
         if expected.iter().any(is_writable_workspace) {
             consumers.insert(name.as_str().to_owned());
             assert_workspace_environment(service);
         }
+    }
+}
+
+fn assert_deployment_namespace(name: &str, service: &Value, generic: &Value, model: &Value) {
+    if name == "clickhouse" {
+        // ClickHouse scopes its persistent data by environment at Compose interpolation time.
+        assert_eq!(
+            generic["volumes"]["clickhouse-data"]["name"],
+            "briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-clickhouse"
+        );
+        assert_eq!(
+            model["volumes"]["clickhouse-data"]["name"],
+            "briareus-v1-${DEPLOYMENT_ENVIRONMENT}-clickhouse"
+        );
+    } else {
+        assert_eq!(
+            service["environment"]["DEPLOYMENT_ENVIRONMENT"], "${DEPLOYMENT_ENVIRONMENT:?}",
+            "{name}"
+        );
+    }
+}
+
+fn assert_browser_mounts(model: &Value, mounts: &[WorkspaceMount]) {
+    for (name, path) in [
+        ("browser-profile", "/browser"),
+        ("browser-transfers", "/tmp/briareus-browser-transfers"),
+    ] {
+        assert_eq!(model["volumes"][name]["external"], true, "{name}");
+        assert!(
+            mounts.contains(&(name.into(), path.into(), "volume".into(), false)),
+            "{name} at {path}"
+        );
     }
 }
 
@@ -503,18 +536,19 @@ fn assert_other_dependency_storage(model: &Value) {
         json!(["postgres-data:/var/lib/postgresql/data"])
     );
     assert!(model["services"].get("chromium").is_none());
-    assert_retained_browser_storage(model);
-}
-
-fn assert_retained_browser_storage(model: &Value) {
-    for (name, suffix) in [
-        ("browser-profile", "-browser"),
-        ("browser-transfers", "-browser-transfers"),
-        ("workspace", "-workspace"),
-    ] {
-        let volume_name = model["volumes"][name]["name"].as_str().unwrap();
-        assert!(volume_name.ends_with(suffix), "{name}");
-    }
+    let volumes = object(&model["volumes"]).unwrap();
+    assert_eq!(
+        volumes.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["valkey-data", "postgres-data", "clickhouse-data"])
+    );
+    let clickhouse = &model["services"]["clickhouse"];
+    assert_eq!(
+        clickhouse["volumes"],
+        json!([
+            "clickhouse-data:/var/lib/clickhouse",
+            "./clickhouse/001_mcp_call_events.sql:/docker-entrypoint-initdb.d/001_mcp_call_events.sql:ro"
+        ])
+    );
 }
 
 #[test]

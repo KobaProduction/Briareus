@@ -15,11 +15,14 @@ function sfc(path: string) {
 describe("Provider Connections editor and policy scope", () => {
   test("observability and infrastructure accounts have a full-page route, without a separate Parameters tab", () => {
     const { script, template } = sfc("widgets/provider-configuration/ProviderConfiguration.vue")
-    expect(script).toContain("const parameters = computed(() => vcs.value)")
+    expect(script).toContain('props.provider === "github" || props.provider === "gitlab"')
+    expect(script).toContain('["grafana", "signoz", "coolify"].includes(props.provider)')
+    expect(script).toContain("providerSection(navigation.path.value, vcs.value)")
     expect(template).toContain(':inline-editor="pageEditor"')
     expect(template).toContain('<template #policy=')
     expect(template).toContain(':account-id="account.id"')
     for (const name of ["grafana", "signoz", "coolify"]) {
+      expect(providerSection(providerSectionPath(name, "parameters"), false)).toBe("accounts")
       const detail = providerSectionPath(name, "accounts/example-account")
       expect(providerSection(detail, false)).toBe("accounts")
       expect(detail).toBe(`services/${name}/accounts/example-account`)

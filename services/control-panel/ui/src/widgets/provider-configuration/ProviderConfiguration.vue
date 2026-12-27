@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { navigation } from "@/shared/navigation/router"
+import { providerSection } from "@/shared/navigation/routes"
 import { useI18n } from "vue-i18n"
 import type { AccountRecord } from "@/shared/api/accounts"
 import { AccountsPanel } from "@/features/accounts"
@@ -11,7 +12,7 @@ const props = defineProps<{ provider: AccountRecord["provider"]; name: string }>
 const { t } = useI18n()
 const vcs = computed(() => props.provider === "github" || props.provider === "gitlab")
 const pageEditor = computed(() => ["grafana", "signoz", "coolify"].includes(props.provider))
-const section = computed(() => navigation.path.value.split("/")[2] === "parameters" && vcs.value ? "parameters" : "accounts")
+const section = computed(() => providerSection(navigation.path.value, vcs.value))
 </script>
 <template>
   <div class="space-y-5">

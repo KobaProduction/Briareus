@@ -2,10 +2,10 @@
 import { computed, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { navigation } from "@/shared/navigation/router"
-import { servicePath } from "@/shared/services/catalog"
+import { serviceSectionPath } from "@/shared/navigation/routes"
 import { confirmAction } from "@/shared/ui/confirmation"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
-import GuidancePanel from "@/pages/settings/interface/GuidancePanel.vue"
+import { GuidancePanel } from "@/features/hand-guidance"
 
 const props = defineProps<{ hand: string }>()
 const { t } = useI18n()
@@ -35,7 +35,7 @@ const section = computed(() => {
 })
 async function select(next: string) {
   if (next === section.value || !tabs.value.some(tab => tab.id === next)) return
-  const navigate = async () => { navigation.navigate(`${servicePath(props.hand).replace(/\/(?:files|terminal|cache)$/, "")}/${next}`) }
+  const navigate = async () => { navigation.navigate(serviceSectionPath(props.hand, next)) }
   if (section.value === "instructions" && editor.value?.hasUnsavedChanges()) {
     await confirmAction(t("analyzerG.guidance.discardChanges"), navigate)
   } else navigate()

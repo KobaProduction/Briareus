@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { fileURLToPath, URL } from "node:url"
 import { parse } from "@vue/compiler-sfc"
+import { serviceSectionPath } from "../src/shared/navigation/routes"
 
 function sfc(path: string) {
   const full = fileURLToPath(new URL("../src/" + path, import.meta.url))
@@ -14,9 +15,7 @@ function sfc(path: string) {
 describe("Control Panel route and preview contracts (#598)", () => {
   const tabRoutes = [
     ["pages/settings/SettingsPage.vue", "settings"],
-    ["pages/services/analysis/ghidra/GhidraPage.vue", "services/ghidra"],
-    ["pages/services/infrastructure/server/ServerPage.vue", "serverSectionPath"],
-    ["widgets/provider-configuration/ProviderConfiguration.vue", "providerSectionPath"],
+    ["pages/services/ServicePageTabs.vue", "serviceSectionPath(props.hand, next)"],
   ] as const
 
   for (const [file, routePrefix] of tabRoutes) {
@@ -25,6 +24,20 @@ describe("Control Panel route and preview contracts (#598)", () => {
       expect(script).toContain("navigation.navigate(")
       expect(script).toContain(routePrefix)
       expect(script).not.toMatch(/navigation\.navigate\([^\n]*,\s*true\)/)
+    })
+  }
+
+  for (const [hand, sections] of [
+    ["ghidra", ["projects", "settings"]],
+    ["server", ["files", "terminal", "cache"]],
+    ["github", ["accounts", "parameters"]],
+    ["gitlab", ["accounts", "parameters"]],
+    ["grafana", ["accounts"]],
+  ] as const) {
+    test(hand + " tabs have distinct routes under the service root", () => {
+      for (const section of [...sections, "instructions"]) {
+        expect(serviceSectionPath(hand, section)).toBe(`services/${hand}/${section}`)
+      }
     })
   }
 

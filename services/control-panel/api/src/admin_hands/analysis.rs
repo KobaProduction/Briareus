@@ -32,7 +32,10 @@ fn project_routes() -> Router<AdminState> {
 }
 fn worker_routes() -> Router<AdminState> {
     Router::new()
-        .route("/admin/api/analysis/jobs/capacity", get(job_capacity).put(set_job_capacity))
+        .route(
+            "/admin/api/analysis/jobs/capacity",
+            get(job_capacity).put(set_job_capacity),
+        )
         .route("/admin/api/analysis/workers", get(workers))
         .route(
             "/admin/api/analysis/workers/{index}",
@@ -236,8 +239,15 @@ async fn delete_project(
     .await
 }
 async fn job_capacity(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(object(s.hands.call("analysis-g", "job_query",
-        json!({"operation":"job_capacity_settings"})).await?)?))
+    Ok(Json(object(
+        s.hands
+            .call(
+                "analysis-g",
+                "job_query",
+                json!({"operation":"job_capacity_settings"}),
+            )
+            .await?,
+    )?))
 }
 #[derive(Deserialize)]
 struct JobCapacityInput {
@@ -249,15 +259,24 @@ async fn set_job_capacity(
     State(s): State<AdminState>,
     crate::admin::Input(p): crate::admin::Input<JobCapacityInput>,
 ) -> Result<Json<Value>, ApiError> {
-    if p.retained_record_limit == Some(0) || p.identity_limit == 0 || p.identity_limit > 16384
-        || !(32 * 1024 * 1024..=1024_usize * 1024 * 1024 * 1024).contains(&p.retained_output_budget_limit_bytes) {
+    if p.retained_record_limit == Some(0)
+        || !(1..=16384).contains(&p.identity_limit)
+        || !(32 * 1024 * 1024..=1024_usize * 1024 * 1024 * 1024)
+            .contains(&p.retained_output_budget_limit_bytes)
+    {
         return Err(ApiError::validation("invalid job capacity"));
     }
-    change(&s, "analysis-g", "job_control", json!({"operation":"set_job_capacity",
+    change(
+        &s,
+        "analysis-g",
+        "job_control",
+        json!({"operation":"set_job_capacity",
         "retained_record_limit":p.retained_record_limit,
         "identity_limit":p.identity_limit,
         "retained_output_budget_limit_bytes":p.retained_output_budget_limit_bytes}),
-        PublishedMutation::new("management.events", "analysis.jobs.capacity_updated")).await
+        PublishedMutation::new("management.events", "analysis.jobs.capacity_updated"),
+    )
+    .await
 }
 
 async fn workers(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {

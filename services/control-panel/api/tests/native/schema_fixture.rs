@@ -89,12 +89,19 @@ async fn execute_postgres(pool: &sqlx::PgPool, statements: &[String]) {
 }
 
 async fn execute_sqlite(pool: &sqlx::SqlitePool, statements: &[String]) {
+    // Keep the entire fixture on one connection and refresh its schema after migrations.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("SELECT count(*) FROM sqlite_schema")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     for statement in statements {
         sqlx::raw_sql(sqlx::AssertSqlSafe(statement.as_str()))
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .unwrap();
     }
+    tx.commit().await.unwrap();
 }
 
 async fn execute_fixture_ddl(db: &Database, statements: &[String]) {

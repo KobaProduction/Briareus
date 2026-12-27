@@ -28,6 +28,11 @@ export function ghidraSection(path: string): "projects" | "settings" {
   return ["workers", "settings"].includes(path.split("/")[2] ?? "") ? "settings" : "projects"
 }
 
+export function serviceSectionPath(hand: string, section: string): string {
+  if (hand === "server") return `services/server/${section}`
+  return providerSectionPath(hand, section)
+}
+
 export function providerSectionPath(provider: string, section: string): string {
   return `${servicePath(provider)}/${section}`
 }

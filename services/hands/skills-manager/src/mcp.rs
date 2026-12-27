@@ -641,15 +641,19 @@ mod tests {
             .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}))
             .await;
         let tools = listing["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
-        for name in [
+        let expected = [
+            "get_help",
             "list_skill_sources",
             "list_skills",
             "list_skill_files",
             "read_skill",
             "read_skill_file",
-        ] {
-            assert!(tools.iter().any(|tool| tool["name"] == name && tool["annotations"]["readOnlyHint"] == true), "{name}");
+        ];
+        assert_eq!(tools.len(), expected.len());
+        for name in expected {
+            let tool = tools.iter().find(|tool| tool["name"] == name);
+            let tool = tool.unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}");
         }
     }
 

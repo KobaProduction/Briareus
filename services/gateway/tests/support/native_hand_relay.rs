@@ -485,7 +485,7 @@ struct RunningJob {
 async fn start_server_before_restart(server: &FixtureProcess) -> RunningJob {
     let (proxy, _journal) = gateway();
     let mut native = open_server_relay(&proxy, server).await;
-    assert_server_catalog(&mut native).await;
+    assert_server_catalog(&mut native, &server.origin).await;
     assert_workspace_command(&mut native).await;
     let job_id = start_interactive_job(&mut native).await;
     let cursor = assert_interactive_ready(&mut native, &job_id).await;
@@ -505,17 +505,20 @@ async fn open_server_relay<'a>(proxy: &'a McpGateway, server: &FixtureProcess) -
     .await
 }
 
-async fn assert_server_catalog(native: &mut Session<'_>) {
-    let server_tools = native.call("tools/list", json!({})).await;
-    let server_tools = server_tools["result"]["tools"]
+async fn assert_server_catalog(native: &mut Session<'_>, origin: &str) {
+    let direct = DirectHandSession::open(origin, &native.protocol).await;
+    assert_eq!(native.protocol, direct.protocol);
+    direct.notify_ready().await;
+    let expected = direct.call(2, "tools/list", &json!({})).await;
+    let actual = native.call("tools/list", json!({})).await;
+    assert_eq!(actual, expected, "Server catalog changed in transit");
+    let tools = actual["result"]["tools"]
         .as_array()
         .expect("Server tool catalog");
-    assert_eq!(server_tools.len(), 31);
-    assert!(
-        server_tools
-            .iter()
-            .any(|tool| tool["name"] == "terminal_exec")
-    );
+    for name in ["terminal_exec", "get_help"] {
+        let count = tools.iter().filter(|tool| tool["name"] == name).count();
+        assert_eq!(count, 1, "{name}");
+    }
 }
 
 async fn assert_workspace_command(native: &mut Session<'_>) {
@@ -603,7 +606,7 @@ async fn assert_gitlab_after_restart(restarted: &McpGateway, gitlab: &FixturePro
 // response equality. In particular both content and structuredContent must
 // survive the relay with the selected MCP protocol revision unchanged.
 async fn compare_native_gitlab_direct_and_relay(relayed: &mut Session<'_>, origin: &str) {
-    let direct = DirectHandSession::open(origin).await;
+    let direct = DirectHandSession::open(origin, "2026-07-28").await;
     assert_eq!(
         relayed.protocol, direct.protocol,
         "Gateway must preserve actual negotiated Hand protocol"
@@ -638,10 +641,10 @@ struct DirectHandSession {
 }
 
 impl DirectHandSession {
-    async fn open(origin: &str) -> Self {
+    async fn open(origin: &str, protocol: &str) -> Self {
         let http = relay_client(Duration::from_secs(12));
         let url = format!("{origin}/mcp");
-        let init = direct_initialize(&http, &url).await;
+        let init = direct_initialize(&http, &url, protocol).await;
         let session = init
             .headers()
             .get(SESSION_HEADER)
@@ -694,11 +697,11 @@ impl DirectHandSession {
     }
 }
 
-async fn direct_initialize(http: &reqwest::Client, url: &str) -> reqwest::Response {
+async fn direct_initialize(http: &reqwest::Client, url: &str, protocol: &str) -> reqwest::Response {
     let init = http
         .post(url)
         .header("accept", "application/json, text/event-stream")
-        .json(&initialize_call("2026-07-28"))
+        .json(&initialize_call(protocol))
         .send()
         .await
         .unwrap();
