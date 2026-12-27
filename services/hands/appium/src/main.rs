@@ -47,6 +47,7 @@ async fn load_admin(
 
 async fn prepare_guidance(
     token: &str,
+    registry: &RegistryStore,
 ) -> Result<
     Option<(
         briareus_guidance::storage::GuidanceRepository,
@@ -55,6 +56,10 @@ async fn prepare_guidance(
     )>,
     RuntimeError,
 > {
+    // The SQLite test registry has no node PostgreSQL pool.
+    if registry.guidance_pool().is_none() {
+        return Ok(None);
+    }
     let Some(admin) = load_admin(token).await? else {
         return Ok(None);
     };
@@ -89,7 +94,7 @@ async fn hand_services() -> Result<(Mobile<HttpFactory>, Router), RuntimeError> 
     let profiles = Profiles::parse(&serde_json::to_string(&snapshot.profiles)?)?;
     let sessions = sessions_for(&registry, profiles)?;
     let token = env::var("BRIAREUS_SERVICE_TOKEN").map_err(|_| Error::Configuration)?;
-    let guidance = prepare_guidance(&token).await?;
+    let guidance = prepare_guidance(&token, &registry).await?;
     let management = Management::new(registry, sessions.clone())
         .router(&token)
         .map_err(|_| Error::Configuration)?;

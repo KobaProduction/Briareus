@@ -462,6 +462,7 @@ async fn tool(client: &mut McpClient, name: &str, args: Value, expect_ok: bool) 
     result
 }
 const EXPECTED_TOOLS: &[&str] = &[
+    "get_help",
     "signoz_sources",
     "signoz_connection",
     "signoz_search_logs",
@@ -491,7 +492,9 @@ const WRITE_TOOLS: &[&str] = &[
 ];
 
 fn tool_output_schema(name: &str) -> Value {
-    if ["signoz_sources", "signoz_connection"].contains(&name) {
+    if name == "get_help" {
+        json!({"$schema":"https://json-schema.org/draft/2020-12/schema"})
+    } else if ["signoz_sources", "signoz_connection"].contains(&name) {
         json!({"type":"object","additionalProperties":{}})
     } else {
         json!({"type":"object","properties":{"result":{}},
@@ -500,7 +503,7 @@ fn tool_output_schema(name: &str) -> Value {
 }
 
 fn assert_account_id_required(tool: &Value, name: &str) {
-    if name == "signoz_sources" {
+    if matches!(name, "signoz_sources" | "get_help") {
         return;
     }
     assert!(
@@ -528,11 +531,14 @@ fn assert_tool_metadata(tool: &Value) {
 
 async fn check_tool_catalog(client: &mut McpClient) {
     let result = client.request("tools/list", json!({})).await;
-    let tools = result["result"]["tools"].as_array().expect("19 MCP tools");
+    let tools = result["result"]["tools"]
+        .as_array()
+        .expect("SigNoz MCP tools");
     let names: BTreeSet<&str> = tools
         .iter()
         .map(|tool| tool["name"].as_str().expect("named MCP tool"))
         .collect();
+    assert_eq!(tools.len(), EXPECTED_TOOLS.len());
     assert_eq!(names, EXPECTED_TOOLS.iter().copied().collect());
     for tool in tools {
         assert_tool_metadata(tool);

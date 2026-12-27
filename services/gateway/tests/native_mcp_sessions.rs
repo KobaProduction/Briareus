@@ -1051,7 +1051,9 @@ async fn assert_appium_tool_catalog(gateway: &Gateway, token: &str, path: &str) 
         .await;
     assert_eq!(list.status(), StatusCode::OK);
     let response: Value = list.json().await.unwrap();
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    assert!(tools.iter().any(|tool| tool["name"] == "get_help"));
 }
 
 async fn assert_retired_appium_route(gateway: &Gateway, token: &str) {
