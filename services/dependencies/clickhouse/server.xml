@@ -1,0 +1,63 @@
+<clickhouse>
+    <listen_host replace="1">0.0.0.0</listen_host>
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <interserver_http_port remove="1"/>
+    <logger replace="1">
+        <level>warning</level>
+        <console>1</console>
+        <log></log>
+        <errorlog></errorlog>
+    </logger>
+
+    <!-- Leave room for memory outside ClickHouse accounting under the 1 GiB cgroup. -->
+    <max_server_memory_usage>805306368</max_server_memory_usage>
+    <max_concurrent_queries>4</max_concurrent_queries>
+    <mark_cache_size>33554432</mark_cache_size>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+    <query_condition_cache_size>0</query_condition_cache_size>
+    <max_thread_pool_size>128</max_thread_pool_size>
+    <max_thread_pool_free_size>8</max_thread_pool_free_size>
+    <background_schedule_pool_size>8</background_schedule_pool_size>
+    <background_buffer_flush_schedule_pool_size>1</background_buffer_flush_schedule_pool_size>
+    <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
+    <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
+    <background_move_pool_size>1</background_move_pool_size>
+    <background_fetches_pool_size>1</background_fetches_pool_size>
+    <background_common_pool_size>2</background_common_pool_size>
+    <background_pool_size>2</background_pool_size>
+    <merge_tree>
+        <number_of_free_entries_in_pool_to_execute_mutation>1</number_of_free_entries_in_pool_to_execute_mutation>
+        <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+        <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>2</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+    </merge_tree>
+    <storage_configuration>
+        <disks>
+            <default>
+                <keep_free_space_bytes>4294967296</keep_free_space_bytes>
+            </default>
+        </disks>
+    </storage_configuration>
+
+    <!-- No durable system logs on the metrics node. Docker rotates console warnings. -->
+    <query_log remove="1"/>
+    <trace_log remove="1"/>
+    <query_thread_log remove="1"/>
+    <query_views_log remove="1"/>
+    <part_log remove="1"/>
+    <text_log remove="1"/>
+    <metric_log remove="1"/>
+    <error_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <iceberg_metadata_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <crash_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <asynchronous_insert_log remove="1"/>
+    <backup_log remove="1"/>
+    <blob_storage_log remove="1"/>
+    <latency_log remove="1"/>
+    <session_log remove="1"/>
+    <background_schedule_pool_log remove="1"/>
+</clickhouse>

@@ -1,0 +1,52 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <max_threads>2</max_threads>
+            <max_insert_threads>1</max_insert_threads>
+            <max_memory_usage>201326592</max_memory_usage>
+            <max_execution_time>30</max_execution_time>
+            <log_queries>0</log_queries>
+            <log_query_threads>0</log_query_threads>
+            <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+            <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+        </default>
+        <projection>
+            <profile>default</profile>
+            <async_insert>1</async_insert>
+            <wait_for_async_insert>1</wait_for_async_insert>
+            <async_insert_busy_timeout_ms>500</async_insert_busy_timeout_ms>
+            <async_insert_use_adaptive_busy_timeout>0</async_insert_use_adaptive_busy_timeout>
+        </projection>
+        <metrics>
+            <profile>default</profile>
+            <readonly>1</readonly>
+        </metrics>
+    </profiles>
+    <users>
+        <!-- The image performs idempotent DDL on loopback only. -->
+        <default>
+            <networks replace="1"><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <password remove="1"/>
+            <password_sha256_hex from_env="MCP_BOOTSTRAP_SHA256"/>
+        </default>
+        <briareus_mcp>
+            <password_sha256_hex from_env="MCP_WRITER_SHA256"/>
+            <networks><ip>::/0</ip></networks>
+            <profile>projection</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT INSERT ON briareus_history.mcp_call_events</query>
+                <query>GRANT SELECT ON briareus_history.mcp_metrics_5m</query>
+            </grants>
+        </briareus_mcp>
+        <briareus_metrics>
+            <password_sha256_hex from_env="MCP_WRITER_SHA256"/>
+            <networks><ip>127.0.0.1</ip><ip>::1</ip></networks>
+            <profile>metrics</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON briareus_history.mcp_metrics_5m</query>
+            </grants>
+        </briareus_metrics>
+    </users>
+</clickhouse>

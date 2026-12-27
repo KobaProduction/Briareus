@@ -47,3 +47,22 @@ and the existing durable audit remains operational.
 Do not publish either service with placeholder credentials. The ClickHouse
 volume requires a disk budget and backup/recovery acceptance before production
 activation; it is **not** a substitute for the Gateway audit journal.
+
+ClickHouse runs as a single private instance. Coolify builds the pinned
+upstream image with the schema and profiles from the `clickhouse/` context.
+Keep the full `services/dependencies/**` watch path. No repository bind,
+host port, additional network or Keeper is needed. PostgreSQL and Valkey
+retain their existing mounts. Inspect the resolved volume names before
+authorizing a rollout of this shared resource.
+
+Start with two CPUs and 1024 MiB of RAM. Retain invocation metadata for
+30 days. The local read-only report shows volume, failures and latency.
+Run this inside the ClickHouse container without supplying a password
+on the command line.
+
+```sh
+clickhouse-client --user briareus_metrics --queries-file /opt/briareus/metrics.sql
+```
+
+See the ClickHouse runbook in `services/dependencies/clickhouse/README.md`
+for activation, disk protection, acceptance and recovery.

@@ -541,14 +541,34 @@ fn assert_other_dependency_storage(model: &Value) {
         volumes.keys().map(String::as_str).collect::<BTreeSet<_>>(),
         BTreeSet::from(["valkey-data", "postgres-data", "clickhouse-data"])
     );
-    let clickhouse = &model["services"]["clickhouse"];
+    assert_clickhouse_service(&model["services"]["clickhouse"]);
+}
+
+fn assert_clickhouse_service(service: &Value) {
+    assert_eq!(service["build"]["context"], "./clickhouse");
     assert_eq!(
-        clickhouse["volumes"],
-        json!([
-            "clickhouse-data:/var/lib/clickhouse",
-            "./clickhouse/001_mcp_call_events.sql:/docker-entrypoint-initdb.d/001_mcp_call_events.sql:ro"
-        ])
+        service["volumes"],
+        json!(["clickhouse-data:/var/lib/clickhouse"])
     );
+    assert!(service.get("ports").is_none());
+    assert_eq!(service["cpus"], "2.0");
+    assert_eq!(service["mem_limit"], "1024m");
+    assert_eq!(service["memswap_limit"], "1024m");
+    assert_clickhouse_runtime(service);
+}
+
+fn assert_clickhouse_runtime(service: &Value) {
+    let env = &service["environment"];
+    assert_eq!(env["CLICKHOUSE_PASSWORD"], "${CLICKHOUSE_PASSWORD:?}");
+    assert_eq!(env["CLICKHOUSE_SKIP_USER_SETUP"], "1");
+    assert_eq!(env["CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS"], "1");
+    assert_eq!(
+        service["logging"]["options"],
+        json!({"max-size":"5m","max-file":"3"})
+    );
+    let check = service["healthcheck"]["test"].to_string();
+    assert!(check.contains("briareus_history.mcp_metrics_5m"));
+    assert!(!check.contains("PASSWORD"));
 }
 
 #[test]

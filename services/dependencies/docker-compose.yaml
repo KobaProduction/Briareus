@@ -65,23 +65,34 @@ services:
       timeout: 3s
       retries: 20
   clickhouse:
-    image: clickhouse/clickhouse-server:25.8
+    build:
+      context: ./clickhouse
+      dockerfile: Dockerfile
+    image: briareus-v1-clickhouse:local
     restart: unless-stopped
+    cpus: "2.0"
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    stop_grace_period: 45s
     environment:
-      CLICKHOUSE_DB: briareus_history
-      CLICKHOUSE_USER: briareus_mcp
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
-      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "1"
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      - ./clickhouse/001_mcp_call_events.sql:/docker-entrypoint-initdb.d/001_mcp_call_events.sql:ro
     networks:
       - briareus-private
     healthcheck:
-      test: [CMD-SHELL, 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1" >/dev/null']
-      interval: 10s
+      test: ["CMD", "clickhouse-client", "--user", "briareus_mcp", "--query", "SELECT bucket, hand, tool, calls, errors, p95_ms FROM briareus_history.mcp_metrics_5m LIMIT 0"]
+      interval: 30s
       timeout: 5s
-      retries: 12
+      start_period: 45s
+      retries: 3
 volumes:
   valkey-data:
     name: briareus-v1-${DEPLOYMENT_ENVIRONMENT:?}-valkey
