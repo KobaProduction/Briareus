@@ -276,6 +276,9 @@ impl OwnerServices {
         let projects =
             ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
         let telemetry = start_telemetry(&config).await?;
+        if let Some(jobs) = &self.jobs {
+            jobs.start_queue(&projects, telemetry.clone())?;
+        }
         let lifecycle = IdleLifecycle::new(
             projects.clone(),
             telemetry.clone(),

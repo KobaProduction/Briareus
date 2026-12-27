@@ -32,6 +32,12 @@ fn project_routes() -> Router<AdminState> {
 }
 fn worker_routes() -> Router<AdminState> {
     Router::new()
+        .route("/admin/api/analysis/projects/{id}/jobs", get(project_jobs))
+        .route("/admin/api/analysis/jobs/{id}/cancel", post(cancel_job))
+        .route(
+            "/admin/api/analysis/jobs/capacity",
+            get(job_capacity).put(set_job_capacity),
+        )
         .route("/admin/api/analysis/workers", get(workers))
         .route(
             "/admin/api/analysis/workers/{index}",
@@ -202,6 +208,47 @@ async fn delete_project(
     )
     .await
 }
+async fn job_capacity(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(object(
+        s.hands
+            .call(
+                "analysis-g",
+                "job_query",
+                json!({"operation":"job_capacity_settings"}),
+            )
+            .await?,
+    )?))
+}
+#[derive(Deserialize)]
+struct JobCapacityInput {
+    retained_record_limit: Option<usize>,
+    identity_limit: usize,
+    retained_output_budget_limit_bytes: usize,
+}
+async fn set_job_capacity(
+    State(s): State<AdminState>,
+    crate::admin::Input(p): crate::admin::Input<JobCapacityInput>,
+) -> Result<Json<Value>, ApiError> {
+    if p.retained_record_limit == Some(0)
+        || !(1..=16384).contains(&p.identity_limit)
+        || !(32 * 1024 * 1024..=1024_usize * 1024 * 1024 * 1024)
+            .contains(&p.retained_output_budget_limit_bytes)
+    {
+        return Err(ApiError::validation("invalid job capacity"));
+    }
+    change(
+        &s,
+        "analysis-g",
+        "job_control",
+        json!({"operation":"set_job_capacity",
+        "retained_record_limit":p.retained_record_limit,
+        "identity_limit":p.identity_limit,
+        "retained_output_budget_limit_bytes":p.retained_output_budget_limit_bytes}),
+        PublishedMutation::new("management.events", "analysis.jobs.capacity_updated"),
+    )
+    .await
+}
+
 async fn workers(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     let v = snapshots::overview(&s.hands).await?;
     let workers = array(&v, "workers")?;
@@ -401,4 +448,42 @@ async fn coverage(
     let key = enqueue_coverage(&s, &params).await?;
     let (coverage, meta) = s.snapshots.view(&key).await?;
     Ok(Json(json!({"coverage":coverage,"meta":meta})))
+}
+
+#[derive(Deserialize)]
+struct JobPage {
+    #[serde(default)]
+    offset: usize,
+}
+
+async fn project_jobs(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    Query(page): Query<JobPage>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    let args = json!({"operation":"job_list","project_id":id,"limit":100,"offset":page.offset,"compact":true});
+    Ok(Json(object(
+        s.hands.call("analysis-g", "job_query", args).await?,
+    )?))
+}
+
+async fn cancel_job(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let id = uuid::Uuid::parse_str(&id)
+        .map_err(|_| ApiError::bad("invalid job_id"))?
+        .to_string();
+    let args = json!({"operation":"job_cancel","job_id":id});
+    let result = object(s.hands.call("analysis-g", "job_control", args).await?)?;
+    s.publish(
+        "management.events",
+        "analysis.jobs.changed",
+        json!({"job_id":id}),
+    )
+    .await;
+    Ok(Json(
+        json!({"job_id":id,"state":result["state"],"cancel_requested":result["cancel_requested"]}),
+    ))
 }

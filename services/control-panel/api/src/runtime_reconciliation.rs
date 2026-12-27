@@ -145,11 +145,26 @@ async fn claim_due_snapshot(state: &AdminState, key: &str, threshold_seconds: i6
         .is_ok_and(|claimed| claimed)
 }
 
+async fn save_overview(state: &AdminState, value: Value) {
+    let revision = value.get("queue_revision").cloned();
+    let previous = state
+        .snapshots
+        .view(OVERVIEW)
+        .await
+        .ok()
+        .and_then(|(v, _)| v.get("queue_revision").cloned());
+    if state.snapshots.success(OVERVIEW, value).await.is_ok()
+        && revision.is_some()
+        && revision != previous
+    {
+        state
+            .publish("management.events", "analysis.jobs.changed", json!({}))
+            .await;
+    }
+}
 async fn update_ghidra_overview_snapshot(state: &AdminState) {
     match snapshots::overview(&state.hands).await {
-        Ok(value) => {
-            let _ = state.snapshots.success(OVERVIEW, value).await;
-        }
+        Ok(value) => save_overview(state, value).await,
         Err(_) => {
             let _ = state.snapshots.error(OVERVIEW).await;
         }

@@ -15,6 +15,7 @@ window.fetch = async (input, init) => {
 const { controlPanelApi } = await import("@/shared/api/control-panel")
 const { i18n } = await import("@/shared/i18n")
 const { default: ServerTerminalPage } = await import("@/pages/services/infrastructure/server/ServerTerminalPage.vue")
+const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const { default: GhidraProjects } = await import("@/pages/services/analysis/ghidra/GhidraProjects.vue")
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 let policy: SettingsState = {
@@ -50,6 +51,20 @@ controlPanelApi.updateSettings = async payload => {
 controlPanelApi.terminal = async () => clone(terminal)
 controlPanelApi.terminalJob = async (): Promise<TerminalJobState> => ({ job: clone(terminal.jobs[0]!), tail: { job_id: "fixture-job", cursor: 0, next_cursor: 0, output: "synthetic output", total_output_bytes: 16, state: "completed", eof: true, output_truncated: false } })
 controlPanelApi.analysis = async () => clone(analysis)
+const sampleJobs = Array.from({ length: 14 }, (_, i) => ({
+  job_id: "00000000-0000-4000-8000-" + String(i).padStart(12, "0"), program: "sample-" + i + ".elf",
+  operation: "behavior", state: i === 0 ? "running" : i < 4 ? "accepted" : i === 4 ? "outcome_unknown" : "succeeded",
+  created_at_ms: Date.now() - 15000, started_at_ms: i > 0 && i < 4 ? null : Date.now() - 12000,
+  updated_at_ms: Date.now() - 2000, worker_index: 0, terminal: i >= 4, cancel_requested: false,
+  recovery_required: i === 4, restored: false, error_code: i === 4 ? "outcome_unknown" : null, retryable: false,
+}))
+controlPanelApi.analysisJobs = async () => ({ jobs: clone(sampleJobs), count: sampleJobs.length, next_offset: null, journal_healthy: true })
+controlPanelApi.cancelAnalysisJob = async id => {
+  const item = sampleJobs.find(row => row.job_id === id)
+  if (!item || item.terminal) throw new Error("Invalid cancellation")
+  Object.assign(item, { cancel_requested: true, terminal: true, state: "cancelled" })
+  return {}
+}
 controlPanelApi.createAnalysisProject = async (name) => {
   fixture.creates++; fixture.lastCreated = name
   if (fixture.deferCreate) await new Promise<void>(resolve => { fixture.releaseCreate = resolve })
@@ -69,6 +84,6 @@ i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
 if (view !== "terminal" && view !== "ghidra") throw new Error("Explicit view required")
 const component = view === "terminal" ? ServerTerminalPage : GhidraProjects
-const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, h(component)) }) })
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, [h(component), h(ConfirmationHost)]) }) })
 app.use(i18n)
 app.mount("#app")

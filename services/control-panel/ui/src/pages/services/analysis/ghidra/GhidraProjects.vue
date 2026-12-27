@@ -2,6 +2,7 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { confirmAction } from "@/shared/ui/confirmation"
 import GhidraProgramWorkbench from "./GhidraProgramWorkbench.vue"
+import GhidraQueue from "./GhidraQueue.vue"
 import { computed, onMounted, ref } from "vue"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import { Plus, RefreshCw } from "lucide-vue-next"
@@ -18,6 +19,7 @@ import DataTable from "@/shared/ui/DataTable.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 
 const { t } = useI18n()
+const queueProject = ref("")
 const state = ref<AnalysisState | null>(null),
   loading = ref(false),
   error = ref(""),
@@ -66,10 +68,10 @@ const projectColumns = computed(() => [
     width: 90,
   },
   { title: t("analysis.path"), dataIndex: "path", key: "path" },
-  { title: t("common.actions"), key: "actions", width: 270 },
+  { title: t("common.actions"), key: "actions", width: 350 },
 ])
 async function closeProject(): Promise<void> {
-  const close = () => { ++detailGeneration; detail.value = null; coverage.value = null }
+  const close = async (): Promise<void> => { ++detailGeneration; detail.value = null; coverage.value = null }
   if (workbench.value?.hasUnsavedChanges()) {
     await confirmAction(t("analysis.discardWorkbenchChanges"), close)
   } else close()
@@ -173,7 +175,8 @@ onMounted(load)
               record.session
             }}</span></template
           ><template v-else-if="column.key === 'actions'"
-            ><div class="flex gap-1">
+            ><div class="flex flex-wrap gap-1">
+              <Button variant="ghost" size="sm" @click="queueProject = record.project_id">{{ t("ghQueue.title") }}</Button>
               <Button
                 variant="ghost"
                 size="sm"
@@ -288,6 +291,7 @@ onMounted(load)
           <pre v-else class="max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">{{ JSON.stringify(detail.files, null, 2) }}</pre>
         </div>
       </div></section>
+    <GhidraQueue v-if="queueProject" :project="queueProject" @close="queueProject = ''" />
     <Dialog :open="createOpen" @update:open="($event) => { if (!$event && !(creating)) closeCreate() }">
       <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]" :busy="creating">
         <DialogHeader class="pr-6"><DialogTitle>{{ t('analysis.createTitle') }}</DialogTitle></DialogHeader>

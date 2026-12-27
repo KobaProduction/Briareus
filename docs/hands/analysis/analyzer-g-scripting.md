@@ -72,7 +72,7 @@ firmware coverage nor a resolved runtime call.
 `job_query(operation="verify_project_analysis_job",project_id,job_id)`, when advertised,
 checks retained C artifacts and journal evidence, not current native state.
 
-Use `job_query(operation="job_list",project_id,offset,limit)` to discover retained records.
+Use `job_query(operation="job_list",project_id,offset,limit)` to discover retained records. Job retention and storage budgets are owned by Ghidra Hand; administrators can read and change them in Control Panel. Unlimited retained-record count does not disable identity or output-byte ceilings.
 Only after exporting or otherwise preserving needed output, explicitly
 call `job_control(operation="job_discard_output",job_id,output_sha256)` for a confirmed terminal
 job. This discards the output, not the durable UUID and deduplication

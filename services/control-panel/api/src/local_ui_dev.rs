@@ -122,21 +122,21 @@ fn demo_outcome(index: u64, processing: bool) -> Value {
         Value::Null
     } else if index == 125 {
         json!("interrupted")
-    } else if index % 7 == 0 {
+    } else if index.is_multiple_of(7) {
         json!("tool_error")
     } else {
         json!("succeeded")
     }
 }
 fn demo_call(audit: &DemoAudit, index: u64, epoch: i64) -> Value {
-    let failed = index % 7 == 0;
+    let failed = index.is_multiple_of(7);
     let processing = index == 131 && !audit.complete_latest.load(Ordering::Acquire);
     let interrupted = index == 125;
     let outcome = demo_outcome(index, processing);
     json!({
         "id": 1000 + index * 10,
-        "service": if index % 3 == 0 { "playwright" } else { "server" },
-        "tool": if index % 3 == 0 { "browser_open" } else { "terminal_exec" },
+        "service": if index.is_multiple_of(3) { "playwright" } else { "server" },
+        "tool": if index.is_multiple_of(3) { "browser_open" } else { "terminal_exec" },
         "occurred_at_ms": epoch - ((131-index) as i64 * 24_000),
         "phase": if processing { "processing" } else if interrupted { "interrupted" } else { "finished" },
         "http_status": if processing || interrupted { Value::Null } else if failed { json!(500) } else { json!(200) },
@@ -314,11 +314,11 @@ mod audit_fixture_tests {
 }
 
 fn demo_actor(id: u64) -> Value {
-    json!({"kind":"oidc_account","label":if id % 20 == 0 {
+    json!({"kind":"oidc_account","label":if id.is_multiple_of(20) {
         "account-0123456789abcdef0123456789abcdef"
     } else {
         "account-fedcba9876543210fedcba9876543210"
-    },"login":if id % 20 == 0 {"local-admin"} else {"local-operator"}})
+    },"login":if id.is_multiple_of(20) {"local-admin"} else {"local-operator"}})
 }
 #[derive(Deserialize)]
 struct DemoDetailQuery {

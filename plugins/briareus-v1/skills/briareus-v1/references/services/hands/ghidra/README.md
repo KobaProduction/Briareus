@@ -32,8 +32,8 @@ Analyzer-G, not a second router.
 - `jobs.rs`: durable managed behavior batches and opt-in inline Java script
   execution. A caller-generated UUID identifies one operation. The journal
   is synchronized before dispatch and after completion; identical retries
-  return the existing record. Cancellation after dispatch quarantines the
-  worker without claiming Java stopped. Restart reconciliation requires
+  return the existing record. Native cancellation is confirmed by the worker.
+  A missing receipt leaves the worker quarantined. Restart reconciliation requires
   a different supervisor PID generation before an unknown job is released.
 - `mcp.rs`, `config.rs`, `main.rs`: shared Rust private MCP runtime and
   native telemetry and standard V1 service discovery. The deployed runtime registers
@@ -94,8 +94,8 @@ reconciliation. Catalog registration is not functional acceptance of every tool.
 Ghidra Hand publishes one MCP endpoint at `http://ghidra-mcp-hand:8000/mcp`.
 Analyzer-G consumes that endpoint and maps only public names, argument
 schemas and structured result keys. Gateway keeps both existing public
-service identities. The external Java engine and its existing volumes stay
-unchanged. No second native view, router, or analysis database is introduced.
+service identities. The external Java engine owns execution within each JVM.
+The deployment reuses existing project and control volumes.
 
 Session timeout settings use the existing
 `project_session_settings.json` in the mounted supervisor directory.
@@ -109,6 +109,44 @@ idle, successfully saved project. A failed save or ambiguous operation
 does not release worker ownership.
 
 ## Managed jobs
+
+The Rust journal orders managed jobs by admission within conflicting projects.
+It allows 128 active jobs and 32 conflicting jobs. Copies reserve both projects.
+Scripts share one execution slot. Independent workers progress concurrently.
+Managed admission waits up to 120 seconds. Direct calls take only the project
+lease (up to 30 seconds) for routing and multi-request context checks. A
+managed job reserves its project against unrelated direct requests.
+
+The Java worker owns scheduling of native requests. Deploy the headless
+engine with the authenticated /worker/operations protocol before enabling
+receipt recovery. Verify GET /worker/operations returns protocol 1 inside the
+private network. The older engine continues to support synchronous replies
+but cannot confirm missing responses. The router includes a fresh operation
+UUID in each native request and records it in the durable worker fence.
+One-shot jobs expose native_operation_id and job_status attaches the current
+worker receipt when available. The managed job UUID remains separate.
+The worker prioritizes save/close over metadata and regular work, with aging.
+
+On transport failure the router reads status by UUID and retrieves a completed
+reply. It may cancel an operation still waiting for the worker. A running
+operation gets a bounded observation window. Missing or conflicting receipts,
+restarted JVMs and expired results leave the outcome unknown. Never reissue a
+mutation merely because its HTTP response was lost.
+
+Only accepted, uncancelled behavior
+reads with a verified persisted fingerprint can resume after a router restart.
+Reopen their project and uniquely selected program within 120 seconds of the
+restored job reaching the front of the queue. Running operations are never
+replayed. Check the worker and confirm recovery after an unknown outcome.
+A journal write failure closes admission to protect durable state. Restore
+storage health and restart the router before admitting additional work.
+
+The project queue in the Control Panel uses compact job_list pages. The worker
+clear action cancels waiting calls and accepted jobs only. Individual job_cancel
+requests are persisted before notification. A retryable pre-dispatch failure
+permits a new request with a fresh UUID. Reuse an existing UUID to look up
+the original receipt. SigNoz receives job_queue_wait and
+job_execute timings without job IDs or program names as labels.
 
 When the supervisor directory is mounted, the job journal is stored in its
 `analyzer-jobs` subdirectory. A separate existing directory can be selected
@@ -624,9 +662,20 @@ Use `job_list(project_id, offset, limit)` to inspect records and capacity.
 `job_discard_output(job_id, output_sha256)` explicitly removes the retained
 output of a confirmed terminal job. It preserves the UUID, request
 fingerprint, state and original result digest. Old UUIDs cannot be
-replayed. The journal allows 256 non-discarded records within the reserved
-output budget and 16,384 total identities; no automatic deletion occurs. Archive needed results before
-discarding them.
+replayed. The default journal allows 256 non-discarded records within a 512 MiB
+reserved output budget and 16,384 total identities. The Ghidra Hand owns
+persistent `job_capacity.json` in its existing locked `analyzer-jobs` journal
+directory. Read it with `job_capacity_settings` and change it through
+`set_job_capacity(retained_record_limit, identity_limit,
+retained_output_budget_limit_bytes)` or the Control Panel Ghidra worker view.
+`retained_record_limit=null` disables the record-count ceiling **only**;
+identity and byte-budget ceilings remain enforced. Lowering a limit never
+removes existing records, but may block new admissions until explicit output
+retention maintenance. No automatic deletion or UUID reuse occurs. Archive
+needed results before discarding them. The 16,384-identity maximum protects
+journal reopening; no setting authorizes discarding historical identities.
+Settings survive worker restarts and do not require a Control Panel connection
+for normal MCP execution.
 
 ## Worker recovery and shutdown
 

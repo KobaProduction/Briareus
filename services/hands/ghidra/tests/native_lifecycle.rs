@@ -169,15 +169,7 @@ async fn orphaned_native_storage_cannot_be_overwritten() {
     server.abort();
 }
 
-#[tokio::test]
-async fn rename_checks_source_destination_and_replaces_the_route() {
-    let (_directory, state, pool, server) = setup(false).await;
-    let before = pool.create_project("test-old", "nested").await.unwrap();
-    let id = before["project_id"].as_str().unwrap();
-    let dir = state.root.join("nested");
-    std::fs::write(dir.join("test-old.rep/keep"), "saved").unwrap();
-    assert!(pool.rename_project(id, "test-new").await.is_err());
-    pool.close_project(id).await.unwrap();
+async fn reject_unsafe_names(pool: &ProjectPool, id: &str, dir: &std::path::Path) {
     std::fs::create_dir(dir.join("orphan.rep")).unwrap();
     std::fs::write(dir.join("marker.gpr"), "other").unwrap();
     for invalid in [
@@ -191,6 +183,8 @@ async fn rename_checks_source_destination_and_replaces_the_route() {
     ] {
         assert!(pool.rename_project(id, invalid).await.is_err());
     }
+}
+async fn assert_renamed(pool: &ProjectPool, id: &str, dir: &std::path::Path) {
     let renamed = pool.rename_project(id, "test-new").await.unwrap();
     assert_eq!(renamed["previous_project_id"], id);
     let next = renamed["project_id"].as_str().unwrap();
@@ -205,6 +199,18 @@ async fn rename_checks_source_destination_and_replaces_the_route() {
         pool.session_info(next).await.unwrap()["session"],
         "available"
     );
+}
+#[tokio::test]
+async fn rename_checks_source_destination_and_replaces_the_route() {
+    let (_directory, state, pool, server) = setup(false).await;
+    let before = pool.create_project("test-old", "nested").await.unwrap();
+    let id = before["project_id"].as_str().unwrap();
+    let dir = state.root.join("nested");
+    std::fs::write(dir.join("test-old.rep/keep"), "saved").unwrap();
+    assert!(pool.rename_project(id, "test-new").await.is_err());
+    pool.close_project(id).await.unwrap();
+    reject_unsafe_names(&pool, id, &dir).await;
+    assert_renamed(&pool, id, &dir).await;
     assert_eq!(state.deletes.load(Ordering::SeqCst), 0);
     server.abort();
 }
@@ -466,5 +472,89 @@ async fn expired_shutdown_budget_never_claims_an_active_project_was_saved() {
     );
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
     assert_eq!(state.project.lock().await.as_deref(), Some("sample"));
+    server.abort();
+}
+
+type RejectionGate = Arc<Mutex<&'static str>>;
+fn reject_full(request: &axum::extract::Request) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let id = request.headers()["x-ghidra-operation-id"].clone();
+    let mut reply = (axum::http::StatusCode::TOO_MANY_REQUESTS, Json(json!({}))).into_response();
+    reply.headers_mut().insert("x-ghidra-operation-id", id);
+    reply
+        .headers_mut()
+        .insert("x-ghidra-operation-state", "queue_full".parse().unwrap());
+
+    reply
+}
+fn rejecting_router(state: Arc<Fixture>, gate: RejectionGate) -> Router {
+    use axum::{
+        extract::Request,
+        middleware::{Next, from_fn},
+    };
+    lifecycle_fixture_router(state).layer(from_fn(move |request: Request, next: Next| {
+        let gate = gate.clone();
+        async move {
+            if request.uri().path() == *gate.lock().await {
+                return reject_full(&request);
+            }
+            next.run(request).await
+        }
+    }))
+}
+async fn assert_save_rejected(pool: &ProjectPool, id: &str) {
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    assert_eq!(pool.release_idle(Duration::from_millis(1)).await, 0);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+}
+async fn retry_project(pool: &ProjectPool, refuse: &RejectionGate) -> String {
+    assert!(matches!(
+        pool.create_project("sample", "").await,
+        Err(EngineError::Queue("queue_full"))
+    ));
+    *refuse.lock().await = "/save_all_programs";
+    let created = pool.create_project("sample", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    assert_save_rejected(pool, id).await;
+    *refuse.lock().await = "/close_project";
+    assert!(matches!(
+        pool.close_project(id).await,
+        Err(EngineError::Queue("queue_full"))
+    ));
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    id.to_owned()
+}
+async fn retry_storage(pool: &ProjectPool, refuse: &RejectionGate, id: &str) {
+    *refuse.lock().await = "/rename_project";
+
+    pool.close_project(id).await.unwrap();
+    assert!(matches!(
+        pool.rename_project(id, "changed").await,
+        Err(EngineError::Queue("queue_full"))
+    ));
+    *refuse.lock().await = "";
+    let renamed = pool.rename_project(id, "changed").await.unwrap();
+    let next = renamed["project_id"].as_str().unwrap();
+    *refuse.lock().await = "/delete_project";
+    assert!(matches!(
+        pool.delete_project(next).await,
+        Err(EngineError::Queue("queue_full"))
+    ));
+    *refuse.lock().await = "";
+    pool.delete_project(next).await.unwrap();
+}
+#[tokio::test]
+async fn queue_rejections_allow_lifecycle_retry_without_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("projects");
+    std::fs::create_dir(&root).unwrap();
+    let state = lifecycle_fixture_state(root.clone(), false);
+    let refuse = Arc::new(Mutex::new("/create_project"));
+
+    let router = rejecting_router(state, refuse.clone());
+    let (pool, server) = lifecycle_fixture_pool(router, &root).await;
+
+    let id = retry_project(&pool, &refuse).await;
+    retry_storage(&pool, &refuse, &id).await;
     server.abort();
 }

@@ -34,6 +34,8 @@ pub enum LocalTool {
     JobRead,
     JobCancel,
     JobList,
+    JobCapacitySettings,
+    SetJobCapacity,
     JobDiscardOutput,
     ListScripts,
     ReadScript,
@@ -792,7 +794,7 @@ const MANAGEMENT_SPECS: &[ToolSpec] = &[
     (
         LocalTool::ClearWorkerQueue,
         "clear_worker_queue",
-        "Report queued cancellation. This runtime rejects concurrent requests rather than maintaining an unbounded queue.",
+        "Cancel waiting calls and accepted managed jobs for this worker. Running operations are untouched.",
         &[("worker_index", "integer", true)],
     ),
 ];
@@ -953,7 +955,6 @@ fn include_storage_contract(
             .iter()
             .filter(|tool| tool.path == path)
             .collect::<Vec<_>>();
-        // Keep older workers usable, without advertising rename until Java supports it.
         if path == "/rename_project" && found.is_empty() {
             continue;
         }
@@ -1345,11 +1346,30 @@ const JOB_LIST_SPEC: ToolSpec = (
     "job_list",
     "List durable job records for the selected project.",
     &[
+        ("compact", "boolean", false),
         ("project_id", "string", true),
         ("offset", "integer", false),
         ("limit", "integer", false),
     ],
 );
+const JOB_CAPACITY_SPECS: &[ToolSpec] = &[
+    (
+        LocalTool::JobCapacitySettings,
+        "job_capacity_settings",
+        "Read persisted job retention and resource budgets. Unlimited record count never disables byte or identity protection.",
+        &[],
+    ),
+    (
+        LocalTool::SetJobCapacity,
+        "set_job_capacity",
+        "Persist managed job retention and resource budgets without deleting existing records. Null retained_record_limit disables only the record-count ceiling.",
+        &[
+            ("retained_record_limit", "integer", false),
+            ("identity_limit", "integer", true),
+            ("retained_output_budget_limit_bytes", "integer", true),
+        ],
+    ),
+];
 const JOB_DISCARD_SPEC: ToolSpec = (
     LocalTool::JobDiscardOutput,
     "job_discard_output",
@@ -1391,6 +1411,7 @@ fn extend_job_tools(
     {
         additions.push(catalog_spec_entry(VERIFY_ANALYSIS_SPEC));
     }
+    additions.extend(catalog_specs(JOB_CAPACITY_SPECS));
     additions.push(catalog_spec_entry(JOB_LIST_SPEC));
     additions.push(catalog_spec_entry(JOB_DISCARD_SPEC));
     if flags.scripts {
@@ -1616,18 +1637,23 @@ fn decompiler_contract_allows_only_optional_structured_query_extension() {
     }))
     .unwrap();
     assert!(has_job_route_contract(&tool, route));
+    check_structured_query_extension(&mut tool, route);
+}
+
+#[cfg(test)]
+fn check_structured_query_extension(tool: &mut NativeTool, route: JobRoute) {
     tool.params.push(
         serde_json::from_value(json!({
             "name":"structured","type":"boolean","source":"query"
         }))
         .unwrap(),
     );
-    assert!(has_job_route_contract(&tool, route));
+    assert!(has_job_route_contract(tool, route));
     tool.params.last_mut().unwrap().required = true;
-    assert!(!has_job_route_contract(&tool, route));
+    assert!(!has_job_route_contract(tool, route));
     tool.params.last_mut().unwrap().required = false;
     tool.params.last_mut().unwrap().name = "unknown".into();
-    assert!(!has_job_route_contract(&tool, route));
+    assert!(!has_job_route_contract(tool, route));
 }
 
 #[cfg(test)]
