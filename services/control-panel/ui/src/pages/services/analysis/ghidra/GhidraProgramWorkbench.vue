@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { analysisApi } from "@/shared/api/analysis"
@@ -264,7 +265,10 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
       <aside v-if="selected" class="space-y-2 rounded-md border border-border p-2" :aria-label="t('analysis.functionExplorer')">
         <label class="block space-y-1 text-xs"><span>{{ t('analysis.functionExplorer') }}</span><input v-model="functionFilter" :disabled="writing" class="min-h-9 w-full rounded-md border border-input bg-background px-2 text-sm" :placeholder="t('analysis.filterFunctions')" /></label>
         <div class="max-h-72 overflow-auto" role="list">
-          <button v-for="(item, index) in filteredFunctions" :key="index" type="button" :disabled="writing" class="block w-full truncate rounded px-2 py-1.5 text-left font-mono text-xs hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" :class="functionAddress === (functionAddressValue(item) ? canonicalAddress(functionAddressValue(item)) : functionSelector(item)) ? 'bg-muted font-semibold' : ''" :title="functionSelector(item)" @click="openFunction(item)">{{ functionSelector(item) || JSON.stringify(item) }}</button>
+          <Tooltip v-for="(item, index) in filteredFunctions" :key="index" :disabled="!(functionSelector(item))">
+            <TooltipTrigger as-child><button type="button" :disabled="writing" class="block w-full truncate rounded px-2 py-1.5 text-left font-mono text-xs ui-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" :class="functionAddress === (functionAddressValue(item) ? canonicalAddress(functionAddressValue(item)) : functionSelector(item)) ? 'bg-muted font-semibold' : ''" @click="openFunction(item)">{{ functionSelector(item) || JSON.stringify(item) }}</button></TooltipTrigger>
+            <TooltipContent>{{ functionSelector(item) }}</TooltipContent>
+          </Tooltip>
         </div>
         <p v-if="functionError" role="alert" class="break-words text-xs text-destructive">{{ functionError }}</p>
         <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -279,7 +283,7 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
       <pre v-if="view === 'pseudocode'" class="overflow-auto whitespace-pre p-4 font-mono text-xs leading-relaxed">{{ pseudocode ?? JSON.stringify(result, null, 2) }}</pre>
       <table v-else-if="entries.length && fields.length" class="w-full text-left text-xs">
         <thead class="sticky top-0 bg-muted"><tr><th v-for="field in fields" :key="field" class="p-2 font-semibold">{{ field }}</th></tr></thead>
-        <tbody><tr v-for="(item, i) in entries" :key="i" class="border-t border-border" :class="view === 'functions' && functionSelector(item) ? 'cursor-pointer hover:bg-muted/60 focus-within:bg-muted/60' : ''"><td v-for="field in fields" :key="field" class="max-w-60 break-all p-2 align-top font-mono"><button v-if="view === 'functions' && functionSelector(item)" type="button" class="w-full text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" :aria-label="t('analysis.decompile') + ': ' + functionSelector(item)" @click="openFunction(item)">{{ scalar((item as Record<string, unknown>)[field]) }}</button><span v-else>{{ scalar((item as Record<string, unknown>)[field]) }}</span></td></tr></tbody>
+        <tbody><tr v-for="(item, i) in entries" :key="i" class="border-t border-border" :class="view === 'functions' && functionSelector(item) ? 'cursor-pointer ui-row-hover focus-within:bg-muted/60' : ''"><td v-for="field in fields" :key="field" class="max-w-60 break-all p-2 align-top font-mono"><button v-if="view === 'functions' && functionSelector(item)" type="button" class="w-full text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" :aria-label="t('analysis.decompile') + ': ' + functionSelector(item)" @click="openFunction(item)">{{ scalar((item as Record<string, unknown>)[field]) }}</button><span v-else>{{ scalar((item as Record<string, unknown>)[field]) }}</span></td></tr></tbody>
       </table>
       <pre v-else class="overflow-auto p-3 text-xs whitespace-pre-wrap">{{ JSON.stringify(result, null, 2) }}</pre>
     </div>
@@ -313,7 +317,7 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
       <p v-if="variableError" role="alert" class="text-xs text-destructive">{{ variableError }}</p>
       <p v-if="variableBusy" role="status" class="text-xs text-muted-foreground">{{ t('common.loading') }}</p>
       <div v-else-if="variables.length" class="max-h-40 overflow-auto rounded-md border border-border">
-        <button v-for="(item, index) in variables" :key="index" type="button" class="block w-full border-b border-border p-2 text-left font-mono text-xs hover:bg-muted" @click="variableName = String((item as Record<string, unknown>).name ?? (item as Record<string, unknown>).variable_name ?? '')">{{ JSON.stringify(item) }}</button>
+        <button v-for="(item, index) in variables" :key="index" type="button" class="block w-full border-b border-border p-2 text-left font-mono text-xs ui-hover" @click="variableName = String((item as Record<string, unknown>).name ?? (item as Record<string, unknown>).variable_name ?? '')">{{ JSON.stringify(item) }}</button>
       </div>
       <form class="grid gap-2 sm:grid-cols-2" @submit.prevent="write('variableRename')">
         <label class="space-y-1 text-xs"><span>{{ t('analysis.variableName') }}</span><input v-model="variableName" class="min-h-10 w-full rounded-md border border-input bg-background px-2 text-sm" :disabled="writing" /></label>

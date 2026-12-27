@@ -20,6 +20,8 @@ use uuid::Uuid;
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Pending {
     Http {
+        #[serde(default)]
+        operation_id: Option<uuid::Uuid>,
         method: String,
         path: String,
         pid: u32,
@@ -321,8 +323,8 @@ impl WorkerFence {
             return Err(error());
         }
         Ok(inner.pending.as_ref().map(|pending| match pending {
-            Pending::Http { method, path, pid } => json!({
-                "kind": "http", "method": method, "path": path, "previous_pid": pid,
+            Pending::Http { method, path, pid, operation_id } => json!({
+                "kind": "http","operation_id":operation_id, "method": method, "path": path, "previous_pid": pid,
                 "outcome": "unknown"
             }),
             Pending::Control { action, before, .. } => json!({
@@ -386,7 +388,12 @@ impl WorkerFence {
         Ok(())
     }
 
-    pub(crate) fn begin(&self, method: &str, path: &str) -> Result<u32, EngineError> {
+    pub(crate) fn begin(
+        &self,
+        method: &str,
+        path: &str,
+        id: uuid::Uuid,
+    ) -> Result<u32, EngineError> {
         let mut inner = self.inner.lock().map_err(|_| error())?;
         if inner.failed || inner.pending.is_some() {
             return Err(EngineError::OutcomeUnknown);
@@ -398,6 +405,7 @@ impl WorkerFence {
         self.write(
             &mut inner,
             Some(Pending::Http {
+                operation_id: Some(id),
                 method: method.into(),
                 path: path.into(),
                 pid,
@@ -573,6 +581,7 @@ mod tests {
             origin: "http://native:8089/".into(),
             worker_index: 2,
             pending: Pending::Http {
+                operation_id: None,
                 method: "POST".into(),
                 path: "/mutate".into(),
                 pid: 100,

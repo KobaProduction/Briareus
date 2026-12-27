@@ -1,5 +1,6 @@
 //! Native browser owner. It shares the existing Chromium process and profile,
 //! and does not create another container or browser context.
+mod site_cookies;
 use crate::{
     cdp::{Cdp, CdpError},
     control::{BrowserControlState, Control, ControlError},
@@ -14,6 +15,7 @@ use crate::{
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
+pub(crate) use site_cookies::SiteRequest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -181,6 +183,8 @@ struct Inner {
     inventory: Mutex<()>,
     tab_changes: Mutex<()>,
     sessions: Mutex<BTreeMap<String, Arc<PageSlot>>>,
+    cookie_worker: std::sync::Once,
+    cookie_timers: Mutex<BTreeMap<String, u64>>,
     operator_changes: Mutex<()>,
     developer: Mutex<DeveloperState>,
 }
@@ -364,6 +368,8 @@ impl Inner {
             inventory: Mutex::new(()),
             tab_changes: Mutex::new(()),
             sessions: Mutex::new(BTreeMap::new()),
+            cookie_worker: std::sync::Once::new(),
+            cookie_timers: Mutex::default(),
             operator_changes: Mutex::new(()),
             developer: Mutex::new(DeveloperState::default()),
         })
@@ -1887,7 +1893,7 @@ impl Browser {
             "developer_access_effective":policy.agent_access_enabled&&policy.developer_access_enabled,
             "developer_backend":"cdp",
             "can_reopen_closed_tab":self.0.tabs.last_closed()?.is_some(),
-            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true,"connection_info":true,"correlated_refresh":true},
+            "capabilities":{"set_viewport":true,"set_theme":true,"remote_devtools":true,"correlated_restore":true,"correlated_selection":true,"connection_info":true,"correlated_refresh":true,"session_controls":true},
             "color_scheme":policy.color_scheme,
             "viewport":{"width":width,"height":height},"viewport_revision":viewport_revision,
             "screen":{"width":launch::SCREEN_WIDTH,"height":launch::SCREEN_HEIGHT}
@@ -2207,6 +2213,7 @@ impl Browser {
         let paths = ProfileResetPaths::from_settings(&self.0.settings, &self.0.workspace)?;
         paths.validate_targets()?;
         self.stop_before_profile_reset().await?;
+        self.0.cookie_timers.lock().await.clear();
         paths.recreate().await?;
         self.restart_after_profile_reset(token).await
     }

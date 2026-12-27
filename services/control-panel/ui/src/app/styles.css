@@ -23,6 +23,9 @@
   --input: oklch(0.91 0 0);
   --ring: oklch(0.56 0 0);
   --sidebar: oklch(0.97 0 0);
+  --control-hover: oklch(0.945 0.008 255);
+  --control-pressed: oklch(0.91 0.012 255);
+  --row-hover: oklch(0.97 0.005 255);
 }
 
 .dark {
@@ -44,6 +47,9 @@
   --input: oklch(1 0 0 / 14%);
   --ring: oklch(0.55 0 0);
   --sidebar: oklch(0.17 0 0);
+  --control-hover: oklch(0.285 0.012 255);
+  --control-pressed: oklch(0.32 0.015 255);
+  --row-hover: oklch(0.225 0.006 255);
 }
 
 @theme inline {
@@ -64,6 +70,39 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
+}
+
+@layer base {
+  :where(button, [role="button"], [role="option"], [role="tab"], a[href]):not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    cursor: pointer;
+  }
+}
+
+@layer utilities {
+  :is(.ui-hover, .ui-row-hover, .ui-solid, [data-slot="select-item"]) {
+    transition: background-color 140ms ease-out, color 120ms ease-out, border-color 140ms ease-out;
+  }
+  @media (hover: hover) {
+    .ui-hover:where(:not(:disabled, [aria-disabled="true"], [data-disabled], [aria-selected="true"], [data-active="true"])):hover {
+      background-color: var(--control-hover);
+    }
+    .ui-row-hover:hover:not(:has(:is(button, a, input, select, [role="button"], [role="combobox"]):hover)) {
+      background-color: var(--row-hover);
+    }
+    .ui-solid:enabled:hover {
+      background-color: color-mix(in oklab, var(--solid-fill) 90%, var(--background));
+    }
+  }
+  .ui-hover:active:not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    background-color: var(--control-pressed);
+  }
+  [data-slot="select-item"][data-highlighted]:not([data-disabled]) {
+    background-color: var(--control-hover);
+    color: var(--foreground);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(.ui-hover, .ui-row-hover, .ui-solid, [data-slot="select-item"]) { transition: none; }
+  }
 }
 
 * { border-color: var(--border); }

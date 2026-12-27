@@ -432,6 +432,12 @@ impl MockPeer {
 
     async fn input(&self, method: &str, request: &Value, reply: &mut Value) {
         match method {
+            "Storage.getCookies" => {
+                reply["result"] = json!({"cookies":[
+                    {"domain":"fixture.example","path":"/private","name":"sid","value":"cookie-private"},
+                    {"domain":"elsewhere.example","path":"/","name":"keep","value":"unrelated"}
+                ]})
+            }
             "Browser.setDownloadBehavior" => {
                 if let Some(path) = request["params"]["downloadPath"].as_str() {
                     *self.state.transfer.lock().unwrap() = Some(path.into());
@@ -2436,6 +2442,58 @@ async fn live_operator_socket(browser: &Browser) -> (OperatorWs, tokio::task::Jo
     let initial = operator_kind(&mut socket, "state", WAIT).await;
     assert_eq!(initial["capabilities"]["correlated_selection"], true);
     (socket, server)
+}
+
+#[tokio::test]
+async fn operator_site_cookies_are_scoped_and_redacted() {
+    let fixture = Fixture::new().await;
+    let (_root, browser) = browser_fixture(&fixture);
+    let id = open_fixture_page(&browser).await;
+    let (mut socket, server) = live_operator_socket(&browser).await;
+    for (action, minutes, host) in [
+        ("list", 0, "fixture.example"),
+        ("timer", 60, "fixture.example"),
+        ("timer", 0, "fixture.example"),
+        ("cookies", 0, "elsewhere.example"),
+        ("cookies", 0, "fixture.example"),
+    ] {
+        check_site_command(&mut socket, &id, action, minutes, host).await;
+    }
+    server.abort();
+    check_deleted_cookie(&fixture);
+}
+async fn check_site_command(
+    socket: &mut OperatorWs,
+    id: &str,
+    action: &str,
+    minutes: u16,
+    host: &str,
+) {
+    operator_send(socket,json!({"type":"site_cookies","action":action,"minutes":minutes,"host":host,"page_id":id,"request_id":"sites"})).await;
+    let reply = operator_until(socket, WAIT, |v| v["request_id"] == "sites").await;
+    if host == "elsewhere.example" {
+        assert_eq!(reply["type"], "error");
+        return;
+    }
+    assert_eq!(reply["type"], "site_cookies");
+    assert!(!reply.to_string().contains("cookie-private"));
+    let row = &reply["rows"][0];
+    assert_eq!(row["count"], 1);
+    assert_eq!(row["expires"].as_u64().unwrap() > 0, minutes > 0);
+    assert!(row["lastActivity"].is_number());
+}
+
+fn check_deleted_cookie(fixture: &Fixture) {
+    let requests = fixture.state.requests.lock().unwrap();
+    let deleted: Vec<_> = requests
+        .iter()
+        .filter(|v| v["method"] == "Network.deleteCookies")
+        .collect();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(
+        deleted[0]["params"],
+        json!({"name":"sid","domain":"fixture.example","path":"/private"})
+    );
 }
 
 async fn require_stale_navigation_error(socket: &mut OperatorWs) {

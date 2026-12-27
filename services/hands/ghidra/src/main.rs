@@ -279,6 +279,13 @@ impl OwnerServices {
         )
     }
 
+    fn start_queue(&self, projects: &ProjectPool, telemetry: &Telemetry) -> anyhow::Result<()> {
+        if let Some(jobs) = &self.jobs {
+            jobs.start_queue(projects, telemetry.clone())?;
+        }
+        Ok(())
+    }
+
     async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
         verify_ready(&self.engines, self.jobs.as_ref())?;
         let catalog =
@@ -286,6 +293,7 @@ impl OwnerServices {
         let projects =
             ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
         let telemetry = start_telemetry(&config).await?;
+        self.start_queue(&projects, &telemetry)?;
         let lifecycle = self.lifecycle(&projects, &telemetry);
         let mut handler = self.into_handler(projects, catalog, telemetry);
         let guidance = configure_guidance(&mut handler, &config.discovery.environment).await?;

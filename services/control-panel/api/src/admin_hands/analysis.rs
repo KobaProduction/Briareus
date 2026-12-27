@@ -32,6 +32,8 @@ fn project_routes() -> Router<AdminState> {
 }
 fn worker_routes() -> Router<AdminState> {
     Router::new()
+        .route("/admin/api/analysis/projects/{id}/jobs", get(project_jobs))
+        .route("/admin/api/analysis/jobs/{id}/cancel", post(cancel_job))
         .route(
             "/admin/api/analysis/jobs/capacity",
             get(job_capacity).put(set_job_capacity),
@@ -478,4 +480,42 @@ async fn coverage(
     let key = enqueue_coverage(&s, &params).await?;
     let (coverage, meta) = s.snapshots.view(&key).await?;
     Ok(Json(json!({"coverage":coverage,"meta":meta})))
+}
+
+#[derive(Deserialize)]
+struct JobPage {
+    #[serde(default)]
+    offset: usize,
+}
+
+async fn project_jobs(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+    Query(page): Query<JobPage>,
+) -> Result<Json<Value>, ApiError> {
+    valid_id(&id)?;
+    let args = json!({"operation":"job_list","project_id":id,"limit":100,"offset":page.offset,"compact":true});
+    Ok(Json(object(
+        s.hands.call("analysis-g", "job_query", args).await?,
+    )?))
+}
+
+async fn cancel_job(
+    State(s): State<AdminState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let id = uuid::Uuid::parse_str(&id)
+        .map_err(|_| ApiError::bad("invalid job_id"))?
+        .to_string();
+    let args = json!({"operation":"job_cancel","job_id":id});
+    let result = object(s.hands.call("analysis-g", "job_control", args).await?)?;
+    s.publish(
+        "management.events",
+        "analysis.jobs.changed",
+        json!({"job_id":id}),
+    )
+    .await;
+    Ok(Json(
+        json!({"job_id":id,"state":result["state"],"cancel_requested":result["cancel_requested"]}),
+    ))
 }

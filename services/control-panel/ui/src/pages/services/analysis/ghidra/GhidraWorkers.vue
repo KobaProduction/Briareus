@@ -73,7 +73,7 @@ async function loadGhidra(): Promise<void> {
 }
 async function runGhidra(
   index: number,
-  action: "heap" | "stop" | "start" | "restart",
+  action: "clear" | "heap" | "stop" | "start" | "restart",
 ): Promise<void> {
   if (ghidraBusy.value !== null) return
   const heap = ghidraHeaps[index]
@@ -92,6 +92,7 @@ async function runGhidra(
       if (action === "heap" && typeof heap === "number") {
         await controlPanelApi.setWorkerHeap(index, heap)
       }
+      if (action === "clear") await controlPanelApi.clearAnalysisWorkerQueue(index)
       if (action === "stop") await controlPanelApi.hardStopWorker(index)
       if (action === "start") await controlPanelApi.startWorker(index)
       if (action === "restart") await controlPanelApi.recoverAnalysisWorker(index)
@@ -100,6 +101,10 @@ async function runGhidra(
     } finally {
       ghidraBusy.value = null
     }
+  }
+  if (action === "clear") {
+    await confirmAction(t("ghQueue.clearConfirm", { index }), apply)
+    return
   }
   if (action === "stop" || action === "restart") {
     await confirmAction(t(action === "stop" ? "services.ghidraStopConfirm" : "confirmations.recoverWorker", { index }), apply)
@@ -168,6 +173,8 @@ onMounted(() => {
         ></span
       >
       <div class="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" :disabled="ghidraBusy !== null"
+          @click="runGhidra(Number(worker.worker_index), 'clear')">{{ t("ghQueue.clear") }}</Button>
         <NumberInput
           :value="ghidraHeaps[Number(worker.worker_index)] ?? undefined"
           :min="128"

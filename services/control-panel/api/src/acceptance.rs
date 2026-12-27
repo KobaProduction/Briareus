@@ -107,6 +107,12 @@ impl ProviderFixture {
 
     fn analysis_workers(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
+            "job_list" if args["compact"] == true => {
+                json!({"jobs":[],"count":0,"journal_healthy":true,"project_id":args["project_id"]})
+            }
+            "job_cancel" if args["operation"] == "job_cancel" => {
+                json!({"cancel_requested":true,"state":"accepted"})
+            }
             "worker_heap_settings" | "set_worker_max_heap_mb" => {
                 json!({"worker_index":args["worker_index"],"max_heap_mb":4096})
             }
@@ -1959,6 +1965,8 @@ fn assert_same_coverage_count(command: &Value, standard: &Value) {
 fn fixture_operation<'a>(name: &'a str, args: &'a Value) -> Result<&'a str, ErrorData> {
     Ok(match name {
         "project_read"
+        | "job_query"
+        | "job_control"
         | "project_session"
         | "project_create"
         | "project_delete"
@@ -2573,4 +2581,19 @@ async fn appium_registry_admin_denies_external_mcp_bearers_before_private_provid
     ] {
         assert_external_appium_route_rejected(&fixture, method, path).await;
     }
+}
+
+#[tokio::test]
+async fn admin_ghidra_queue_queries_and_cancels_through_owner() {
+    let f = Fixture::start_with_gateway().await;
+    let page = f.get("/analysis/projects/ghp_fixture/jobs?offset=0").await;
+    assert_eq!(page["project_id"], "ghp_fixture");
+    assert_eq!(page["journal_healthy"], true);
+    f.mutate(
+        reqwest::Method::POST,
+        "/analysis/jobs/ffbb8855-aefa-45c1-8c4b-5ba304c4d93b/cancel",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
 }

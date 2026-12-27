@@ -75,6 +75,7 @@ struct Worker {
     engine: Engine,
     state: Mutex<Slot>,
     queued: AtomicUsize,
+    clear: tokio::sync::watch::Sender<()>,
     enabled: AtomicBool,
     last_used: std::sync::Mutex<std::time::Instant>,
     pending_control: std::sync::Mutex<Option<PendingControl>>,
@@ -82,9 +83,13 @@ struct Worker {
 
 struct Waiting<'a>(&'a AtomicUsize);
 impl Waiting<'_> {
-    fn new(count: &AtomicUsize) -> Waiting<'_> {
-        count.fetch_add(1, Ordering::AcqRel);
-        Waiting(count)
+    fn new(count: &AtomicUsize) -> Result<Waiting<'_>, EngineError> {
+        count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 32).then_some(n + 1)
+            })
+            .map_err(|_| EngineError::Queue("queue_full"))?;
+        Ok(Waiting(count))
     }
 }
 impl Drop for Waiting<'_> {
@@ -161,7 +166,7 @@ fn restore_failure_is_uncertain(result: &Result<Value, EngineError>) -> bool {
     result.is_err()
         && !matches!(
             result,
-            Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+            Err(EngineError::Rejected(_) | EngineError::CallerRejected(_) | EngineError::Queue(_))
         )
 }
 
@@ -189,7 +194,9 @@ impl ProjectLease<'_> {
         result: Result<Value, EngineError>,
         previous: Slot,
     ) -> Result<Value, EngineError> {
-        if result.as_ref().is_ok_and(Value::is_object) {
+        if result.as_ref().is_ok_and(Value::is_object)
+            || matches!(result, Err(EngineError::Queue(_)))
+        {
             *self.state = previous;
         } else if result.is_ok() {
             return Err(EngineError::OutcomeUnknown);
@@ -294,7 +301,9 @@ impl ProjectLease<'_> {
         if result.is_ok()
             || matches!(
                 &result,
-                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+                Err(EngineError::Rejected(_)
+                    | EngineError::CallerRejected(_)
+                    | EngineError::Queue(_))
             )
         {
             *self.state = previous;
@@ -315,20 +324,28 @@ impl ProjectLease<'_> {
         &mut self,
         request: &crate::dispatch::NativeRequest,
     ) -> Result<Value, EngineError> {
+        self.job_operation(request, uuid::Uuid::new_v4(), None)
+            .await
+    }
+
+    pub(crate) async fn job_operation(
+        &mut self,
+        request: &crate::dispatch::NativeRequest,
+        id: uuid::Uuid,
+        cancel: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Value, EngineError> {
         if !matches!(*self.state, Slot::Active(_)) {
             return Err(EngineError::OutcomeUnknown);
         }
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
-        let result = self
-            .engine
-            .request_value(NativeCall {
-                method: request.method.clone(),
-                path: &request.path,
-                query: &request.query,
-                body: request.body.as_ref(),
-                timeout: request.timeout,
-            })
-            .await;
+        let call = NativeCall {
+            method: request.method.clone(),
+            path: &request.path,
+            query: &request.query,
+            body: request.body.as_ref(),
+            timeout: request.timeout,
+        };
+        let result = self.engine.tracked_request(call, id, cancel).await;
         self.finalize_job_request(result, previous)
     }
     pub(crate) async fn post(
@@ -594,6 +611,7 @@ fn idle_worker(engine: Engine) -> Worker {
         engine,
         state: Mutex::new(Slot::Idle),
         queued: AtomicUsize::new(0),
+        clear: tokio::sync::watch::channel(()).0,
         enabled: AtomicBool::new(true),
         last_used: std::sync::Mutex::new(std::time::Instant::now()),
         pending_control: std::sync::Mutex::new(None),
@@ -764,7 +782,9 @@ impl ProjectPool {
         if result.is_ok()
             || matches!(
                 &result,
-                Err(EngineError::Rejected(_) | EngineError::CallerRejected(_))
+                Err(EngineError::Rejected(_)
+                    | EngineError::CallerRejected(_)
+                    | EngineError::Queue(_))
             )
         {
             *state = previous;
@@ -974,7 +994,7 @@ impl ProjectPool {
         state: &mut Slot,
         error: EngineError,
     ) -> Result<Value, EngineError> {
-        if Self::native_idle(candidate.worker).await? {
+        if matches!(error, EngineError::Queue(_)) || Self::native_idle(candidate.worker).await? {
             self.routes.lock().await.assignments.remove(candidate.id);
             *state = Slot::Idle;
         }
@@ -987,21 +1007,12 @@ impl ProjectPool {
         state: &mut Slot,
     ) -> Result<Value, EngineError> {
         let body = Arguments::from_iter([("path".into(), json!(candidate.project.path))]);
-        match candidate
-            .worker
-            .engine
-            .request(NativeCall {
-                method: Method::POST,
-                path: "/open_project",
-                query: &BTreeMap::new(),
-                body: Some(&body),
-                timeout: MANAGEMENT_TIMEOUT,
-            })
-            .await
-        {
-            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
-                self.rejected_open(candidate, state, error).await
-            }
+        match Self::management_post(candidate.worker, "/open_project", &body).await {
+            Err(
+                error @ (EngineError::Rejected(_)
+                | EngineError::CallerRejected(_)
+                | EngineError::Queue(_)),
+            ) => self.rejected_open(candidate, state, error).await,
             result => result,
         }
     }
@@ -1107,7 +1118,7 @@ impl ProjectPool {
         ))
     }
 
-    async fn assigned_worker(&self, id: &str) -> Result<usize, EngineError> {
+    pub(crate) async fn assigned_worker(&self, id: &str) -> Result<usize, EngineError> {
         self.routes
             .lock()
             .await
@@ -1153,14 +1164,70 @@ impl ProjectPool {
         }
     }
 
+    fn operation_id(value: &Value) -> Option<uuid::Uuid> {
+        value.as_str().and_then(|v| uuid::Uuid::parse_str(v).ok())
+    }
+    pub(crate) async fn attach_native_status(&self, job: &mut Value) {
+        if !matches!(job["state"].as_str(), Some("running" | "outcome_unknown"))
+            || !matches!(job["operation"].as_str(), Some("behavior" | "script"))
+        {
+            return;
+        }
+        let Some(worker) = job["worker_index"]
+            .as_u64()
+            .and_then(|i| self.workers.get(i as usize))
+        else {
+            return;
+        };
+        let Some(id) = Self::operation_id(&job["native_operation_id"]) else {
+            return;
+        };
+        if let Ok(status) = worker.engine.operation_status(id, false).await {
+            job["native_operation"] = status;
+        }
+    }
+
+    pub(crate) async fn cancel_pending_native(&self, index: usize) -> Result<usize, EngineError> {
+        let worker = self
+            .workers
+            .get(index)
+            .ok_or(EngineError::Invalid("worker_index"))?;
+        let Some(pending) = worker.engine.pending_diagnostic()? else {
+            return Ok(0);
+        };
+        let Some(id) = Self::operation_id(&pending["operation_id"]) else {
+            return Ok(0);
+        };
+        let status = worker.engine.operation_status(id, false).await;
+        if !status.is_ok_and(|s| s["state"] == "queued") {
+            return Ok(0);
+        }
+        let receipt = worker.engine.operation_status(id, true).await?;
+        Ok(usize::from(receipt["state"] == "cancelled"))
+    }
+
+    pub(crate) fn clear_waiters(&self, index: usize) -> Result<usize, EngineError> {
+        let worker = self
+            .workers
+            .get(index)
+            .ok_or(EngineError::Invalid("worker_index"))?;
+        let count = worker.clear.receiver_count();
+        worker.clear.send_replace(());
+        Ok(count)
+    }
+
     pub(crate) async fn lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
+        self.lease_for(id, false).await
+    }
+
+    pub(crate) async fn lease_for(
+        &self,
+        id: &str,
+        managed: bool,
+    ) -> Result<ProjectLease<'_>, EngineError> {
         let index = self.assigned_worker(id).await?;
         let worker = &self.workers[index];
-        // Direct operations wait for the project's exclusive worker; cancellation
-        // while waiting drops the future without dispatching a native request.
-        let waiting = Waiting::new(&worker.queued);
-        let mut state = worker.state.lock().await;
-        drop(waiting);
+        let mut state = Self::wait_worker(worker, managed).await?;
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             engine: &worker.engine,
@@ -1173,6 +1240,22 @@ impl ProjectPool {
         })
     }
 
+    async fn wait_worker(
+        worker: &Worker,
+        managed: bool,
+    ) -> Result<tokio::sync::MutexGuard<'_, Slot>, EngineError> {
+        // Direct operations wait for the project's exclusive worker; cancellation
+        // while waiting drops the future without dispatching a native request.
+
+        let _waiting = Waiting::new(&worker.queued)?;
+        let mut clear = (!managed).then(|| worker.clear.subscribe());
+
+        tokio::select! {
+            biased;
+            _ = async { if let Some(rx) = clear.as_mut() { let _ = rx.changed().await; } }, if !managed => Err(EngineError::Queue("cancelled")),
+            result = tokio::time::timeout(Duration::from_secs(30), worker.state.lock()) => result.map_err(|_| EngineError::Queue("queue_timeout")),
+        }
+    }
     pub async fn call(&self, id: &str, request: ProjectCall<'_>) -> Result<Value, EngineError> {
         self.lease(id).await?.request(request).await
     }
@@ -1230,7 +1313,7 @@ impl ProjectPool {
             .find_map(|(id, slot)| (*slot == index).then_some(id));
         let (session, running) = Self::worker_session(worker);
         let pending = worker.engine.pending_diagnostic();
-        let recovery_required = pending.as_ref().is_ok_and(Option::is_some);
+        let recovery_required = !running && pending.as_ref().is_ok_and(Option::is_some);
         let diagnostic = Self::worker_diagnostic((recovery_required, pending.is_err()), session);
         json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
             "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
@@ -1298,20 +1381,19 @@ impl ProjectPool {
         state: &mut Slot,
         previous: Slot,
     ) -> Result<(), EngineError> {
-        match result {
-            Ok(value) => {
-                *state = previous;
-                if value["success"] != true {
-                    return Err(EngineError::Rejected(
-                        "Native save did not succeed; project remains open".into(),
-                    ));
-                }
-            }
-            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
-                *state = previous;
-                return Err(error);
-            }
-            Err(error) => return Err(error),
+        if matches!(
+            result,
+            Ok(_)
+                | Err(EngineError::Rejected(_)
+                    | EngineError::CallerRejected(_)
+                    | EngineError::Queue(_))
+        ) {
+            *state = previous;
+        }
+        if result?["success"] != true {
+            return Err(EngineError::Rejected(
+                "Native save did not succeed; project remains open".into(),
+            ));
         }
         Ok(())
     }
@@ -1457,17 +1539,31 @@ impl ProjectPool {
         Ok(())
     }
 
-    async fn confirmed_native_close(worker: &Worker) -> Result<(), EngineError> {
-        let result = worker
+    async fn management_post(
+        worker: &Worker,
+        path: &str,
+        body: &Arguments,
+    ) -> Result<Value, EngineError> {
+        worker
             .engine
             .request(NativeCall {
                 method: Method::POST,
-                path: "/close_project",
+                path,
                 query: &BTreeMap::new(),
-                body: Some(&Arguments::new()),
+                body: Some(body),
                 timeout: MANAGEMENT_TIMEOUT,
             })
-            .await?;
+            .await
+    }
+    async fn confirmed_native_close(worker: &Worker, state: &mut Slot) -> Result<(), EngineError> {
+        let previous = std::mem::replace(state, Slot::Uncertain);
+        let result = Self::management_post(worker, "/close_project", &Arguments::new())
+            .await
+            .inspect_err(|error| {
+                if matches!(error, EngineError::Queue(_)) {
+                    *state = previous;
+                }
+            })?;
         if result.get("success") != Some(&Value::Bool(true)) || !Self::native_idle(worker).await? {
             return Err(EngineError::OutcomeUnknown);
         }
@@ -1485,8 +1581,7 @@ impl ProjectPool {
                 "Project worker outcome is uncertain; recover explicitly".into(),
             ));
         }
-        *state = Slot::Uncertain;
-        Self::confirmed_native_close(&self.workers[index]).await?;
+        Self::confirmed_native_close(&self.workers[index], state).await?;
         self.routes.lock().await.assignments.remove(id);
         *state = Slot::Idle;
         Ok(json!({"project_id":id,"released":true,"closed":true}))
@@ -1578,8 +1673,9 @@ impl ProjectPool {
         target: &CreateTarget<'_>,
         error: EngineError,
     ) -> Result<Value, EngineError> {
-        if Self::native_idle(worker).await?
-            && target.storage.presence(&target.record)? == (false, false)
+        if matches!(error, EngineError::Queue(_))
+            || (Self::native_idle(worker).await?
+                && target.storage.presence(&target.record)? == (false, false))
         {
             let mut routes = self.routes.lock().await;
             routes.assignments.remove(&target.id);
@@ -1596,20 +1692,12 @@ impl ProjectPool {
         target: &CreateTarget<'_>,
     ) -> Result<Value, EngineError> {
         let body = target.request()?;
-        match worker
-            .engine
-            .request(NativeCall {
-                method: Method::POST,
-                path: "/create_project",
-                query: &BTreeMap::new(),
-                body: Some(&body),
-                timeout: MANAGEMENT_TIMEOUT,
-            })
-            .await
-        {
-            Err(error @ (EngineError::Rejected(_) | EngineError::CallerRejected(_))) => {
-                self.reject_create(worker, state, target, error).await
-            }
+        match Self::management_post(worker, "/create_project", &body).await {
+            Err(
+                error @ (EngineError::Rejected(_)
+                | EngineError::CallerRejected(_)
+                | EngineError::Queue(_)),
+            ) => self.reject_create(worker, state, target, error).await,
             result => result,
         }
     }
@@ -1736,17 +1824,12 @@ impl ProjectPool {
         &self,
         target: &StorageTarget<'_>,
         index: usize,
+        state: &mut Slot,
     ) -> Result<(), EngineError> {
         let worker = &self.workers[index];
-        let result = worker
-            .engine
-            .request(NativeCall {
-                method: Method::POST,
-                path: "/delete_project",
-                query: &BTreeMap::new(),
-                body: Some(&target.request()),
-                timeout: MANAGEMENT_TIMEOUT,
-            })
+        let result = Self::management_post(worker, "/delete_project", &target.request()).await;
+        let result = self
+            .release_on_queue_rejection(target.id, state, result)
             .await?;
         if result["success"] != true
             || target.storage.presence(&target.record)? != (false, false)
@@ -1755,6 +1838,20 @@ impl ProjectPool {
             return Err(EngineError::OutcomeUnknown);
         }
         Ok(())
+    }
+
+    // Only the original dispatch can prove that no mutation took place.
+    async fn release_on_queue_rejection(
+        &self,
+        id: &str,
+        state: &mut Slot,
+        result: Result<Value, EngineError>,
+    ) -> Result<Value, EngineError> {
+        if matches!(result, Err(EngineError::Queue(_))) {
+            self.routes.lock().await.assignments.remove(id);
+            *state = Slot::Idle;
+        }
+        result
     }
 
     async fn finish_delete(&self, target: &StorageTarget<'_>, state: &mut Slot) -> Value {
@@ -1783,7 +1880,7 @@ impl ProjectPool {
             .await
             .assignments
             .insert(target.id.into(), index);
-        self.send_delete(target, index).await?;
+        self.send_delete(target, index, &mut state).await?;
         Ok(self.finish_delete(target, &mut state).await)
     }
 
@@ -1862,6 +1959,11 @@ impl ProjectPool {
             .insert(source.id.into(), self.worker_index(worker)?);
         *state = Slot::Uncertain;
         let reply = self.send_rename(worker, &body).await;
+        if matches!(reply, Err(EngineError::Queue(_))) {
+            return self
+                .release_on_queue_rejection(source.id, state, reply)
+                .await;
+        }
         self.finish_rename(state, (worker, source, dest, new_id), reply)
             .await
     }

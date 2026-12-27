@@ -27,6 +27,7 @@ struct Fixture {
     release: Notify,
     fail: bool,
     block: bool,
+    pause_check: std::sync::atomic::AtomicBool,
 }
 async fn fixture_get_project_info(State(s): State<Arc<Fixture>>) -> Json<Value> {
     Json(json!({"has_project":*s.active.lock().await,"project_name":"sample"}))
@@ -41,7 +42,11 @@ async fn fixture_open_project(State(s): State<Arc<Fixture>>) -> Json<Value> {
     Json(json!({"success":true,"project":"sample"}))
 }
 
-async fn fixture_list_open_programs() -> Json<Value> {
+async fn fixture_list_open_programs(State(s): State<Arc<Fixture>>) -> Json<Value> {
+    if s.pause_check.swap(false, Ordering::SeqCst) {
+        s.started.notify_one();
+        s.release.notified().await;
+    }
     Json(json!({"programs":[{"name":"sample.elf","path":"/sample.elf"}]}))
 }
 
@@ -124,6 +129,7 @@ async fn setup(
         release: Notify::new(),
         fail,
         block,
+        pause_check: false.into(),
     });
     let (pool, id, server) = listening_job_pool(jobs_fixture_router(state.clone())).await;
     (directory, state, pool, id, server)
@@ -281,15 +287,20 @@ async fn assert_dispatched_script_cannot_overlap(
     tokio::time::timeout(Duration::from_secs(20), state.started.notified())
         .await
         .unwrap();
-    assert_eq!(jobs.status(id).unwrap()["state"], "running");
-    assert!(
-        jobs.start_script(
-            pool,
-            script(&Uuid::new_v4().to_string(), project, "println(2);")
-        )
+    let active = jobs.status(id).unwrap();
+    assert_eq!(active["state"], "running");
+    let operation = active["native_operation_id"].as_str().unwrap();
+    assert_ne!(operation, id);
+    assert!(Uuid::parse_str(operation).is_ok());
+    let second = Uuid::new_v4().to_string();
+    let queued = jobs
+        .start_script(pool, script(&second, project, "println(2);"))
         .await
-        .is_err()
-    );
+        .unwrap();
+    assert_eq!(queued["state"], "accepted");
+    assert_eq!(jobs.cancel(&second).unwrap()["cancel_requested"], true);
+    assert_eq!(terminal(jobs, &second).await["state"], "cancelled");
+    assert_eq!(state.calls.load(Ordering::SeqCst), 1);
 }
 
 async fn assert_cancelled_script_is_uncertain(
@@ -750,4 +761,104 @@ fn install_reviewed_source_is_project_scoped_and_no_clobber() {
     assert_reviewed_source_change_denied(&transfers, &imports, project, &digest);
     #[cfg(unix)]
     assert_reviewed_install_symlink_refused(&transfers, &imports, project);
+}
+
+#[tokio::test]
+async fn managed_jobs_dispatch_in_admission_order() {
+    let (dir, state, pool, project, server) = setup(ScriptScenario::Blocked).await;
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()].map(|id| id.to_string());
+    for id in &ids {
+        jobs.start_behavior(&pool, native_behavior_job(id, &project))
+            .await
+            .unwrap();
+    }
+    for (index, id) in ids.iter().enumerate() {
+        tokio::time::timeout(Duration::from_secs(3), state.started.notified())
+            .await
+            .unwrap();
+        assert_eq!(jobs.status(id).unwrap()["state"], "running");
+        assert_eq!(state.calls.load(Ordering::SeqCst), index + 1);
+        state.release.notify_one();
+        assert_eq!(terminal(&jobs, id).await["state"], "succeeded");
+    }
+    server.abort();
+}
+
+fn disabled_queue_telemetry() -> briareus_hand_core::Telemetry {
+    briareus_hand_core::Telemetry::start(briareus_hand_core::TelemetryConfig {
+        endpoint: String::new(),
+        bearer_token: String::new(),
+        environment: "test".into(),
+        service_name: "briareus-test".into(),
+        scope: "ghidra".into(),
+        namespace: "briareus".into(),
+        metric_interval: Duration::from_secs(1),
+    })
+    .unwrap()
+}
+
+async fn restored_read(
+    dir: &TempDir,
+    state: &Fixture,
+    pool: &ProjectPool,
+    project: &str,
+) -> (TempDir, Jobs, String) {
+    let jobs = Jobs::open(dir.path(), None, false).unwrap();
+    let id = Uuid::new_v4().to_string();
+
+    jobs.start_behavior(pool, native_behavior_job(&id, project))
+        .await
+        .unwrap();
+    let snapshot = tempfile::tempdir().unwrap();
+    let path = format!("analyzer-jobs/{id}.json");
+    std::fs::create_dir(snapshot.path().join("analyzer-jobs")).unwrap();
+    std::fs::copy(dir.path().join(&path), snapshot.path().join(&path)).unwrap();
+
+    state.started.notified().await;
+    assert_eq!(terminal(&jobs, &id).await["state"], "succeeded");
+    let reopened = Jobs::open(snapshot.path(), None, false).unwrap();
+
+    (snapshot, reopened, id)
+}
+#[tokio::test]
+async fn only_undispatched_verified_reads_resume_after_restart() {
+    let (dir, state, pool, project, server) = setup(ScriptScenario::Ordinary).await;
+
+    let (_snapshot, reopened, id) = restored_read(&dir, &state, &pool, &project).await;
+    assert_eq!(reopened.status(&id).unwrap()["restored"], true);
+    reopened
+        .start_queue(&pool, disabled_queue_telemetry())
+        .unwrap();
+    assert_eq!(terminal(&reopened, &id).await["state"], "succeeded");
+    assert_eq!(state.calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn restored_check_finishes_before_cancellation_releases_worker() {
+    let (dir, state, pool, project, server) = setup(ScriptScenario::Ordinary).await;
+    let (_snapshot, reopened, id) = restored_read(&dir, &state, &pool, &project).await;
+    state.pause_check.store(true, Ordering::SeqCst);
+
+    reopened
+        .start_queue(&pool, disabled_queue_telemetry())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), state.started.notified())
+        .await
+        .unwrap();
+    reopened.cancel(&id).unwrap();
+    tokio::task::yield_now().await;
+    state.release.notify_one();
+    assert_eq!(terminal(&reopened, &id).await["state"], "cancelled");
+    assert_next_read(&reopened, &pool, &project).await;
+    assert_eq!(state.calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+async fn assert_next_read(jobs: &Jobs, pool: &ProjectPool, project: &str) {
+    let next = Uuid::new_v4().to_string();
+    jobs.start_behavior(pool, native_behavior_job(&next, project))
+        .await
+        .unwrap();
+    assert_eq!(terminal(jobs, &next).await["state"], "succeeded");
 }

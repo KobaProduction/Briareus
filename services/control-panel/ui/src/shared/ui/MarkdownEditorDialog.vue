@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { confirmAction } from "@/shared/ui/confirmation"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Textarea from "@/shared/ui/Textarea.vue"
@@ -25,16 +25,19 @@ function apply() { if (valid.value) { emit("apply", draft.value); emit("close") 
 const tabs = computed(() => [{ id: "edit", label: t("analyzerG.guidance.editMarkdown") }, { id: "preview", label: t("analyzerG.guidance.previewMarkdown") }])
 </script>
 <template>
-  <AppDialog :open="open" :title="title" width="980px" :busy="disabled" :close-label="t('common.close')" @close="close">
-    <div class="space-y-4">
-      <SectionTabs :model-value="view" :items="tabs" :label="title" @update:model-value="view = $event">
-        <Textarea v-if="view === 'edit'" v-model="draft" :disabled="disabled" :rows="16" class="min-h-[40dvh] font-mono text-[13px] leading-6" />
-        <MarkdownPreview v-else :source="draft" />
-      </SectionTabs>
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-        <p class="text-xs tabular-nums" :class="count > maxChars ? 'text-destructive' : 'text-muted-foreground'">{{ count }} / {{ maxChars }} {{ t('analyzerG.guidance.characters') }}</p>
-        <div class="flex gap-2"><Button variant="outline" :disabled="disabled" @click="close">{{ t('common.cancel') }}</Button><Button :disabled="disabled || !valid" @click="apply">{{ t('analyzerG.guidance.applyMarkdown') }}</Button></div>
+  <Dialog :open="open" @update:open="value => { if (!value && !disabled) close() }">
+    <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[980px]" :busy="disabled" :close-label="t('common.close')">
+      <DialogHeader class="pr-6"><DialogTitle>{{ title }}</DialogTitle></DialogHeader>
+      <div class="min-h-0 space-y-4 overflow-y-auto overscroll-contain">
+        <SectionTabs :model-value="view" :items="tabs" :label="title" @update:model-value="view = $event">
+          <Textarea v-if="view === 'edit'" v-model="draft" :disabled="disabled" :rows="16" class="min-h-[40dvh] font-mono text-[13px] leading-6" />
+          <MarkdownPreview v-else :source="draft" />
+        </SectionTabs>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+          <p class="text-xs tabular-nums" :class="count > maxChars ? 'text-destructive' : 'text-muted-foreground'">{{ count }} / {{ maxChars }} {{ t('analyzerG.guidance.characters') }}</p>
+          <div class="flex gap-2"><Button variant="outline" :disabled="disabled" @click="close">{{ t('common.cancel') }}</Button><Button :disabled="disabled || !valid" @click="apply">{{ t('analyzerG.guidance.applyMarkdown') }}</Button></div>
+        </div>
       </div>
-    </div>
-  </AppDialog>
+    </DialogContent>
+  </Dialog>
 </template>

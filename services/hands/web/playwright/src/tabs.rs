@@ -99,6 +99,13 @@ pub type ViewportState = (Option<(u32, u32)>, u64);
 pub struct Tabs(Arc<Mutex<State>>);
 
 impl Tab {
+    fn last_activity_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(self.last_used.elapsed())
+            .as_millis() as u64
+    }
     fn updated(target: TargetInfo, old: Option<Self>) -> Self {
         match old {
             Some(mut tab) => {
@@ -188,6 +195,9 @@ impl Tabs {
             "url":if operator||access{tab.target.url.as_str()}else{""},
             "title":if operator||access{tab.target.title.as_str()}else{""},
         });
+        if operator {
+            result["last_activity_ms"] = json!(tab.last_activity_ms());
+        }
         if !operator && !access {
             result["locked"] = json!(true);
         }

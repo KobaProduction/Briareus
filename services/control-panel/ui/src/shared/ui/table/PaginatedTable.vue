@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, ref, watch } from "vue"
 import { ChevronLeft, ChevronRight } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 
 import Button from "@/shared/ui/Button.vue"
 import DataTable from "@/shared/ui/DataTable.vue"
@@ -11,9 +11,12 @@ import type { DataTableColumn } from "./types"
 const props = withDefaults(defineProps<{
   columns: DataTableColumn[]
   dataSource: unknown[]
-  page: number
-  pageSize: number
-  totalRows: number
+  page?: number
+  pageSize?: number
+  totalRows?: number
+  searchPlaceholder?: string
+  searchFields?: string[]
+  filters?: Array<{ value: string; label: string; matches: (record: any) => boolean }>
   tableLabel?: string
   pageSizeOptions?: number[]
   loading?: boolean
@@ -21,7 +24,7 @@ const props = withDefaults(defineProps<{
   scrollY?: number
   clickable?: boolean
 }>(), {
-  pageSizeOptions: () => [25, 50, 100],
+  pageSizeOptions: () => [5, 10, 25, 50, 100],
   loading: false,
   scrollY: 620,
   clickable: false,
@@ -34,22 +37,62 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const pageCount = computed(() => Math.max(1, Math.ceil(props.totalRows / Math.max(props.pageSize, 1))))
-const canPrevious = computed(() => props.page > 1 && !props.loading)
-const canNext = computed(() => props.page < pageCount.value && !props.loading)
-const pageSizeSelect = computed(() => String(props.pageSize))
+// A supplied total means the caller owns server paging.
+const local = computed(() => props.totalRows === undefined)
+const query = ref("")
+const filter = ref("all")
+const current = ref(1)
+const size = ref(props.pageSize ?? props.pageSizeOptions[0] ?? 10)
+const fields = computed(() => props.searchFields ?? props.columns.flatMap(c => c.dataIndex ? [c.dataIndex] : []))
+const filtered = computed(() => {
+  if (!local.value) return props.dataSource
+  const term = query.value.trim().toLocaleLowerCase()
+  const match = props.filters?.find(f => f.value === filter.value)?.matches
+  return props.dataSource.filter(row => (!match || match(row)) && (!term || fields.value.some(key =>
+    String((row as Record<string, unknown>)[key] ?? "").toLocaleLowerCase().includes(term))))
+})
+const totalRows = computed(() => props.totalRows ?? filtered.value.length)
+const pageSize = computed(() => Math.max(1, local.value ? size.value : props.pageSize ?? size.value))
+const pageCount = computed(() => Math.max(1, Math.ceil(totalRows.value / pageSize.value)))
+const page = computed(() => local.value ? Math.min(current.value, pageCount.value) : props.page ?? 1)
+const canPrevious = computed(() => page.value > 1 && !props.loading)
+const canNext = computed(() => page.value < pageCount.value && !props.loading)
+const pageSizeSelect = computed(() => String(pageSize.value))
+watch([query, filter, size], () => { current.value = 1 })
+watch(pageCount, max => { current.value = Math.min(max, current.value) })
 
-function setPageSize(value: string): void {
-  emit("update:pageSize", Number(value))
+function setPage(value: number) {
+  current.value = value
+  emit("update:page", value)
+}
+function setPageSize(value: string) {
+  size.value = Number(value)
+  emit("update:pageSize", size.value)
+  setPage(1)
 }
 </script>
 
 <template>
   <div class="overflow-hidden rounded-xl border border-border/70 bg-card">
+    <div v-if="local" class="flex flex-wrap gap-2 border-b p-2">
+      <input v-model="query" type="search" class="h-8 min-w-0 flex-[1_1_13rem] rounded-md border bg-background px-3 text-xs focus-visible:outline-ring"
+        :placeholder="searchPlaceholder || t('panelMessages.tableSearch')" :aria-label="searchPlaceholder || t('panelMessages.tableSearch')" />
+      <Select v-if="filters?.length" v-model="filter">
+        <SelectTrigger size="sm" class="min-w-36 text-xs" :aria-label="t('panelMessages.tableFilter')"><SelectValue /></SelectTrigger>
+        <SelectContent position="popper">
+          <SelectItem value="all">{{ t("panelMessages.tableAll") }}</SelectItem>
+          <SelectItem v-for="item in filters" :key="item.value" :value="item.value">{{ item.label }}</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
     <DataTable
       class="border-0 shadow-none"
       :columns="columns"
-      :data-source="dataSource"
+      :data-source="filtered"
+      :page-limit="local ? pageSize : undefined"
+      :auto-height="local"
+      responsive
+      @sort-header="current = 1"
       :table-label="tableLabel"
       :total-rows="totalRows"
       :row-index-offset="(page - 1) * pageSize"
@@ -64,13 +107,20 @@ function setPageSize(value: string): void {
     </DataTable>
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
       <div class="flex items-center gap-2">
-        <span>{{ totalRows }}</span>
-        <div class="w-20"><AppSelect :ariaLabel="t('panelMessages.pageSize')" :model-value="pageSizeSelect" :options="pageSizeOptions.map(value => ({ label: String(value), value: String(value) }))" @update:model-value="setPageSize" /></div>
+        <span aria-live="polite" class="tabular-nums">{{ totalRows ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, totalRows) }} / {{ totalRows }}</span>
+        <div class="w-16"><Select :model-value="pageSizeSelect" @update:model-value="setPageSize(String($event))">
+          <SelectTrigger size="sm" :aria-label="t('panelMessages.pageSize')" class="w-full min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            <SelectItem v-for="option in pageSizeOptions.map(value => ({ label: String(value), value: String(value) }))" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+          </SelectContent>
+        </Select></div>
       </div>
       <div class="flex items-center gap-2">
         <span>{{ page }} / {{ pageCount }}</span>
-        <Button variant="outline" size="icon" :aria-label="t('panelMessages.previousPage')" :disabled="!canPrevious" @click="emit('update:page', page - 1)"><ChevronLeft class="size-4" /></Button>
-        <Button variant="outline" size="icon" :aria-label="t('panelMessages.nextPage')" :disabled="!canNext" @click="emit('update:page', page + 1)"><ChevronRight class="size-4" /></Button>
+        <Button variant="outline" size="icon" class="size-8" :aria-label="t('panelMessages.previousPage')" :disabled="!canPrevious" @click="setPage(page - 1)"><ChevronLeft class="size-4" /></Button>
+        <Button variant="outline" size="icon" class="size-8" :aria-label="t('panelMessages.nextPage')" :disabled="!canNext" @click="setPage(page + 1)"><ChevronRight class="size-4" /></Button>
       </div>
     </div>
   </div>

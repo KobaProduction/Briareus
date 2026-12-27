@@ -3,7 +3,26 @@ import { request, jsonBody } from "./transport"
 export interface AnalysisState { overview: Record<string, unknown>; meta: Record<string, unknown> }
 export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[] }
 
+export interface QueueJob {
+  job_id: string
+  operation: string
+  program: string
+  state: string
+  cancel_requested: boolean
+  terminal: boolean
+  recovery_required: boolean
+  restored: boolean
+  error_code: string | null
+  retryable: boolean
+  worker_index: number | null
+  created_at_ms: number
+  started_at_ms: number | null
+  updated_at_ms: number
+}
+
 export const analysisApi = {
+  analysisJobs: (project: string, offset = 0): Promise<{jobs: QueueJob[]; next_offset: number | null; count: number; journal_healthy: boolean}> => request(`/api/analysis/projects/${encodeURIComponent(project)}/jobs?offset=${offset}`),
+  cancelAnalysisJob: (id: string): Promise<unknown> => request(`/api/analysis/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   analysis: (): Promise<AnalysisState> => request("/api/analysis"),
   analysisProject: (id: string, folder = "/"): Promise<AnalysisProjectState> => request(`/api/analysis/projects/${encodeURIComponent(id)}?folder=${encodeURIComponent(folder)}`),
   createAnalysisProject: (name: string, parentDir = ""): Promise<Record<string, unknown>> => request("/api/analysis/projects", { method: "POST", body: jsonBody({ name, parent_dir: parentDir }) }),

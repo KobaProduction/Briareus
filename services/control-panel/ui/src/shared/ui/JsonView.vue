@@ -80,7 +80,7 @@ async function copyRaw(): Promise<void> {
         <button type="button" class="rounded px-2 py-1 text-[11px]" :class="mode === 'formatted' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" @click="mode = 'formatted'"><Braces class="mr-1 inline size-3" />{{ t("jsonView.formatted") }}</button>
         <button v-if="!exactJson" type="button" class="rounded px-2 py-1 text-[11px]" :class="mode === 'raw' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" @click="mode = 'raw'"><Text class="mr-1 inline size-3" />{{ t("jsonView.raw") }}</button>
       </div>
-      <button type="button" class="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground" @click="copyRaw"><Check v-if="copied" class="size-3 text-emerald-500" /><Copy v-else class="size-3" />{{ copied ? t("jsonView.copied") : t("jsonView.copy") }}</button>
+      <button type="button" class="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-muted-foreground ui-hover hover:text-foreground" @click="copyRaw"><Check v-if="copied" class="size-3 text-emerald-500" /><Copy v-else class="size-3" />{{ copied ? t("jsonView.copied") : t("jsonView.copy") }}</button>
     </div>
     <pre class="max-h-[480px] overflow-auto p-3 font-mono text-xs leading-5 whitespace-pre"><code><template v-for="(token, index) in tokens" :key="index"><span :class="{
       'text-sky-600 dark:text-sky-300': token.kind === 'key',

@@ -1,16 +1,23 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
+import { Cookie } from "lucide-vue-next"
+import { request, jsonBody } from "@/shared/api/transport"
 import { confirmAction, requestConfirmation } from "@/shared/ui/confirmation"
 import { createUuid } from "@/shared/lib/uuid"
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import BrowserTabStrip from "./BrowserTabStrip.vue"
+import TabIcon from "./TabIcon.vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import SectionTabs from "@/shared/ui/SectionTabs.vue"
+import TabSessions from "./settings/TabSessions.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import {
-  PopoverContent,
+  PopoverAnchor, PopoverContent,
   PopoverPortal,
   PopoverRoot,
   PopoverTrigger,
 } from "reka-ui"
 import Switch from "@/shared/ui/Switch.vue"
-import AppDialog from "@/shared/ui/AppDialog.vue"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import Button from "@/shared/ui/Button.vue"
 import BrowserConnectionInfo from "./BrowserConnectionInfo.vue"
 import InternalBrowserSettings from "./settings/InternalBrowserSettings.vue"
@@ -25,6 +32,8 @@ import {
   TabFramePreviews,
   selectionConfirmed,
   type BrowserFrame,
+  shortcutKey,
+  navigationAddress,
   reconciledAddress,
   browserConnectionScheme, viewportDimensions, requestedViewport, tabMatches, navigationConfirmed,
 } from "./browser-operator-input"
@@ -44,10 +53,11 @@ import {
   RotateCcw,
   Trash2,
   X,
+  MonitorSmartphone, Star,
 } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { browserViewPreferences } from "./browser-view-preferences"
-import { devicePresets, deviceViewport } from "./device-presets"
+import { devicePresets, deviceViewport, fitPercent, presetDpi } from "./device-presets"
 import { browserDisplayScale, scaledFrameSize } from "@/shared/lib/browser-display"
 
 import {
@@ -60,7 +70,7 @@ import { pageActivity } from "@/shared/lib/page-activity"
 import { notifications } from "@/shared/notifications/bus"
 import { frontendTelemetry } from "@/shared/telemetry/client"
 
-import type { BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage, BrowserConnectionDetails } from "@/shared/api/browser-contracts"
+import type { SiteRequest, SiteRow, BrowserOperatorState, BrowserOperatorMessage, BrowserOperatorCommand, BrowserClipboardMessage, BrowserConnectionDetails } from "@/shared/api/browser-contracts"
 
 const { t } = useI18n()
 const state = ref<BrowserOperatorState>({})
@@ -74,9 +84,15 @@ const previewFrame = ref<BrowserFrame | null>(null)
 const previews = new TabFramePreviews()
 const allTabsOpen = ref(false)
 const tabSearch = ref("")
-const tabStrip = ref<HTMLElement | null>(null)
 const settingsOpen = ref(false)
 const reopening = ref<{ requestId: string; selectedId: string; correlated: boolean } | null>(null)
+const presetsOpen = ref(false)
+const settingsTab = ref("general")
+const settingsTabs = computed(() => [
+  { id: "general", label: t("browser.generalTab") },
+  ...(capabilityEnabled("session_controls") ? [{ id: "auth", label: t("browser.sessionTab") }] : []),
+])
+const stopped = computed(() => state.value.running === false)
 const preferencesOpen = ref(false)
 const connectionInfoOpen = ref(false)
 const connectionInfo = ref<BrowserConnectionDetails | null>(null)
@@ -141,7 +157,7 @@ const selectedId = computed(
 const selectedPage = computed(
   () => pages.value.find((page) => page.page_id === selectedId.value) ?? null,
 )
-const live = computed(() => status.value === "live")
+const live = computed(() => status.value === "live" && !stopped.value)
 const filteredPages = computed(() => pages.value.filter(page => tabMatches(page, tabSearch.value)))
 const connectionScheme = computed(() => live.value && !pendingSelection.value && !pendingNavigation.value
   ? browserConnectionScheme(selectedPage.value?.url) : "unknown")
@@ -163,26 +179,58 @@ function setConnectionInfoOpen(open: boolean): void {
   connectionInfoTimer = window.setTimeout(() => { connectionInfoPending.value = null }, 3500)
 }
 watch([selectedId, () => selectedPage.value?.url, live, () => Boolean(pendingNavigation.value)], closeConnectionInfo, { flush: "sync" })
+function showTabCookies() {
+  openPreferences()
+  settingsTab.value = "auth"
+}
+const siteRequests = new Map<string, (rows?: SiteRow[]) => void>()
+const loadSites: SiteRequest = async (row, action = "list", minutes = 0) => {
+  if (capabilityEnabled("local_runtime")) {
+    return request<SiteRow[]>("/api/browser/local-tabs", row ? {
+      method: "POST", body: jsonBody({ id: row.id, page: row.page, host: row.host, action, minutes }),
+    } : {})
+  }
+  const request_id = createUuid()
+  return new Promise<SiteRow[]>((resolve, reject) => {
+    const timer = window.setTimeout(() => finish(), 15000)
+    function finish(rows?: SiteRow[]) {
+      clearTimeout(timer)
+      siteRequests.delete(request_id)
+      if (rows) resolve(rows)
+      else reject(new Error(t("browser.sessionError")))
+    }
+    siteRequests.set(request_id, finish)
+    if (!send({ type: "site_cookies", request_id, page_id: row?.page, host: row?.host, action, minutes })) finish()
+  })
+}
+async function clearCurrentCookies() {
+  const page = selectedId.value
+  try {
+    const rows = await loadSites()
+    const row = rows.find(item => item.page === page)
+    if (!row || selectedId.value !== page) return
+    if (!row.count) { showTabCookies(); return }
+    await confirmAction(t("browser.cookiesConfirm", {host:row.host,title:row.title}), async () => {
+      await loadSites(row, "cookies")
+    })
+  } catch { browserError.value = t("browser.sessionError") }
+}
 function openPreferences(): void {
+  settingsTab.value = "general"
   closeConnectionInfo()
   preferencesOpen.value = true
+}
+const framePanel = ref<HTMLElement | null>(null)
+const panelSize = ref({ width: 0, height: 0 })
+let panelResize: ResizeObserver | undefined
+function scaleLabel(width: number, height: number) {
+  if (displayScale.value !== "fit") return displayScale.value + "%"
+  if (!panelSize.value.width || !panelSize.value.height) return "—"
+  return fitPercent(panelSize.value, width, height) + "%"
 }
 const displayFrameStyle = computed(() => scaledFrameSize(dims.value, displayScale.value))
 const canNavigate = computed(() => live.value && Boolean(selectedId.value) && !pendingSelection.value && !pendingNavigation.value && !runtimeAction.value)
 watch(allTabsOpen, open => { if (!open) tabSearch.value = "" })
-function ensureActiveTabVisible(): void {
-  const strip = tabStrip.value
-  const active = strip?.querySelector<HTMLElement>('[data-tab-active="true"]')
-  if (!strip || !active) return
-  const outer = strip.getBoundingClientRect(), inner = active.getBoundingClientRect()
-  if (inner.left < outer.left) strip.scrollLeft += inner.left - outer.left
-  else if (inner.right > outer.right) strip.scrollLeft += inner.right - outer.right
-}
-watch([selectedId, () => pages.value.length], async () => {
-  await nextTick()
-  ensureActiveTabVisible()
-}, { flush: "post" })
-let stripResize: ResizeObserver | undefined
 watch(displayScale, value => { if (typeof value === "number") scaleDraft.value = value }, { immediate: true })
 function applyDisplayScale(): void {
   const value = browserDisplayScale(Number(scaleDraft.value))
@@ -208,7 +256,7 @@ function capabilityEnabled(name: string): boolean {
 const canSetViewport = computed(() => capabilityEnabled("set_viewport"))
 const canSetTheme = computed(() => capabilityEnabled("set_theme"))
 const viewportOptions = computed(() => devicePresets.map(device => ({
-  label: `${device.label} · ${device.width} × ${device.height}`,
+  label: `${device.width} × ${device.height}`,
   value: device.id,
 })))
 const viewportPreset = computed(() => {
@@ -377,6 +425,7 @@ async function connect(): Promise<void> {
     }
     current.onclose = (event) => {
       if (!isCurrent()) return
+      for (const finish of siteRequests.values()) finish()
       clearSelection()
       actualViewport.value = null
       resetViewportRevision()
@@ -422,6 +471,14 @@ async function connect(): Promise<void> {
     current.onmessage = (event) => {
       if (!isCurrent()) return
       const payload = JSON.parse(event.data) as BrowserOperatorMessage
+      if (payload.type === "site_cookies") {
+        siteRequests.get(payload.request_id)?.(payload.rows)
+        return
+      }
+      if (payload.type === "error" && payload.request_id && siteRequests.has(payload.request_id)) {
+        siteRequests.get(payload.request_id)?.()
+        return
+      }
       if (payload.type === "state") {
         const restore = reopening.value
         if (restore && (payload.request_id === restore.requestId ||
@@ -430,6 +487,7 @@ async function connect(): Promise<void> {
         acknowledgeRefresh(payload.request_id)
         const previousSelection = selectedId.value
         state.value = payload
+        if (payload.running === false) { clearFrame(); clearPreviews(); pendingNavigation.value = null; clearSelection() }
         runtimeAction.value = ""
         recoveringUntil = 0
         previews.retain(payload.pages ?? [])
@@ -589,9 +647,15 @@ async function connect(): Promise<void> {
 
 function navigate(): void {
   addressSubmitPointerDown = false
-  const value = addressDraft.value.trim()
+  const draft = addressDraft.value.trim()
   const pageId = selectedId.value
-  if (!value || !pageId || addressComposing.value || pendingNavigation.value || pendingSelection.value || runtimeAction.value) return
+  if (!draft || !pageId || addressComposing.value || pendingNavigation.value || pendingSelection.value || runtimeAction.value) return
+  const value = navigationAddress(draft)
+  if (!value) {
+    browserError.value = t("browser.invalidAddress")
+    return
+  }
+  addressDraft.value = value
   const requestId = `navigate:${createUuid()}`
   addressUnconfirmed.value = true
   if (canNavigate.value && send({ type: "navigate", url: value, page_id: pageId, request_id: requestId }))
@@ -764,7 +828,10 @@ function suspendBrowserConnection(): void {
 }
 async function runRuntimeAction(action: "restart" | "stop"): Promise<void> {
   if (runtimeAction.value) return
-  await confirmAction(t(action === "restart" ? "confirmations.restartBrowser" : "confirmations.stopBrowser"), async () => {
+  const prompt = stopped.value ? "browser.startPrompt" : capabilityEnabled("local_runtime")
+    ? action === "restart" ? "browser.localRestart" : "browser.localStop"
+    : action === "restart" ? "confirmations.restartBrowser" : "confirmations.stopBrowser"
+  await confirmAction(t(prompt), async () => {
     if (runtimeAction.value) return
     runtimeAction.value = action
     suspendBrowserConnection()
@@ -850,15 +917,16 @@ function wheel(
 }
 function key(page: string, event: KeyboardEvent): void {
   if (!live.value || !page || runtimeAction.value || event.isComposing) return
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "t") {
+  if (event.getModifierState("AltGraph") && event.key.length === 1) return
+  const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey
+  const letter = shortcutKey(event)
+  if (shortcut && event.shiftKey && letter === "t") {
     reopenClosedPage()
     event.preventDefault()
     return
   }
   if (framePageId.value !== page || pendingNavigation.value) return
   if (["Control", "Meta", "Alt", "Shift"].includes(event.key)) return
-  const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey
-  const letter = event.key.toLowerCase()
   if (shortcut && letter === "v") return // Native paste delivers the host clipboard.
   if (shortcut && (letter === "c" || letter === "x")) {
     event.preventDefault()
@@ -870,8 +938,8 @@ function key(page: string, event: KeyboardEvent): void {
     if (event.ctrlKey) parts.push("Control")
     if (event.altKey) parts.push("Alt")
     if (event.metaKey) parts.push("Meta")
-    if (event.shiftKey && event.key.length > 1) parts.push("Shift")
-    parts.push(event.key)
+    if (event.shiftKey && (event.ctrlKey || event.metaKey || event.key.length > 1)) parts.push("Shift")
+    parts.push(letter)
     send({ type: "key", page_id: page, key: parts.join("+") })
   } else send({ type: "text", page_id: page, text: event.key })
   event.preventDefault()
@@ -952,9 +1020,11 @@ function browserRefreshTick(): void {
   requestBrowserRefresh()
 }
 onMounted(() => {
-  if (tabStrip.value) {
-    stripResize = new ResizeObserver(ensureActiveTabVisible)
-    stripResize.observe(tabStrip.value)
+  if (framePanel.value) {
+    panelResize = new ResizeObserver(([entry]) => {
+      if (entry) panelSize.value = entry.contentRect
+    })
+    panelResize.observe(framePanel.value)
   }
   activityUnsubscribe = pageActivity.subscribe((active) => {
     if (active) browserRefreshTick()
@@ -969,7 +1039,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", browserRefreshTick)
   document.removeEventListener("resume", browserRefreshTick)
   closeConnectionInfo()
-  stripResize?.disconnect()
+  panelResize?.disconnect()
   clearPreviews()
   clearFrame()
   clearPendingCopies()
@@ -984,7 +1054,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="browser-access-toolbar flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-border bg-card px-2 py-1 text-xs">
+  <div class="browser-access-toolbar mb-4 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-border bg-card px-2 py-1 text-xs">
     <label data-browser-toolbar-access class="flex min-h-7 shrink-0 items-center gap-1.5 whitespace-nowrap font-medium">
       {{ t("browser.agents") }}
       <Switch :model-value="state.agent_access_enabled !== false" :disabled="!live || Boolean(runtimeAction)" @update:model-value="send({ type: 'set_agent_access', allowed: $event })" />
@@ -993,97 +1063,150 @@ onBeforeUnmount(() => {
       {{ t("browser.agentDeveloper") }}
       <Switch :model-value="state.developer_access_enabled === true" :disabled="!live || Boolean(runtimeAction)" @update:model-value="developer" />
     </label>
-    <div class="flex min-w-0 flex-wrap gap-1" data-browser-quick-devices>
-      <Button v-for="device in quickDevices" :key="device.id" type="button" size="sm"
+    <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+    <div class="flex min-w-0 flex-wrap justify-end gap-1" data-browser-quick-devices>
+      <Tooltip v-for="device in quickDevices" :key="device.id">
+        <TooltipTrigger as-child><Button type="button" size="sm"
         :variant="viewportPreset === device.id ? 'default' : 'outline'" class="h-7 px-2 text-xs"
-        :disabled="!viewportReady" :title="`${device.width} × ${device.height}`"
-        @click="setViewportPreset(device.id)">{{ device.label }}</Button>
+        :disabled="!viewportReady"
+        @click="setViewportPreset(device.id)">{{ device.label }}</Button></TooltipTrigger>
+        <TooltipContent>{{ `${device.width} × ${device.height}` }}</TooltipContent>
+      </Tooltip>
     </div>
-    <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs whitespace-nowrap" data-browser-restart
-        :title="t('services.restartBrowser')" :aria-label="t('services.restartBrowser')" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')">
-        <RefreshCw class="size-3.5 shrink-0" :class="runtimeAction === 'restart' && 'animate-spin'" />{{ t("browser.restartShort") }}
+    <div class="flex items-center gap-1">
+      <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs" data-browser-presets @click="presetsOpen = true">
+        <MonitorSmartphone class="size-3.5" />{{ t("browser.presets") }}
       </Button>
       <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-1.5 text-xs whitespace-nowrap" data-browser-settings @click="openPreferences()">
         <Settings class="size-3.5 shrink-0" />{{ t("browser.playwrightSettings") }}
       </Button>
     </div>
+    </div>
   </div>
-  <AppDialog :open="preferencesOpen" :title="t('browser.playwrightSettings')" :close-label="t('common.close')" width="680px" @close="preferencesOpen = false">
-    <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
-    <div class="space-y-3">
-      <div class="space-y-2 px-2 py-1 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
-          <div class="w-52 max-w-[55vw]"><AppSelect :model-value="viewportPreset" :options="viewportChoices" :ariaLabel="t('browser.viewport')"
-            :disabled="!viewportReady" @update:model-value="setViewportPreset" /></div>
-        </div>
-        <div class="flex flex-wrap gap-1" data-browser-device-pins>
-          <Button v-for="device in devicePresets" :key="device.id" type="button" size="sm"
-            :variant="pinnedDevices.includes(device.id) ? 'default' : 'outline'"
-            :aria-pressed="pinnedDevices.includes(device.id)" :disabled="!pinnedDevices.includes(device.id) && pinnedDevices.length >= 5"
-            :title="`${device.width} × ${device.height}`" @click="toggleDevicePin(device.id)">
-            {{ pinnedDevices.includes(device.id) ? '★' : '☆' }} {{ device.label }}
-          </Button>
-          <span class="self-center text-muted-foreground">{{ t('browser.pinDevicesHint') }}</span>
-        </div>
-        <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
-        <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
-          <label class="grid gap-1">{{ t("browser.viewportWidth") }}<input v-model="viewportWidth" data-browser-viewport-width :aria-label="t('browser.viewportWidth')" type="number" min="320" max="7680" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
-          <label class="grid gap-1">{{ t("browser.viewportHeight") }}<input v-model="viewportHeight" data-browser-viewport-height :aria-label="t('browser.viewportHeight')" type="number" min="240" max="4320" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
-          <Button type="submit" size="sm" :disabled="!viewportReady">{{ t("browser.applyViewport") }}</Button>
-        </form>
-        <p v-if="viewportError" role="alert" class="text-destructive">{{ viewportError }}</p>
-        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <span>{{ t("browser.displayScale") }}</span>
-          <div class="flex items-center gap-2">
-            <Button type="button" size="sm" :variant="displayScale === 'fit' ? 'default' : 'outline'" @click="displayScale = 'fit'">{{ t("browser.fitDisplay") }}</Button>
-            <form class="flex items-center gap-1" @submit.prevent="applyDisplayScale">
-              <input v-model="scaleDraft" data-browser-display-scale type="number" min="25" max="200" step="1" required :aria-label="t('browser.displayScale')" class="w-16 rounded border border-border bg-background px-2 py-1" />%
-              <Button type="submit" size="sm" variant="outline">{{ t("browser.applyScale") }}</Button>
-            </form>
+  <Dialog :open="presetsOpen" @update:open="($event) => { if (!$event) presetsOpen = false }">
+    <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[520px]" :close-label="t('common.close')">
+      <DialogHeader class="pr-6"><DialogTitle>{{ t('browser.presets') }}</DialogTitle></DialogHeader>
+      <div class="min-h-0 overflow-y-auto overscroll-contain">
+        <div class="grid gap-1" data-browser-device-pins>
+          <div v-for="device in devicePresets" :key="device.id" class="flex items-center gap-1">
+            <Button type="button" size="sm" class="min-w-0 flex-1 justify-between gap-1 px-2 text-xs" :variant="viewportPreset === device.id ? 'outline' : 'ghost'"
+              :aria-pressed="viewportPreset === device.id" :disabled="!viewportReady" @click="setViewportPreset(device.id); presetsOpen = false">
+              <span>{{ device.label }}</span>
+              <span class="ml-auto flex flex-wrap justify-end gap-x-3 tabular-nums text-muted-foreground">
+                <span>{{ device.width }} × {{ device.height }}</span>
+                <span v-if="capabilityEnabled('preset_dpi')" class="w-14 text-right">{{ presetDpi(device.width, device.height) }} DPI</span>
+              </span>
+              <Tooltip>
+                <TooltipTrigger as-child><span class="w-11 text-right tabular-nums">{{ scaleLabel(device.width, device.height) }}</span></TooltipTrigger>
+                <TooltipContent>{{ t('browser.displayScale') }}</TooltipContent>
+              </Tooltip>
+            </Button>
+            <Button type="button" size="sm" variant="ghost" :aria-pressed="pinnedDevices.includes(device.id)"
+              :aria-label="t('browser.pinPreset') + ' ' + device.label" :disabled="!pinnedDevices.includes(device.id) && pinnedDevices.length >= 5"
+              @click="toggleDevicePin(device.id)">
+              <Star class="size-4" :class="pinnedDevices.includes(device.id) ? 'fill-amber-400 text-amber-500' : 'text-muted-foreground'" />
+            </Button>
           </div>
         </div>
-        <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
       </div>
-            <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
-              <label for="browser-theme-select" class="inline-flex items-center gap-2"
-                ><Circle class="size-4" />{{ t("browser.browserTheme") }}</label
-              ><div class="w-52 max-w-[55vw]"><AppSelect
-                id="browser-theme-select"
-                :model-value="themePreset"
-                :ariaLabel="t('browser.browserTheme')"
-                :options="[
-                  { label: t('common.system'), value: 'system' },
-                  { label: t('common.dark'), value: 'dark' },
-                  { label: t('common.light'), value: 'light' },
-                ]"
-                :disabled="!live || !canSetTheme"
-                @update:model-value="setTheme"
-              /></div>
+    </DialogContent>
+  </Dialog>
+  <Dialog :open="preferencesOpen" @update:open="($event) => { if (!$event) preferencesOpen = false }">
+    <DialogContent class="flex max-h-[90dvh] flex-col overflow-hidden gap-0 p-0 sm:max-w-[780px]" :close-label="t('common.close')">
+      <SectionTabs scrollable v-model="settingsTab" :items="settingsTabs" :label="t('browser.playwrightSettings')">
+        <template #heading>
+          <DialogTitle class="shrink-0 max-[420px]:text-sm">{{ t('browser.playwrightSettings') }}</DialogTitle>
+        </template>
+        <TabSessions :load-sites="loadSites" @select="page => { preferencesOpen = false; selectPage(page) }" v-if="settingsTab === 'auth' && capabilityEnabled('session_controls')" />
+        <template v-else>
+          <div class="mb-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2 border-b border-border pb-3">
+            <Button data-browser-restart class="w-full" variant="outline" size="sm" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('restart')">
+              <RefreshCw class="size-4" :class="runtimeAction === 'restart' && 'animate-spin'" />
+              {{ t(stopped ? "browser.startRuntime" : "services.restartBrowser") }}
+            </Button>
+            <Button v-if="!stopped" data-browser-stop variant="outline" size="sm" class="w-full text-destructive" :disabled="Boolean(runtimeAction)" @click="runRuntimeAction('stop')">
+              {{ t("services.stopBrowser") }}
+            </Button>
+          </div>
+          <p class="mb-3 text-xs text-muted-foreground">{{ t("browser.settingsHint") }}</p>
+        <div class="space-y-3">
+          <div class="space-y-2 px-2 py-1 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="inline-flex items-center gap-2"><Monitor class="size-4" />{{ t("browser.viewport") }}</span>
+              <div class="w-52 max-w-[55vw]"><Select :model-value="viewportPreset" @update:model-value="setViewportPreset(String($event))" :disabled="!viewportReady">
+                <SelectTrigger :aria-label="t('browser.viewport')" class="w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectItem v-for="option in viewportChoices" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+                </SelectContent>
+              </Select></div>
             </div>
+            <p role="status" class="text-muted-foreground" data-browser-viewport-actual>{{ t("browser.actualViewport") }}: {{ actualViewport ? `${actualViewport.width} × ${actualViewport.height}` : "—" }}<span v-if="viewportPending"> · {{ t("browser.applyingViewport") }}</span></p>
+            <form v-if="viewportPreset === 'custom'" class="flex flex-wrap items-end gap-2" @submit.prevent="applyViewport(viewportWidth, viewportHeight)">
+              <label class="grid gap-1">{{ t("browser.viewportWidth") }}<input v-model="viewportWidth" data-browser-viewport-width :aria-label="t('browser.viewportWidth')" type="number" min="320" max="7680" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+              <label class="grid gap-1">{{ t("browser.viewportHeight") }}<input v-model="viewportHeight" data-browser-viewport-height :aria-label="t('browser.viewportHeight')" type="number" min="240" max="4320" step="1" required class="w-24 rounded border border-border bg-background px-2 py-1" :disabled="!viewportReady" @input="viewportDraftDirty = true" /></label>
+              <Button type="submit" size="sm" :disabled="!viewportReady">{{ t("browser.applyViewport") }}</Button>
+            </form>
+            <p v-if="viewportError" role="alert" class="text-destructive">{{ viewportError }}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <span>{{ t("browser.displayScale") }}</span>
+              <div class="flex items-center gap-2">
+                <Button type="button" size="sm" :variant="displayScale === 'fit' ? 'default' : 'outline'" @click="displayScale = 'fit'">{{ t("browser.fitDisplay") }}</Button>
+                <form class="flex items-center gap-1" @submit.prevent="applyDisplayScale">
+                  <input v-model="scaleDraft" data-browser-display-scale type="number" min="25" max="200" step="1" required :aria-label="t('browser.displayScale')" class="w-16 rounded border border-border bg-background px-2 py-1" />%
+                  <Button type="submit" size="sm" variant="outline">{{ t("browser.applyScale") }}</Button>
+                </form>
+              </div>
+            </div>
+            <p class="text-muted-foreground">{{ t("browser.displayScaleHint") }}</p>
+          </div>
+                <div class="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+                  <label for="browser-theme-select" class="inline-flex items-center gap-2"
+                    ><Circle class="size-4" />{{ t("browser.browserTheme") }}</label
+                  ><div class="w-52 max-w-[55vw]"><Select :model-value="themePreset" @update:model-value="setTheme(String($event))" :disabled="!live || !canSetTheme">
+                    <SelectTrigger id="browser-theme-select" :aria-label="t('browser.browserTheme')" class="w-full min-w-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper">
+                      <SelectItem v-for="option in [
+                      { label: t('common.system'), value: 'system' },
+                      { label: t('common.dark'), value: 'dark' },
+                      { label: t('common.light'), value: 'light' },
+                    ]" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+                    </SelectContent>
+                  </Select></div>
+                </div>
 
-      <InternalBrowserSettings :policy="state.tab_policy" :runtime-busy="Boolean(runtimeAction)" @runtime-action="runRuntimeAction" @policy-applied="acceptTabPolicy" />
-    </div>
-    <template #footer><Button variant="outline" @click="preferencesOpen = false">{{ t("common.close") }}</Button></template>
-  </AppDialog>
+          <InternalBrowserSettings :policy="state.tab_policy" @policy-applied="acceptTabPolicy" />
+        </div>
+        </template>
+      </SectionTabs>
+    </DialogContent>
+  </Dialog>
   <div
     class="w-full min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm"
   >
     <div
-      class="flex h-10 items-end gap-1 border-b border-border/70 bg-muted/60 px-2 pt-1"
+      class="flex items-center gap-1 border-b border-border/70 bg-muted/60 px-2 py-1"
     >
       <PopoverRoot v-model:open="allTabsOpen">
-        <PopoverTrigger as-child>
-          <button
-            type="button"
-            class="mb-1 grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-accent"
-            :title="t('browser.allTabs')"
-            :aria-label="t('browser.allTabs')"
-          >
-            <List class="size-4" />
-          </button>
-        </PopoverTrigger>
+        <PopoverAnchor as="span" class="inline-flex shrink-0">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <PopoverTrigger as-child>
+                <button
+                  type="button"
+                  class="grid size-7 place-items-center rounded-md border border-border text-muted-foreground ui-hover"
+                  :aria-label="t('browser.allTabs')"
+                >
+                  <List class="size-4" />
+                </button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{{ t('browser.allTabs') }}</TooltipContent>
+          </Tooltip>
+        </PopoverAnchor>
         <PopoverPortal>
           <PopoverContent
             align="start"
@@ -1098,21 +1221,15 @@ onBeforeUnmount(() => {
               class="flex items-center gap-1 rounded-md"
               :class="page.page_id === selectedId && 'bg-accent'"
             >
-              <button
+              <Tooltip>
+                <TooltipTrigger as-child><button
                 type="button"
-                class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-accent"
+                class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-xs ui-hover"
                 :disabled="!live"
-                :title="[page.title || page.label, page.url].filter(Boolean).join(' — ')"
+                :aria-label="[page.title || page.label, page.url].filter(Boolean).join(' — ')"
                 @click="selectPage(page.page_id)"
               >
-                <Circle
-                  class="size-2.5 shrink-0"
-                  :class="
-                    page.page_id === selectedId
-                      ? 'fill-emerald-500 text-emerald-500'
-                      : 'fill-muted-foreground text-muted-foreground'
-                  "
-                />
+                <TabIcon :page="page" />
                 <span class="min-w-0 flex-1 truncate">{{
                   page.title || page.label || t("browser.untitled")
                 }}</span>
@@ -1120,12 +1237,15 @@ onBeforeUnmount(() => {
                   class="max-w-28 truncate text-[10px] text-muted-foreground"
                   >{{ page.url }}</span
                 >
-              </button>
-              <button
+              </button></TooltipTrigger>
+                <TooltipContent>{{ [page.title || page.label, page.url].filter(Boolean).join(' — ') }}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger as-child><button
                 type="button"
-                class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                class="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground ui-hover hover:text-foreground"
                 :disabled="!live"
-                :title="t('browser.close')"
+
                 :aria-label="
                   t('browser.closeTabNamed', {
                     name: page.title || page.label || t('browser.untitled'),
@@ -1134,7 +1254,9 @@ onBeforeUnmount(() => {
                 @click.stop="closePage(page.page_id)"
               >
                 <X class="size-3.5" />
-              </button>
+              </button></TooltipTrigger>
+                <TooltipContent>{{ t('browser.close') }}</TooltipContent>
+              </Tooltip>
             </div>
             <p
               v-if="!filteredPages.length"
@@ -1142,56 +1264,57 @@ onBeforeUnmount(() => {
             >
               {{ t(pages.length ? "browser.noMatchingTabs" : "browser.noTabs") }}
             </p>
+            <div class="mt-1 border-t" />
             <button
               type="button"
-              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent mt-2 border-t border-border disabled:opacity-50"
+              class="mt-1 flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-xs ui-hover disabled:opacity-50"
               :disabled="!live || !pages.length"
               @click="closeAllPages"
             >
-              <X class="size-4" />{{ t("browser.closeAllTabs") }}
+              {{ t("browser.closeAllTabs") }}<X class="size-3.5 text-muted-foreground" />
             </button>
           </PopoverContent>
         </PopoverPortal>
       </PopoverRoot>
 
-      <div ref="tabStrip" class="flex min-w-0 flex-1 gap-1 overflow-x-auto" data-browser-tab-strip>
-        <div v-for="page in pages" :key="page.page_id" :data-tab-active="page.page_id === selectedId"
-          class="group flex h-8 min-w-32 max-w-52 flex-1 items-center gap-1 rounded-t-lg border border-transparent px-1 text-[11px]"
-          :class="page.page_id === selectedId ? 'border-border/70 border-b-card bg-card text-foreground' : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'">
-          <button type="button" class="min-w-0 flex-1 truncate px-1 text-left" :aria-pressed="page.page_id === selectedId"
-            :title="[page.title || page.label, page.url].filter(Boolean).join(' — ')" @click="selectPage(page.page_id)">{{ page.title || page.label || t("browser.untitled") }}</button>
-          <button type="button" class="grid size-5 shrink-0 place-items-center rounded hover:bg-muted" :disabled="!live" :title="t('browser.close')"
-            :aria-label="t('browser.closeTabNamed', { name: page.title || page.label || t('browser.untitled') })" @click="closePage(page.page_id)"><X class="size-3" /></button>
-        </div>
-      </div>
-      <button
-        class="mb-1 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        :title="String(t('browser.newTab'))"
+      <BrowserTabStrip :pages="pages" :selected-id="selectedId" :live="live" @select="selectPage" @close="closePage" />
+      <Tooltip>
+        <TooltipTrigger as-child><button
+        class="grid size-7 shrink-0 place-items-center rounded-md border border-border text-muted-foreground ui-hover hover:text-foreground"
+        :aria-label="String(t('browser.newTab'))"
         @click="newPage"
       >
         <Plus class="size-4" />
-      </button>
+      </button></TooltipTrigger>
+        <TooltipContent>{{ String(t('browser.newTab')) }}</TooltipContent>
+      </Tooltip>
     </div>
 
     <div
       class="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 bg-card px-2 py-1 sm:min-h-11 sm:flex-nowrap"
     >
-      <button
-        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+      <Tooltip>
+        <TooltipTrigger as-child><button
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors ui-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
-        :title="String(t('browser.back'))"
+        :aria-label="String(t('browser.back'))"
         @click="send({ type: 'back' })"
       >
         <ArrowLeft class="size-4" />
-      </button>
-      <button
-        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+      </button></TooltipTrigger>
+        <TooltipContent>{{ String(t('browser.back')) }}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child><button
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors ui-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
-        :title="String(t('browser.reload'))"
+        :aria-label="String(t('browser.reload'))"
         @click="send({ type: 'reload' })"
       >
         <RefreshCw class="size-4" />
-      </button>
+      </button></TooltipTrigger>
+        <TooltipContent>{{ String(t('browser.reload')) }}</TooltipContent>
+      </Tooltip>
       <form
         class="order-first mx-1 flex w-full min-w-0 flex-1 items-center rounded-full border border-border/70 bg-muted/55 px-3 focus-within:border-ring sm:order-none sm:w-auto"
         @submit.prevent="navigate"
@@ -1211,31 +1334,43 @@ onBeforeUnmount(() => {
           @input="addressUnconfirmed = true"
           @blur="blurAddress"
         />
-        <button
+        <Tooltip>
+          <TooltipTrigger as-child><button
           type="submit"
           data-browser-navigation-submit
           :data-pending="Boolean(pendingNavigation)"
           @pointerdown="addressSubmitPointerDown = true"
           @pointerup="finishAddressPointer"
           @pointercancel="finishAddressPointer"
-          class="grid size-6 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="grid size-6 place-items-center rounded-full text-muted-foreground ui-hover hover:text-foreground"
           :disabled="Boolean(pendingNavigation || pendingSelection) || !selectedId"
-          :title="String(t(pendingNavigation ? 'browser.navigating' : 'browser.go'))"
+
           :aria-label="String(t(pendingNavigation ? 'browser.navigating' : 'browser.go'))"
         >
           <LoaderCircle v-if="pendingNavigation" class="size-3.5 animate-spin" /><ExternalLink v-else class="size-3.5" />
-        </button>
+        </button></TooltipTrigger>
+          <TooltipContent>{{ String(t(pendingNavigation ? 'browser.navigating' : 'browser.go')) }}</TooltipContent>
+        </Tooltip>
       </form>
-      <button
-        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+      <Tooltip v-if="capabilityEnabled('session_controls')">
+        <TooltipTrigger as-child><button type="button" class="grid size-8 shrink-0 place-items-center rounded-lg ui-hover"
+        :disabled="!canNavigate" :aria-label="t('browser.clearSessionCookies')" @click="clearCurrentCookies"><Cookie class="size-4" /></button></TooltipTrigger>
+        <TooltipContent>{{ t('browser.clearSessionCookies') }}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger as-child><button
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors ui-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
         :disabled="!live"
-        :title="String(t('browser.extensions'))"
+        :aria-label="String(t('browser.extensions'))"
         @click="openSpecialPage('chrome://extensions/')"
       >
         <Puzzle class="size-4" />
-      </button>
+      </button></TooltipTrigger>
+        <TooltipContent>{{ String(t('browser.extensions')) }}</TooltipContent>
+      </Tooltip>
       <span class="mx-1 h-5 w-px bg-border" />
-      <span
+      <Tooltip>
+        <TooltipTrigger as-child><span
         class="inline-flex items-center gap-1 text-[10px]"
         :class="
           live
@@ -1244,20 +1379,28 @@ onBeforeUnmount(() => {
               ? 'text-destructive'
               : 'text-amber-500'
         "
-        :title="message || status"
+
         ><Circle class="size-2.5 fill-current"
-      /></span>
+      /></span></TooltipTrigger>
+        <TooltipContent>{{ message || status }}</TooltipContent>
+      </Tooltip>
       <PopoverRoot v-model:open="settingsOpen">
-        <PopoverTrigger as-child>
-          <button
-            type="button"
-            class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
-            :title="t('browser.more')"
-            :aria-label="t('browser.more')"
-          >
-            <Ellipsis class="size-4" />
-          </button>
-        </PopoverTrigger>
+        <PopoverAnchor as="span" class="inline-flex shrink-0">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <PopoverTrigger as-child>
+                <button
+                  type="button"
+                  class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors ui-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+                  :aria-label="t('browser.more')"
+                >
+                  <Ellipsis class="size-4" />
+                </button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{{ t('browser.more') }}</TooltipContent>
+          </Tooltip>
+        </PopoverAnchor>
         <PopoverPortal>
           <PopoverContent
             align="end"
@@ -1265,33 +1408,36 @@ onBeforeUnmount(() => {
             :side-offset="8"
             class="z-50 max-h-[80vh] w-80 max-w-[90vw] overflow-y-auto rounded-xl border border-border bg-popover p-2 text-xs text-popover-foreground shadow-xl outline-none"
           >
-            <button
-              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
+            <Tooltip>
+              <TooltipTrigger as-child><button
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left ui-hover"
               :disabled="!canReopen"
-              :title="t('browser.reopenHint')"
+
               @click="reopenClosedPage"
             >
               <RotateCcw class="size-4" />{{ t("browser.reopen") }}
               <span class="ml-auto text-[10px] text-muted-foreground">Ctrl+Shift+T</span>
-            </button>
+            </button></TooltipTrigger>
+              <TooltipContent>{{ t('browser.reopenHint') }}</TooltipContent>
+            </Tooltip>
             <button
-              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left ui-hover"
               @click="openSpecialPage('chrome://extensions/')"
             >
               <Puzzle class="size-4" />{{ t("browser.extensions") }}
             </button>
             <button
-              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left ui-hover"
               @click="openSpecialPage('chrome://settings/')"
             >
               <Settings class="size-4" />{{ t("browser.browserSettings") }}
             </button>
             <div class="my-1 border-t border-border" />
-            <button class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent" @click="cleanApp">
+            <button class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left ui-hover" @click="cleanApp">
               <Trash2 class="size-4" />{{ t("browser.cleanApp") }}
             </button>
             <button
-              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-accent text-destructive"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left ui-hover text-destructive"
               @click="cleanBrowser"
             >
               <Trash2 class="size-4" />{{ t("browser.cleanBrowser") }}
@@ -1303,21 +1449,26 @@ onBeforeUnmount(() => {
     </div>
 
     <span class="sr-only" role="status" aria-live="polite">{{ pendingNavigation ? t("browser.navigating") : "" }}</span>
-    <AppDialog :open="Boolean(browserError)" :title="t('browser.errorTitle')" :close-label="t('common.close')" width="520px" @close="browserError = ''">
-      <p role="alert" class="break-words text-sm">{{ browserError }}</p>
-      <template #footer><Button @click="browserError = ''">OK</Button></template>
-    </AppDialog>
+    <Dialog :open="Boolean(browserError)" @update:open="($event) => { if (!$event) browserError = '' }">
+      <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[520px]" :close-label="t('common.close')">
+        <DialogHeader class="pr-6"><DialogTitle>{{ t('browser.errorTitle') }}</DialogTitle></DialogHeader>
+        <div class="min-h-0 overflow-y-auto overscroll-contain">
+          <p role="alert" class="break-words text-sm">{{ browserError }}</p>
+        </div>
+        <DialogFooter><Button @click="browserError = ''">OK</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
     <div v-if="!live && message" role="status" class="border-b border-border/70 bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
       {{ message }}
     </div>
     <div class="grid min-w-0 w-full">
-      <div class="relative block h-[min(70dvh,780px)] min-h-60 w-full min-w-0 overflow-hidden border-0 bg-[#090909]">
+      <div ref="framePanel" class="relative block h-[min(70dvh,780px)] min-h-60 w-full min-w-0 overflow-hidden border-0 bg-[#090909]">
         <textarea ref="keyboardTarget" class="sr-only" :aria-label="t('browser.keyboardInput')" autocomplete="off" autocapitalize="off" :spellcheck="false" @keydown="key(selectedId, $event)" @paste.prevent="paste" @copy.prevent="copySelection(false)" @cut.prevent="copySelection(true)" @input="inputText" />
         <div
           v-if="!selectedId || (framePageId !== selectedId && !previewFrame)"
           class="pointer-events-none absolute inset-0 grid place-items-center p-6 text-sm text-muted-foreground"
         >
-          {{ t(selectedId ? (streamRecovering ? "browser.streamRecovering" : "browser.loadingTab") : "browser.noTabs") }}
+          {{ t(stopped ? "browser.stopped" : selectedId ? (streamRecovering ? "browser.streamRecovering" : "browser.loadingTab") : "browser.noTabs") }}
         </div>
         <div class="h-full w-full" :class="displayScale !== 'fit' ? 'overflow-auto' : 'overflow-hidden'">
           <div class="flex items-center justify-center" :class="displayScale !== 'fit' ? 'h-max min-h-full w-max min-w-full' : 'h-full w-full'">
@@ -1391,7 +1542,7 @@ onBeforeUnmount(() => {
         <span
           v-if="selectedId && (framePageId === selectedId || previewFrame)"
           class="pointer-events-none absolute bottom-2 right-2 rounded bg-black/65 px-2 py-1 text-[10px] text-white/70"
-          >{{ dims.w }}×{{ dims.h }} · {{ displayScale === 'fit' ? t('browser.fitDisplay') : `${displayScale}%` }}</span
+          >{{ dims.w }}×{{ dims.h }}<template v-if="capabilityEnabled('preset_dpi')"> · {{ presetDpi(dims.w, dims.h) }} DPI</template> · {{ scaleLabel(dims.w, dims.h) }}</span
         >
       </div>
     </div>

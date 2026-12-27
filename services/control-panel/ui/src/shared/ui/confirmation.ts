@@ -1,6 +1,6 @@
 import { shallowRef } from "vue"
 
-type Action = () => Promise<void>
+type Action = () => void | Promise<void>
 type Request = {
   message: string
   action?: Action

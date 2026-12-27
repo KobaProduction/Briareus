@@ -2,6 +2,7 @@
 //! Java has no generic interrupt endpoint; cancellation stops waiting only
 //! after dispatch and requires explicit worker recovery for uncertain results.
 mod linked_log;
+mod queue;
 mod review;
 use crate::{
     dispatch::NativeRequest,
@@ -63,6 +64,22 @@ impl State {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
+    started_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_operation_id: Option<Uuid>,
+    #[serde(default)]
+    error_code: Option<String>,
+    #[serde(default)]
+    retryable: bool,
+    #[serde(default)]
+    cancel_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read_plan: Option<queue::ReadPlan>,
+    #[serde(skip)]
+    restored: bool,
     job_id: Uuid,
     fingerprint: String,
     project_id: String,
@@ -145,11 +162,26 @@ impl Record {
         Ok(())
     }
 
+    fn queue_ms(&self) -> u64 {
+        self.started_at_ms
+            .unwrap_or_else(|| {
+                if self.state.terminal() {
+                    self.updated_at_ms
+                } else {
+                    now()
+                }
+            })
+            .saturating_sub(self.created_at_ms)
+    }
     fn public(&self) -> Value {
         let mut result = serde_json::to_value(self).expect("serializable record");
         let object = result.as_object_mut().expect("record object");
-        object.remove("output");
         object.remove("fingerprint");
+        object.remove("output");
+        object.remove("read_plan");
+        result["restored"] = json!(self.restored);
+        result["queue_ms"] = json!(self.queue_ms());
+
         result["terminal"] = json!(self.state.terminal());
         result["retained_bytes"] = json!(self.output.len());
         result["output_limit_bytes"] = json!(output_limit(self.project_spec.as_ref()));
@@ -212,13 +244,14 @@ pub(crate) fn sync_directory(dir: &Dir) -> Result<(), EngineError> {
 }
 
 fn storage() -> EngineError {
-    EngineError::Rejected("Managed job journal unavailable or invalid".into())
+    EngineError::Queue("journal_unavailable")
 }
 fn job_id(value: &str) -> Result<Uuid, EngineError> {
     Uuid::parse_str(value).map_err(|_| EngineError::Invalid("job_id must be a UUID"))
 }
 
 struct Journal {
+    sequence: u64,
     dir: Dir,
     // Keep an exclusive OS lock for the lifetime of the router.
     _lock: std::fs::File,
@@ -384,12 +417,14 @@ fn read_checked_record(
 
 fn interrupted_record(mut record: Record) -> Record {
     let dispatched = record.state == State::Running;
+    let (state, code) = if dispatched {
+        (State::OutcomeUnknown, "outcome_unknown")
+    } else {
+        (State::Cancelled, "interrupted")
+    };
+    record.error_code = Some(code.into());
     record.finish(
-        if dispatched {
-            State::OutcomeUnknown
-        } else {
-            State::Cancelled
-        },
+        state,
         None,
         Some("Analyzer restarted; job was not replayed".into()),
         !dispatched,
@@ -444,23 +479,44 @@ impl Journal {
             .filter(|record| !record.state.terminal())
             .cloned()
             .collect::<Vec<_>>();
-        for record in records {
+        for mut record in records {
+            if record.recoverable() {
+                record.restored = true;
+                self.records.insert(record.job_id, record);
+                continue;
+            }
             self.put(interrupted_record(record))?;
         }
         Ok(())
     }
 
+    fn clean_terminal_logs<'a>(
+        dir: &Dir,
+        records: impl Iterator<Item = &'a Record>,
+    ) -> Result<(), EngineError> {
+        for record in records.filter(|r| r.state.terminal()) {
+            linked_log::cleanup(dir, record)?;
+        }
+        Ok(())
+    }
+    fn last_sequence(records: &HashMap<Uuid, Record>) -> u64 {
+        records
+            .values()
+            .map(|r| r.sequence)
+            .max()
+            .unwrap_or_default()
+    }
     fn open(root: &Path) -> Result<Self, EngineError> {
         let dir = journal_directory(root)?;
         let lock = locked_journal(&dir)?;
         let records = read_journal_records(&dir)?;
         let limits = crate::job_capacity::load(&dir)?;
-        for record in records.values().filter(|r| r.state.terminal()) {
-            linked_log::cleanup(&dir, record)?;
-        }
+        Self::clean_terminal_logs(&dir, records.values())?;
+        let sequence = Self::last_sequence(&records);
         let mut journal = Self {
             dir,
             _lock: lock,
+            sequence,
             records,
             limits,
             cancellations: HashMap::new(),
@@ -491,6 +547,8 @@ impl Journal {
 
 #[derive(Clone)]
 pub struct Jobs {
+    changed: watch::Sender<()>,
+    telemetry: Arc<std::sync::OnceLock<briareus_hand_core::Telemetry>>,
     journal: Arc<Mutex<Journal>>,
     supervisor: Option<crate::supervisor::Supervisor>,
     scripts: bool,
@@ -1538,9 +1596,7 @@ fn capacity_reserved(journal: &Journal, work: &Work) -> bool {
 
 fn admit_job_capacity(journal: &Journal, work: &Work) -> Result<(), EngineError> {
     if capacity_reserved(journal, work) {
-        return Err(EngineError::CallerRejected(
-            "Job journal capacity reached; explicit retention maintenance required".into(),
-        ));
+        return Err(EngineError::Queue("retention_limit"));
     }
     Ok(())
 }
@@ -1557,31 +1613,12 @@ fn record_has_conflicting_project(
         || destination.is_some_and(|target| target == current || other == Some(target))
 }
 
-fn admit_project_ownership(journal: &Journal, work: &Work) -> Result<(), EngineError> {
-    let source = work.project.as_str();
-    let destination = work
-        .cross_copy
-        .as_ref()
-        .map(|copy| copy.destination_project_id.as_str());
-    let busy = journal
-        .records
-        .values()
-        .filter(|record| active_job(record))
-        .any(|record| record_has_conflicting_project(record, source, destination));
-    if busy {
-        return Err(EngineError::CallerRejected(
-            "Source or destination project has an active or unconfirmed managed job".into(),
-        ));
-    }
-    admit_script_ownership(journal, work)
-}
-
 fn admit_work(journal: &Journal, work: &Work) -> Result<(), EngineError> {
     if journal.stopping {
-        return Err(EngineError::Rejected("Job service is shutting down".into()));
+        return Err(EngineError::Queue("shutting_down"));
     }
     admit_job_capacity(journal, work)?;
-    admit_project_ownership(journal, work)
+    queue::admit(journal, work)
 }
 
 fn validate_work(work: &Work) -> Result<(), EngineError> {
@@ -1685,6 +1722,12 @@ fn incomplete_secondary_evidence(p: &Progress) -> bool {
 fn complete_success(record: &mut Record, work: &Work, value: Value) {
     let project_job = work.project_analysis.is_some();
     let state = completion_state(record, work, &value);
+    record.error_code = match state {
+        State::Failed => Some("native_failure".into()),
+        State::Cancelled => Some("cancelled".into()),
+        State::Partial => Some("partial_result".into()),
+        _ => None,
+    };
     record.finish(
         state,
         if project_job { None } else { Some(value) },
@@ -1728,11 +1771,19 @@ fn complete_failure(record: &mut Record, error: EngineError, cancelled: bool) {
     let ambiguous = dispatched && matches!(error, EngineError::OutcomeUnknown);
     let state = if ambiguous {
         State::OutcomeUnknown
-    } else if cancelled && !dispatched {
+    } else if matches!(error, EngineError::Queue("cancelled")) || (cancelled && !dispatched) {
         State::Cancelled
     } else {
         State::Failed
     };
+    let code = match state {
+        State::Cancelled => "cancelled",
+        _ => error.code(),
+    };
+    record.error_code = Some(code.into());
+    record.retryable = error.retryable() && !cancelled;
+    record.read_plan = None;
+    record.restored = false;
     record.finish(state, None, Some(error.to_string()), !ambiguous);
 }
 
@@ -2193,19 +2244,36 @@ fn journal_usage(journal: &Journal) -> Value {
     })
 }
 
-fn listed_job_window(journal: &Journal, project: &str, offset: usize, limit: usize) -> Value {
+fn ordered_jobs<'a>(journal: &'a Journal, project: &str, compact: bool) -> Vec<&'a Record> {
     let mut records: Vec<_> = journal
         .records
         .values()
-        .filter(|record| record.project_id == project)
+        .filter(|r| {
+            r.project_id == project
+                || (compact && r.destination_project_id.as_deref() == Some(project))
+        })
         .collect();
-    records.sort_by_key(|record| (std::cmp::Reverse(record.created_at_ms), record.job_id));
+
+    records.sort_by_key(|r| match active_job(r) {
+        true => (false, r.sequence, r.job_id),
+        false => (true, u64::MAX - r.created_at_ms, r.job_id),
+    });
+    records
+}
+fn listed_job_window(
+    journal: &Journal,
+    project: &str,
+    offset: usize,
+    limit: usize,
+    compact: bool,
+) -> Value {
+    let records = ordered_jobs(journal, project, compact);
     let count = records.len();
     let jobs: Vec<_> = records
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(Record::public)
+        .map(|r| if compact { r.summary() } else { r.public() })
         .collect();
     json!({"project_id":project,"count":count,"offset":offset,
         "returned":jobs.len(),"next_offset":if offset.saturating_add(jobs.len())<count{
@@ -2341,20 +2409,6 @@ fn closure_field(spec: &ProjectAnalysisJob) -> &'static str {
     }
 }
 
-fn admit_script_ownership(journal: &Journal, work: &Work) -> Result<(), EngineError> {
-    if work.script
-        && journal
-            .records
-            .values()
-            .any(|record| record.operation == "script" && active_job(record))
-    {
-        return Err(EngineError::CallerRejected(
-            "Another script job is active or unconfirmed".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn prior_scope_result(
     previous: &Record,
     args: &ProjectAnalysisJob,
@@ -2446,6 +2500,8 @@ impl Jobs {
             journal: Arc::new(Mutex::new(Journal::open(root)?)),
             supervisor,
             scripts,
+            changed: watch::channel(()).0,
+            telemetry: Default::default(),
             script_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -2580,11 +2636,22 @@ impl Jobs {
     }
 
     pub fn list(&self, project: &str, offset: usize, limit: usize) -> Result<Value, EngineError> {
+        self.list_view(project, offset, limit, false)
+    }
+    pub(crate) fn list_view(
+        &self,
+        project: &str,
+        offset: usize,
+        limit: usize,
+        compact: bool,
+    ) -> Result<Value, EngineError> {
         if limit == 0 || limit > 100 {
             return Err(EngineError::Invalid("limit must be 1..100"));
         }
         let journal = self.journal.lock().map_err(|_| storage())?;
-        let mut result = listed_job_window(&journal, project, offset, limit);
+        let mut result = listed_job_window(&journal, project, offset, limit, compact);
+        result["journal_healthy"] = json!(!journal.failed);
+        result["queue_limit"] = json!(queue::PER_PROJECT);
         let usage = journal_usage(&journal);
         result
             .as_object_mut()
@@ -2611,8 +2678,8 @@ impl Jobs {
     }
     pub fn cancel(&self, id: &str) -> Result<Value, EngineError> {
         let id = job_id(id)?;
-        let journal = self.journal.lock().map_err(|_| storage())?;
-        let record = journal
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
+        let mut record = journal
             .records
             .get(&id)
             .cloned()
@@ -2620,14 +2687,12 @@ impl Jobs {
         if record.state.terminal() {
             return Ok(record.public());
         }
-        let sender = journal.cancellations.get(&id).ok_or_else(storage)?;
-        sender.send(true).map_err(|_| storage())?;
-        // Never assert Java has stopped. Status becomes terminal only when
-        // the executor has recorded its actual cancellation outcome.
-        let mut result = record.public();
-        result["cancel_requested"] = json!(true);
-        result["native_termination_confirmed"] = json!(false);
-        Ok(result)
+        let sender = journal.cancellations.get(&id).ok_or_else(storage)?.clone();
+        record.cancel_requested = true;
+        record.updated_at_ms = now();
+        journal.put(record.clone())?;
+        sender.send_replace(true);
+        Ok(record.public())
     }
 
     pub async fn start_script(
@@ -2780,7 +2845,10 @@ impl Jobs {
             return Ok(Admission::Existing(identical_job(record, &fingerprint)?));
         }
         admit_work(&journal, work)?;
-        let record = accepted_record(work, fingerprint);
+        let mut record = accepted_record(work, fingerprint);
+        journal.sequence = journal.sequence.checked_add(1).ok_or_else(storage)?;
+        record.sequence = journal.sequence;
+        record.read_plan = queue::ReadPlan::from_work(work);
         journal.put(record.clone())?;
         journal.cancellations.insert(work.id, sender);
         Ok(Admission::New(Box::new(record)))
@@ -2822,6 +2890,10 @@ impl Jobs {
         progress[stage] = evidence;
         record.transfer_progress = Some(progress);
         if stage != "admitted" {
+            if record.state == State::Accepted && record.cancel_requested {
+                return Err(EngineError::Queue("cancelled"));
+            }
+            record.started_at_ms.get_or_insert_with(now);
             record.state = State::Running;
         }
         record.updated_at_ms = now();
@@ -2997,19 +3069,52 @@ impl Jobs {
         Ok(original.len() == 1 && original[0]["content_type"] == destination[0]["content_type"])
     }
 
+    fn measure_execution(&self, started: std::time::Instant, result: &Result<Value, EngineError>) {
+        let outcome = result.as_ref().map(|_| ());
+        let native_error = EngineError::Rejected("Native job failed".into());
+
+        let failed = result
+            .as_ref()
+            .is_ok_and(|value| value["success"] == false || value.get("error").is_some());
+        self.measure(
+            "job_execute",
+            started,
+            if failed { Err(&native_error) } else { outcome },
+        );
+    }
     async fn execute(&self, pool: ProjectPool, work: Work, mut cancel: watch::Receiver<bool>) {
-        let result = self.run(&pool, &work, &mut cancel).await;
+        let started = std::time::Instant::now();
+        let ready = self.await_turn(work.id, &mut cancel).await;
+        self.measure("job_queue_wait", started, ready.as_ref().map(|_| ()));
+        let started = std::time::Instant::now();
+        let ready_to_run = ready.is_ok();
+        let result = match ready {
+            Ok(()) => self.run(&pool, &work, &mut cancel).await,
+            Err(e) => Err(e),
+        };
+        if ready_to_run {
+            self.measure_execution(started, &result);
+        }
+        let cancelled = *cancel.borrow();
+        self.persist_completion(&work, result, cancelled);
+    }
+
+    fn persist_completion(&self, work: &Work, result: Result<Value, EngineError>, cancelled: bool) {
         let Ok(mut journal) = self.journal.lock() else {
             return;
         };
         let Some(record) = journal.records.get(&work.id).cloned() else {
             return;
         };
-        let record = finished_record(record, &work, result, *cancel.borrow());
+        let record = finished_record(record, work, result, cancelled);
         if let Err(error) = journal.put(record) {
+            if let Some(t) = self.telemetry.get() {
+                t.record_background_failure("ghidra.job", "journal_unavailable");
+            }
             eprintln!("Managed job completion not persisted: {error}");
         }
         journal.cancellations.remove(&work.id);
+        self.project_changed();
     }
 
     async fn run_analysis(
@@ -3018,7 +3123,7 @@ impl Jobs {
         work: &Work,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Value, EngineError> {
-        self.mark_running(work.id, lease)?;
+        self.mark_running(work.id, lease, None)?;
         let export = analysis_export_context(work, cancel)?;
         let selected = selected_analysis(work)?;
         let result = project_analysis::run(
@@ -3045,12 +3150,11 @@ impl Jobs {
         if *cancel.borrow() {
             return Err(EngineError::Invalid("job cancelled before dispatch"));
         }
-        self.mark_running(work.id, lease)?;
-        tokio::select! {
-            biased;
-            result=lease.job_request(&work.request)=>result,
-            _=cancel.changed()=>Err(EngineError::OutcomeUnknown),
-        }
+        let operation = Uuid::new_v4();
+        self.mark_running(work.id, lease, Some(operation))?;
+        lease
+            .job_operation(&work.request, operation, Some(cancel))
+            .await
     }
 
     fn try_script_permit(
@@ -3080,7 +3184,7 @@ impl Jobs {
             return self.run_cross_copy(pool, work, copy, cancel).await;
         }
         let _script = self.try_script_permit(work)?;
-        let mut lease = pool.lease(&work.project).await?;
+        let mut lease = self.acquire(pool, work, cancel).await?;
         if work.project_analysis.is_some() {
             self.run_analysis(&mut lease, work, cancel).await
         } else {
@@ -3088,18 +3192,30 @@ impl Jobs {
         }
     }
 
-    fn mark_running(&self, id: Uuid, lease: &ProjectLease<'_>) -> Result<(), EngineError> {
+    fn running_pid(&self, index: usize) -> Result<Option<u32>, EngineError> {
+        self.supervisor
+            .as_ref()
+            .map(|s| s.pid(index)?.ok_or(EngineError::OutcomeUnknown))
+            .transpose()
+    }
+    fn mark_running(
+        &self,
+        id: Uuid,
+        lease: &ProjectLease<'_>,
+        operation: Option<Uuid>,
+    ) -> Result<(), EngineError> {
         let mut journal = self.journal.lock().map_err(|_| storage())?;
         let mut record = journal.records.get(&id).cloned().ok_or_else(storage)?;
         record.worker_index = Some(lease.worker_index());
-        record.worker_pid = match &self.supervisor {
-            Some(s) => Some(
-                s.pid(lease.worker_index())?
-                    .ok_or(EngineError::OutcomeUnknown)?,
-            ),
-            None => None,
-        };
+        record.worker_pid = self.running_pid(lease.worker_index())?;
+        if record.cancel_requested {
+            return Err(EngineError::Queue("cancelled"));
+        }
         record.state = State::Running;
+        record.read_plan = None;
+        record.restored = false;
+        record.native_operation_id = operation;
+        record.started_at_ms = Some(now());
         record.updated_at_ms = now();
         journal.put(record)
     }

@@ -794,7 +794,7 @@ const MANAGEMENT_SPECS: &[ToolSpec] = &[
     (
         LocalTool::ClearWorkerQueue,
         "clear_worker_queue",
-        "Report queued cancellation. This runtime rejects concurrent requests rather than maintaining an unbounded queue.",
+        "Cancel waiting calls and accepted managed jobs for this worker. Running operations are untouched.",
         &[("worker_index", "integer", true)],
     ),
 ];
@@ -1346,6 +1346,7 @@ const JOB_LIST_SPEC: ToolSpec = (
     "job_list",
     "List durable job records for the selected project.",
     &[
+        ("compact", "boolean", false),
         ("project_id", "string", true),
         ("offset", "integer", false),
         ("limit", "integer", false),

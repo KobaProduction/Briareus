@@ -9,8 +9,8 @@ import {
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
 
-const props = defineProps<{ policy?: BrowserTabPolicy; runtimeBusy?: boolean }>()
-const emit = defineEmits<{ "policy-applied": [policy: BrowserTabPolicy]; "runtime-action": [action: "stop" | "restart"] }>()
+const props = defineProps<{ policy?: BrowserTabPolicy }>()
+const emit = defineEmits<{ "policy-applied": [policy: BrowserTabPolicy] }>()
 const { t } = useI18n()
 const defaults: BrowserTabPolicy = {
   max_tabs: 20,
@@ -141,15 +141,6 @@ onMounted(() => {
       @click="applyPolicy"
       >{{ t("browser.applyTabPolicy") }}</Button
     >
-    <div class="flex flex-wrap gap-2 border-t border-border px-2 pt-3">
-      <Button
-        variant="outline"
-        size="sm"
-        :disabled="runtimeBusy"
-        @click="emit('runtime-action', 'stop')"
-        >{{ t("services.stopBrowser") }}</Button
-      >
-    </div>
     <p v-if="error" role="alert" class="px-2 text-sm text-destructive">
       {{ error }}
     </p>

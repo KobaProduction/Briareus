@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@/shared/ui/tooltip"
 import {
   computed,
   defineAsyncComponent,
@@ -10,7 +11,6 @@ import {
 } from "vue"
 import { LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
-import { TooltipProvider } from "reka-ui"
 import {
   panelApi,
   type ControlPanelBootstrap,
@@ -37,7 +37,6 @@ import {
   type NotificationLevel,
 } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
-import Tooltip from "@/shared/ui/Tooltip.vue"
 import AuthLocaleSwitch from "./ui/AuthLocaleSwitch.vue"
 import RealtimeStatus from "./ui/RealtimeStatus.vue"
 import SidebarNav from "./ui/SidebarNav.vue"
@@ -431,8 +430,8 @@ onBeforeUnmount(() => {
   >
     <header class="app-header relative z-20 col-[1/-1] row-start-1 flex min-w-0 items-center gap-2 border-b border-border bg-background px-2 sm:gap-3 sm:pr-4">
       <div class="app-nav-trigger -me-1.5 grid w-[var(--app-rail-width)] shrink-0 place-items-center">
-        <Tooltip :label="t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand')" side="bottom">
-          <Button
+        <Tooltip>
+          <TooltipTrigger as-child><Button
             ref="sidebarToggle"
             variant="ghost"
             size="icon"
@@ -444,7 +443,8 @@ onBeforeUnmount(() => {
           >
             <PanelLeftClose v-if="sidebarOpen" class="size-4" />
             <PanelLeftOpen v-else class="size-4" />
-          </Button>
+          </Button></TooltipTrigger>
+          <TooltipContent side="bottom">{{ t(sidebarOpen ? 'app.sidebarCollapse' : 'app.sidebarExpand') }}</TooltipContent>
         </Tooltip>
       </div>
       <a href="#dashboard" :aria-label="t('app.title')" class="app-brand flex shrink-0 items-center gap-1.5 rounded-md text-sm font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="closeSidebar()">
@@ -452,27 +452,31 @@ onBeforeUnmount(() => {
         <span class="hidden sm:inline">{{ t("app.title") }}</span>
       </a>
       <span class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
-      <Tooltip :label="bootstrap.node.hostname" side="bottom">
-        <a href="#dashboard" class="shrink-0 text-xs font-semibold capitalize sm:text-sm" @click="closeSidebar()">{{ bootstrap.node.id }}</a>
+      <Tooltip>
+        <TooltipTrigger as-child><a href="#dashboard" class="shrink-0 text-xs font-semibold capitalize sm:text-sm" @click="closeSidebar()">{{ bootstrap.node.id }}</a></TooltipTrigger>
+        <TooltipContent side="bottom">{{ bootstrap.node.hostname }}</TooltipContent>
       </Tooltip>
       <span class="min-w-0 truncate text-xs text-muted-foreground sm:text-sm">{{ current.label }}</span>
       <div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
         <RealtimeStatus />
         <span class="hidden max-w-40 truncate text-xs text-muted-foreground xl:inline">{{ accountName }}</span>
-        <Tooltip :label="t('app.toggleTheme')" side="bottom">
-          <Button variant="ghost" size="icon" class="size-8" :aria-label="t('app.toggleTheme')" @click="toggleTheme">
+        <Tooltip>
+          <TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-8" :aria-label="t('app.toggleTheme')" @click="toggleTheme">
             <Sun v-if="theme === 'dark'" class="size-4" /><Moon v-else class="size-4" />
-          </Button>
+          </Button></TooltipTrigger>
+          <TooltipContent side="bottom">{{ t('app.toggleTheme') }}</TooltipContent>
         </Tooltip>
-        <Tooltip v-if="!runtimeConfig.preview" :label="t('app.switchAccount')" side="bottom">
-          <Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" @click="login(true)">
+        <Tooltip v-if="!runtimeConfig.preview">
+          <TooltipTrigger as-child><Button variant="outline" size="sm" class="gap-1.5 px-2" :aria-label="t('app.switchAccount')" @click="login(true)">
             <UserRound class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.switchAccount") }}</span>
-          </Button>
+          </Button></TooltipTrigger>
+          <TooltipContent side="bottom">{{ t('app.switchAccount') }}</TooltipContent>
         </Tooltip>
-        <Tooltip v-if="!runtimeConfig.preview" :label="t('app.signOut')" side="bottom">
-          <Button variant="ghost" size="sm" class="gap-1.5 px-2" :aria-label="t('app.signOut')" @click="logout">
+        <Tooltip v-if="!runtimeConfig.preview">
+          <TooltipTrigger as-child><Button variant="ghost" size="sm" class="gap-1.5 px-2" :aria-label="t('app.signOut')" @click="logout">
             <LogOut class="size-3.5 sm:hidden" /><span class="hidden sm:inline">{{ t("app.signOut") }}</span>
-          </Button>
+          </Button></TooltipTrigger>
+          <TooltipContent side="bottom">{{ t('app.signOut') }}</TooltipContent>
         </Tooltip>
       </div>
     </header>

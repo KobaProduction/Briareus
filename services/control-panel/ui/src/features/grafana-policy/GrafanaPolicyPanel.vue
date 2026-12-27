@@ -295,7 +295,7 @@ onMounted(() => { void reload() })
                   <div class="text-sm font-medium">{{ categoryLabel(module.category) }}</div>
                   <div class="text-xs text-muted-foreground">{{ toolCount(module.tools.length) }}</div>
                 </div>
-                <button v-if="module.tools.length" type="button" class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                <button v-if="module.tools.length" type="button" class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground ui-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   :aria-expanded="expandedModule === module.category" :disabled="locked"
                   @click="expandedModule = expandedModule === module.category ? null : module.category">
                   {{ expandedModule === module.category ? t("grafanaPolicy.hideSettings") : t("grafanaPolicy.toolSettings") }}

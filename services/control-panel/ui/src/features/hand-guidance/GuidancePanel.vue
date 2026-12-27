@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { Plus, Trash2, SlidersHorizontal, FileText } from "lucide-vue-next"
 import { settingsApi, type GuidanceEntry, type GuidanceProfile, type GuidanceUser, type GuidanceToolRow } from "@/shared/api/settings"
-import AppSelect from "@/shared/ui/AppSelect.vue"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
 import Button from "@/shared/ui/Button.vue"
 import SectionTabs from "@/shared/ui/SectionTabs.vue"
 import Switch from "@/shared/ui/Switch.vue"
@@ -277,7 +277,14 @@ onMounted(() => { void load(); void loadDefaultLimit() })
               <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-sm font-medium">{{ tool }}</h3><span class="text-xs text-muted-foreground">{{ tab === 'base' ? label('base') : label('user') }}</span></div>
 
               <p v-if="profile.developer.description" class="mt-2 text-xs text-muted-foreground">{{ profile.developer.description }}</p>
-              <AppSelect v-if="operations.length > 1" class="mt-3" :model-value="operation || '*'" :options="operations" :ariaLabel="label('operation')" :disabled="busy || hasUnsavedChanges" @update:model-value="select($event, true)" />
+              <Select v-if="operations.length > 1" :model-value="operation || '*'" @update:model-value="select(String($event), true)" :disabled="busy || hasUnsavedChanges">
+                <SelectTrigger id="guidance-operation" :aria-label="label('operation')" class="mt-3 w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectItem v-for="option in operations" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+                </SelectContent>
+              </Select>
               <div v-if="scope === 'help-tools'" class="mt-3 flex flex-wrap items-end gap-2"><label class="text-xs font-medium">{{ label('sharedLimit') }}<NumberInput :value="limitDraft" :min="1" :max="1000000" :disabled="busy" @update:value="limitDraft = $event ?? 0" /></label><Button size="sm" variant="outline" :disabled="busy || !limitValid || limitDraft === limitPersisted" @click="saveLimit">{{ label('saveLimit') }}</Button></div>
               <div v-for="(entry, index) in draft" v-show="entry.kind === entryKind" :key="index" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2"><Switch v-model="entry.enabled" :disabled="busy" /><TextInput v-model="entry.name" class="min-w-32 flex-1" :disabled="busy" /><Button size="sm" variant="outline" @click="editing = index">{{ label('editMarkdown') }}</Button><Button size="icon" variant="ghost" :disabled="busy" @click="draft.splice(index, 1)"><Trash2 class="size-4" /></Button></div>
               <Button size="sm" variant="outline" class="mt-3" :disabled="busy || draft.length >= 8" @click="draft.push({ name: `${entryKind}-${draft.length + 1}`, kind: entryKind, text: '', enabled: true })"><Plus class="mr-1 size-4" />{{ label('add') }}</Button>

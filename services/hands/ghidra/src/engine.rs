@@ -1,4 +1,5 @@
 //! Direct HTTP contract of the Ghidra engine. No Python MCP transport.
+mod operations;
 use std::{collections::BTreeMap, time::Duration};
 
 use reqwest::{Client, Method, Url, header};
@@ -10,6 +11,8 @@ const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("Queue: {}", .0.replace('_', " "))]
+    Queue(&'static str),
     #[error("Invalid engine configuration")]
     Configuration,
     #[error("Invalid native endpoint or arguments: {0}")]
@@ -24,6 +27,27 @@ pub enum EngineError {
     TransferIncomplete(String),
     #[error("Invalid engine response")]
     InvalidResponse,
+}
+
+impl EngineError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Queue(code) => code,
+            Self::Invalid(_) => "invalid_argument",
+            Self::CallerRejected(_) => "caller_rejected",
+            Self::Rejected(_) => "engine_rejected",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::TransferIncomplete(_) => "transfer_incomplete",
+            Self::Configuration => "configuration",
+            Self::InvalidResponse => "invalid_response",
+        }
+    }
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Queue("queue_full" | "queue_timeout" | "shutting_down")
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -361,26 +385,20 @@ impl Engine {
     }
 
     pub(crate) async fn request_value(&self, call: NativeCall<'_>) -> Result<Value, EngineError> {
-        call.validate()?;
-        let pid = self.begin_fenced_request(&call.method, call.path)?;
-        let result = self.request_unfenced(call).await;
-        // Missing or failed response leaves the durable fence set; never replay.
-        if result.is_ok() {
-            self.complete_fenced_request(pid)?;
-        }
-        result
+        self.tracked_request(call, uuid::Uuid::new_v4(), None).await
     }
 
     fn begin_fenced_request(
         &self,
         method: &Method,
         path: &str,
+        id: uuid::Uuid,
     ) -> Result<Option<u32>, EngineError> {
         self.fence
             .as_ref()
             .map(|fence| {
                 fence
-                    .begin(method.as_str(), path)
+                    .begin(method.as_str(), path, id)
                     .map_err(|_| EngineError::OutcomeUnknown)
             })
             .transpose()

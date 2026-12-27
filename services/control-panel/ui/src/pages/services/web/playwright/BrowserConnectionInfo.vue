@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { computed } from "vue"
 import { Info, LockKeyhole, LockKeyholeOpen, LoaderCircle } from "lucide-vue-next"
 import { PopoverRoot, PopoverAnchor, PopoverTrigger, PopoverPortal, PopoverContent } from "reka-ui"
 import { useI18n } from "vue-i18n"
-import Tooltip from "@/shared/ui/Tooltip.vue"
 import type { BrowserConnectionDetails } from "@/shared/api/browser-contracts"
 
 const props = defineProps<{
@@ -42,16 +42,17 @@ const rows = computed(() => {
          Anchor the Popover outside Tooltip's context, keeping one button. -->
     <PopoverAnchor as-child>
       <span class="mr-1 inline-flex shrink-0">
-        <Tooltip :label="schemeLabel" side="bottom" :disabled="open">
-          <PopoverTrigger as-child>
-            <button type="button" class="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        <Tooltip :disabled="open">
+          <TooltipTrigger as-child><PopoverTrigger as-child>
+            <button type="button" class="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground ui-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               :class="scheme === 'http' && 'text-amber-600 dark:text-amber-400'"
               :aria-label="schemeLabel" data-browser-connection-scheme :data-scheme="scheme">
               <LockKeyhole v-if="scheme === 'https'" class="size-3.5" />
               <LockKeyholeOpen v-else-if="scheme === 'http'" class="size-3.5" />
               <Info v-else class="size-3.5" />
             </button>
-          </PopoverTrigger>
+          </PopoverTrigger></TooltipTrigger>
+          <TooltipContent side="bottom">{{ schemeLabel }}</TooltipContent>
         </Tooltip>
       </span>
     </PopoverAnchor>

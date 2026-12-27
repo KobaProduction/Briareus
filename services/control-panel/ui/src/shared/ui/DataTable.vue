@@ -25,6 +25,8 @@ const props = withDefaults(defineProps<{
   rowIndexOffset?: number
   loading?: boolean
   rowKey?: string | ((record: any) => string)
+  pageLimit?: number
+  responsive?: boolean
   pagination?: false | Record<string, unknown>
   virtual?: boolean
   scrollY?: number
@@ -66,7 +68,12 @@ const tableColumns = computed(() =>
 
 const data = computed<any[]>(() => props.dataSource as any[])
 const table = useTable({ features, columns: tableColumns, data } as any) as any
-const rows = computed<any[]>(() => table.getRowModel().rows as any[])
+// Slice only after TanStack has sorted the entire filtered result.
+const rows = computed(() => {
+  const sorted = table.getRowModel().rows as any[]
+  const offset = props.rowIndexOffset ?? 0
+  return props.pageLimit ? sorted.slice(offset, offset + props.pageLimit) : sorted
+})
 const rowHeight = computed(() => props.dense || uiPreferences.density.value === "compact" ? 32 : 40)
 // The scroll canvas must cover every grid track, not just the viewport.
 // Otherwise fixed-width columns overflow the header/row background at the
@@ -121,6 +128,7 @@ function columnSortAria(columnId: string, sortable: boolean): "ascending" | "des
 
 function toggleSort(columnId: string): void {
   if (props.externalSort !== undefined) { emit("sortHeader", columnId); return }
+  emit("sortHeader", columnId)
   const column = table.getColumn(columnId)
   if (column?.getCanSort()) column.toggleSorting()
 }
@@ -152,7 +160,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
 <template>
   <div
     class="overflow-hidden bg-card"
-    :class="[framed && 'rounded-xl border border-border/70 shadow-[0_1px_2px_rgb(0_0_0_/_0.03)]', fillHeight && 'flex min-h-0 flex-col']"
+    :class="[responsive && !virtual && 'responsive-table', framed && 'rounded-xl border border-border/70 shadow-[0_1px_2px_rgb(0_0_0_/_0.03)]', fillHeight && 'flex min-h-0 flex-col']"
   >
     <div
       ref="scrollElement"
@@ -220,7 +228,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
             :key="String(virtualRow.key)"
             role="row"
             :aria-rowindex="(rowIndexOffset ?? 0) + virtualRow.index + 2"
-            class="transition-colors [&>div]:overflow-hidden absolute left-0 grid w-full border-b border-border/40 text-[12px] hover:bg-accent/45"
+            class="transition-colors [&>div]:overflow-hidden absolute left-0 grid w-full border-b border-border/40 text-[12px] ui-row-hover"
             :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
             :tabindex="clickable ? 0 : undefined"
             @keydown="onRowKey($event, rowRecord(virtualRow.index))"
@@ -259,7 +267,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
           :key="originalKey(row.original, rowIndex)"
           role="row"
           :aria-rowindex="(rowIndexOffset ?? 0) + rowIndex + 2"
-          class="transition-colors [&>div]:overflow-hidden grid border-b border-border/40 text-[12px] last:border-b-0 hover:bg-accent/45"
+          class="transition-colors [&>div]:overflow-hidden grid border-b border-border/40 text-[12px] last:border-b-0 ui-row-hover"
           :class="clickable && 'cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2'"
           :tabindex="clickable ? 0 : undefined"
           @keydown="onRowKey($event, row.original)"
@@ -271,6 +279,7 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
             :key="column.key ?? column.dataIndex ?? columnIndex"
             role="cell"
             :aria-colindex="columnIndex + 1"
+            :data-label="responsive && columnIndex && column.key !== 'actions' ? column.title : undefined"
             class="flex min-w-0 items-center"
             :class="[dense ? 'px-2' : 'px-3', column.align === 'right' && 'justify-end text-right', column.align === 'center' && 'justify-center text-center']"
           >
@@ -293,3 +302,46 @@ function onRowKey(event: KeyboardEvent, record: unknown): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.responsive-table { container-type: inline-size; }
+@container (max-width: 600px) {
+  .responsive-table [role="table"] > :is([role="rowgroup"], .ts-table-head) {
+    min-width: 0 !important;
+  }
+  .responsive-table .ts-table-head {
+    display: flex;
+    flex-wrap: wrap;
+    padding-inline: .5rem;
+  }
+  .responsive-table [role="columnheader"] { padding-inline: .35rem; }
+  .responsive-table [role="columnheader"]:not(:has(button)) { display: none; }
+  .responsive-table [role="rowgroup"] {
+    display: grid;
+    gap: .5rem;
+    padding: .5rem;
+    background: var(--background);
+  }
+  .responsive-table [role="rowgroup"] > [role="row"] {
+    display: flex;
+    flex-direction: column;
+    gap: .375rem;
+    min-width: 0;
+    padding: .625rem .75rem;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: .625rem;
+  }
+  .responsive-table [role="cell"] { padding: 0; justify-content: space-between; }
+  .responsive-table [role="cell"][data-label]::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    margin-right: .25rem;
+  }
+  .responsive-table [role="cell"]:last-child:not(:first-child):not([data-label]) {
+    justify-content: flex-end;
+    border-top: 1px solid var(--border);
+    padding-top: .375rem;
+  }
+}
+</style>

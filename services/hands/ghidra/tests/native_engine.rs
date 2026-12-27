@@ -223,20 +223,18 @@ fn pending_native_read(
 }
 
 async fn assert_pending_request_excludes_concurrent_read(pool: &ProjectPool, project: &str) {
-    let result = pool
-        .call(
-            project,
-            ProjectCall {
-                method: Method::GET,
-                path: "/list_functions",
-                query: &BTreeMap::new(),
-                body: None,
-                timeout: Duration::from_secs(1),
-            },
-        )
-        .await;
-    assert!(matches!(result, Err(EngineError::CallerRejected(_))));
+    let waiting = pending_native_read(pool.clone(), project.into());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while pool.session_info(project).await.unwrap()["queued"] != 1 {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(pool.session_info(project).await.unwrap()["running"], true);
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    assert_eq!(pool.session_info(project).await.unwrap()["queued"], 0);
 }
 
 async fn assert_cancelled_request_quarantines_worker(
