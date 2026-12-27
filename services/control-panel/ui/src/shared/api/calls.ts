@@ -27,7 +27,23 @@ export type { GatewayCallDetail } from "./gateway-detail"
 import { validDetail, type GatewayCallDetail } from "./gateway-detail"
 import { validActors, type NodeCallActors } from "./gateway-actors"
 
+export interface MetricRow {
+  timeline: 0 | 1
+  slot: number
+  hand: string
+  tool: string
+  amount: number
+  failures: number
+  mean_ms: number
+  peak_p95_ms: number
+}
+export interface CallMetrics { days: number; step: number; as_of: number; rows: MetricRow[] }
+
 export const gatewayCallsApi = {
+  search: (params: URLSearchParams, signal: AbortSignal): Promise<GatewayRecentPage> =>
+    request("/api/calls/gateway/search?" + params, { signal, cache: "no-store" }, { notifyErrors: false }),
+  metrics: (days: number, signal: AbortSignal): Promise<CallMetrics> =>
+    request("/api/calls/gateway/metrics?days=" + days, { signal, cache: "no-store" }, { notifyErrors: false }),
   actors: async (ids: number[], signal: AbortSignal): Promise<NodeCallActors> => {
     if (!ids.length || ids.length > 100 || !ids.every(id => Number.isSafeInteger(id) && id >= 0)) throw new Error("Invalid call IDs")
     const data = await request<unknown>("/api/calls/gateway/actors?ids=" + ids.join(","), { signal, cache: "no-store" }, { notifyErrors: false })

@@ -59,6 +59,11 @@ async fn change(
     notification: PublishedMutation,
 ) -> Result<Json<Value>, ApiError> {
     let result = object(s.hands.call(owner, tool, args).await?)?;
+    if notification.event.starts_with("analysis.project.")
+        || notification.event.starts_with("analysis.worker.")
+    {
+        crate::runtime_reconciliation::OVERVIEW_CHANGED.notify_one();
+    }
     s.publish(notification.topic, notification.event, result.clone())
         .await;
     Ok(Json(result))

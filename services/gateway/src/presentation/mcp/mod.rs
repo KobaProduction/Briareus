@@ -8,7 +8,9 @@ mod detail_projection;
 #[cfg(test)]
 mod detail_tests;
 mod journal;
+pub(crate) use journal::search::Search;
 mod journal_actor;
+mod metrics;
 mod result_stream;
 mod session;
 use crate::{
@@ -239,6 +241,8 @@ pub struct McpGateway {
     in_flight: Arc<Semaphore>,
     audit_telemetry: GatewayTelemetry,
     audit_journal: AuditJournal,
+    history_reads: Arc<Semaphore>,
+    metrics_reader: Option<Arc<metrics::Reader>>,
     details: detail::DetailStore,
     guidance: Option<(Arc<str>, Arc<str>)>,
 }
@@ -663,6 +667,8 @@ impl McpGateway {
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             audit_telemetry: GatewayTelemetry::default(),
             audit_journal,
+            history_reads: Arc::new(Semaphore::new(2)),
+            metrics_reader: None,
             details: Default::default(),
             guidance: None,
         })
@@ -691,12 +697,13 @@ impl McpGateway {
     }
 
     pub(crate) fn with_clickhouse(
-        self,
+        mut self,
         config: Option<crate::config::ClickHouseConfig>,
         root: &std::path::Path,
     ) -> anyhow::Result<Self> {
         if let Some(config) = config {
             let notify = self.audit_journal.watch_changes()?;
+            self.metrics_reader = Some(Arc::new(metrics::Reader::new(&config)));
             clickhouse::start(self.audit_journal.clone(), notify, config, root.to_owned());
         }
         Ok(self)

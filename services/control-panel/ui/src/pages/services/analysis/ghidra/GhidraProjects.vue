@@ -3,9 +3,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { confirmAction } from "@/shared/ui/confirmation"
 import GhidraProgramWorkbench from "./GhidraProgramWorkbench.vue"
 import GhidraQueue from "./GhidraQueue.vue"
-import { computed, onMounted, ref } from "vue"
+import { computed, ref } from "vue"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
-import { Plus, RefreshCw } from "lucide-vue-next"
+import { useOverview } from "./overview"
+import { Plus } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import {
   controlPanelApi,
@@ -21,8 +22,8 @@ import PageHeader from "@/shared/ui/PageHeader.vue"
 const { t } = useI18n()
 const queueProject = ref("")
 const state = ref<AnalysisState | null>(null),
-  loading = ref(false),
-  error = ref(""),
+  loading = computed(() => !state.value && !stale.value),
+  error = computed(() => failed.value ? t("analysis.loadFailed") : ""),
   createOpen = ref(false),
   projectName = ref(""),
   parentDir = ref(""),
@@ -81,13 +82,7 @@ async function closeProject(): Promise<void> {
 function showCreate(): void { if (!creating.value) { createError.value = ""; createOpen.value = true } }
 function closeCreate(): void { if (!creating.value) { createOpen.value = false; createError.value = "" } }
 
-async function load() {
-  loading.value = true
-  error.value = ""
-  try { state.value = await controlPanelApi.analysis() }
-  catch (caught) { error.value = caught instanceof Error ? caught.message : t("analysis.loadFailed") }
-  finally { loading.value = false }
-}
+const { stale, failed, reload: load } = useOverview(next => { state.value = next })
 async function createProject() {
   if (creating.value || !projectName.value.trim()) return
   creating.value = true
@@ -154,20 +149,19 @@ async function loadCoverage(program: unknown, full: boolean) {
     full,
   )
 }
-onMounted(load)
+
 </script>
 <template>
   <div class="space-y-6">
     <PageHeader
       :title="t('nav.analysis')"
       :description="t('analysis.description')"
-      ><Button variant="outline" size="sm" @click="load"
-        ><RefreshCw class="mr-2 size-4" />{{ t("common.refresh") }}</Button
       ><Button size="sm" @click="showCreate"
         ><Plus class="mr-2 size-4" />{{ t("analysis.newProject") }}</Button
       ></PageHeader
     >
-    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
+    <p v-if="stale && !failed" role="status" class="text-sm text-amber-700 dark:text-amber-400">{{ t("ghLive.stale") }}</p>
+    <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }} <Button size="sm" variant="outline" @click="load">{{ t("common.retry") }}</Button></p>
     <p v-if="detailError" role="alert" class="text-sm text-destructive">{{ detailError }}</p>
     <div class="space-y-3">
       <h2 class="text-sm font-semibold">{{ t("analysis.projects") }}</h2>

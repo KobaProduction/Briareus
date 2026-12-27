@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { confirmAction } from "@/shared/ui/confirmation"
+import { useOverview } from "./overview"
+import { workerState } from "./overview-state"
 import { onMounted, reactive, ref } from "vue"
 import NumberInput from "@/shared/ui/NumberInput.vue"
 import { useI18n } from "vue-i18n"
@@ -48,29 +50,18 @@ async function saveJobCapacity(): Promise<void> {
 function updateGhidraHeap(index: number, value: unknown): void {
   ghidraHeaps[index] = typeof value === "number" ? value : null
 }
-async function loadGhidra(): Promise<void> {
-  ghidraError.value = ""
-  try {
-    const result = await controlPanelApi.analysisWorkers()
-    void loadJobCapacity().catch(() => { jobCapacity.value = null })
-    ghidraWorkers.value = result.workers
-    await Promise.all(
-      result.workers.map(async (worker) => {
-        const index = Number(worker.worker_index)
-        try {
-          ghidraHeaps[index] = (
-            await controlPanelApi.workerHeap(index)
-          ).configured_max_heap_mb
-        } catch {
-          ghidraHeaps[index] = null
-        }
-      }),
-    )
-  } catch (caught) {
-    ghidraError.value =
-      caught instanceof Error ? caught.message : String(caught)
+const { stale, failed, reload } = useOverview(({ overview }) => {
+  if (!Array.isArray(overview.workers)) return
+  ghidraWorkers.value = overview.workers
+  for (const worker of ghidraWorkers.value) {
+    const index = Number(worker.worker_index)
+    if (!Number.isSafeInteger(index) || index in ghidraHeaps) continue
+    ghidraHeaps[index] = null
+    void controlPanelApi.workerHeap(index).then(result => {
+      if (ghidraHeaps[index] === null) ghidraHeaps[index] = result.configured_max_heap_mb
+    }).catch(() => { delete ghidraHeaps[index] })
   }
-}
+})
 async function runGhidra(
   index: number,
   action: "clear" | "heap" | "stop" | "start" | "restart",
@@ -96,7 +87,7 @@ async function runGhidra(
       if (action === "stop") await controlPanelApi.hardStopWorker(index)
       if (action === "start") await controlPanelApi.startWorker(index)
       if (action === "restart") await controlPanelApi.recoverAnalysisWorker(index)
-      await loadGhidra()
+      await reload()
       notifications.success(String(t("notifications.saved")))
     } finally {
       ghidraBusy.value = null
@@ -117,7 +108,7 @@ async function runGhidra(
   }
 }
 onMounted(() => {
-  void loadGhidra()
+  void loadJobCapacity().catch(() => { jobCapacity.value = null })
 })
 </script>
 <template>
@@ -130,10 +121,10 @@ onMounted(() => {
       {{ ghidraError }}
     </p>
     <div class="border-b border-border py-3 text-sm">
-      <h3 class="font-semibold">{{ t("services.ghidraWorkers") }} · {{ t("services.ghidraJobRetention") }}</h3>
+      <h3 class="font-semibold">{{ t("services.ghidraJobRetention") }}</h3>
       <p v-if="jobCapacity" class="text-xs text-muted-foreground">
-        {{ jobCapacity.retained_record_count }} retained / {{ jobCapacity.identity_count }} identities ·
-        {{ Math.ceil(jobCapacity.retained_output_budget_reserved_bytes / (1024 * 1024)) }} MiB reserved
+        {{ t("ghLive.capacity", { retained: jobCapacity.retained_record_count ?? "—", identities: jobCapacity.identity_count ?? "—",
+          memory: Number.isFinite(jobCapacity.retained_output_budget_reserved_bytes) ? Math.ceil(jobCapacity.retained_output_budget_reserved_bytes / (1024 * 1024)) : "—" }) }}
       </p>
       <div class="mt-2 flex flex-wrap items-end gap-3">
         <label class="text-xs">{{ t("services.ghidraRetainedJobs") }}
@@ -150,11 +141,7 @@ onMounted(() => {
       </div>
       <p class="mt-2 text-xs text-muted-foreground">{{ t("services.ghidraJobSafety") }}</p>
     </div>
-    <div class="py-3">
-      <Button variant="outline" size="sm" @click="loadGhidra">{{
-        t("common.refresh")
-      }}</Button>
-    </div>
+    <p v-if="stale" role="status" class="my-3 text-sm text-amber-700 dark:text-amber-400">{{ t("ghLive.stale") }} <Button v-if="failed" size="sm" variant="outline" @click="reload">{{ t("common.retry") }}</Button></p>
     <div
       v-for="worker in ghidraWorkers"
       :key="Number(worker.worker_index)"
@@ -163,13 +150,12 @@ onMounted(() => {
       <span
         ><b>{{ t("analysis.worker") }} {{ worker.worker_index }}</b
         ><small class="mt-1 block font-normal text-muted-foreground"
-          >{{
-            worker.error ||
-            (worker.enabled === false
-              ? t("common.disabled")
-              : t("services.active"))
-          }}
-          · {{ worker.project_name || t("services.noProject") }}</small
+          :class="{ 'text-destructive': ['uncertain','recovery'].includes(workerState(worker)) }"
+          >{{ t(worker.enabled === true ? "ghLive.enabled" : "common.disabled") }}
+          · {{ t('ghLive.' + workerState(worker)) }}
+          · {{ worker.project_name || t("services.noProject") }}
+          · {{ t("ghLive.queued", { count: worker.queued ?? "—" }) }}
+          <span v-if="worker.error_code" class="block">{{ worker.error_code }}</span></small
         ></span
       >
       <div class="flex flex-wrap items-center gap-2">

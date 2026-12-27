@@ -107,6 +107,47 @@ async fn events(state: &AppState, request: &Request<()>) -> Response {
     })
 }
 
+const SEARCH: &str = "/internal/audit/v1/search";
+const METRICS: &str = "/internal/audit/v1/metrics";
+const RECENT: &str = "/internal/audit/v1/recent";
+const EVENTS: &str = "/internal/audit/v1/events";
+
+pub(super) fn handles(path: &str) -> bool {
+    matches!(path, SEARCH | METRICS | RECENT | EVENTS)
+}
+
+fn period(request: &Request<()>) -> Option<u32> {
+    let params = query(request, &["days"]).ok()?;
+    params
+        .get("days")?
+        .parse()
+        .ok()
+        .filter(|d| matches!(d, 1 | 7 | 30))
+}
+
+fn filters(request: &Request<()>) -> Option<crate::presentation::mcp::Search> {
+    use crate::presentation::mcp::Search;
+    Search::parse(query(request, Search::KEYS).ok()?).ok()
+}
+
+async fn history(state: &AppState, request: &Request<()>) -> Response {
+    let result = if request.uri().path() == METRICS {
+        let Some(days) = period(request) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        state.mcp.call_metrics(days).await
+    } else {
+        let Some(search) = filters(request) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        state.mcp.search_calls(search).await
+    };
+    no_store(match result {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(()) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    })
+}
+
 pub(super) async fn route(state: &AppState, request: Request<Body>) -> Response {
     // Audit reads only headers, path and query; drop any request body before awaits.
     let request = request.map(|_| ());
@@ -120,8 +161,9 @@ pub(super) async fn route(state: &AppState, request: Request<Body>) -> Response 
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     match request.uri().path() {
-        "/internal/audit/v1/recent" => recent(state, &request).await,
-        "/internal/audit/v1/events" => events(state, &request).await,
+        SEARCH | METRICS => history(state, &request).await,
+        RECENT => recent(state, &request).await,
+        EVENTS => events(state, &request).await,
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -129,6 +171,26 @@ pub(super) async fn route(state: &AppState, request: Request<Body>) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_whitelists_metadata_and_ranges() {
+        for args in [
+            "account=test",
+            "sql=1",
+            "tool=a&tool=b",
+            "max=NaN",
+            "from=8&to=7",
+            "min=-1",
+            "min=3&max=2",
+            "status=wrong",
+        ] {
+            let req = Request::builder()
+                .uri(format!("/internal/audit/v1/search?{args}"))
+                .body(())
+                .unwrap();
+            assert!(filters(&req).is_none());
+        }
+    }
 
     #[test]
     fn audit_query_rejects_duplicate_and_unknown_keys() {

@@ -264,6 +264,21 @@ impl GatewayIdentity {
         self.audit_json(target).await
     }
 
+    pub(crate) async fn call_history(
+        &self,
+        metrics: bool,
+        params: &std::collections::BTreeMap<String, String>,
+    ) -> Result<serde_json::Value, IdentityError> {
+        let path = if metrics {
+            "/internal/audit/v1/metrics"
+        } else {
+            "/internal/audit/v1/search"
+        };
+        let mut target = self.audit_url(path)?;
+        target.query_pairs_mut().extend_pairs(params);
+        self.audit_json(target).await
+    }
+
     fn valid_audit_page(data: &serde_json::Value, cursor: u64) -> bool {
         data["version"] == 1
             && data["cursor"] == cursor
@@ -508,6 +523,15 @@ mod tests {
         }
         Json(json!({"version":1,"records":[],"limit":100,"scan_limited":false})).into_response()
     }
+    async fn history(
+        headers: HeaderMap,
+        Query(args): Query<std::collections::BTreeMap<String, String>>,
+    ) -> Response {
+        assert_eq!(headers[header::HOST], HOST);
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer internal-fixture");
+        Json(json!(args)).into_response()
+    }
+
     async fn call_detail(
         headers: HeaderMap,
         Query(args): Query<std::collections::BTreeMap<String, String>>,
@@ -533,6 +557,8 @@ mod tests {
             .route(VERIFY, post(verify))
             .route(AUDIT, get(audit))
             .route(AUDIT_RECENT, get(recent))
+            .route("/internal/audit/v1/search", get(history))
+            .route("/internal/audit/v1/metrics", get(history))
             .route("/internal/audit/v1/detail", post(call_detail))
             .with_state(state.clone());
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -677,6 +703,13 @@ mod tests {
         )));
         let (client, server) = gateway_fixture(&state).await;
         assert_gateway_recent_audit(&client).await;
+        for (metrics, key, value) in [(true, "days", "30"), (false, "tool", "worker_status")] {
+            let parameters = [(key.to_string(), value.to_string())].into();
+            assert_eq!(
+                client.call_history(metrics, &parameters).await.unwrap()[key],
+                value
+            );
+        }
         assert_gateway_audit_page(&client).await;
         assert_gateway_identity_denials(&client).await;
         assert_gateway_origin_pin(&client, &state).await;

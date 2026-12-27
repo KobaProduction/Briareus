@@ -15,8 +15,71 @@ pub(super) fn routes() -> Router<AdminState> {
     Router::new()
         .route("/admin/api/calls/gateway", get(gateway_calls))
         .route("/admin/api/calls/gateway/recent", get(gateway_recent_calls))
+        .route("/admin/api/calls/gateway/search", get(search))
+        .route("/admin/api/calls/gateway/metrics", get(metrics))
         .route("/admin/api/calls/gateway/detail", get(gateway_call_detail))
         .route("/admin/api/calls/gateway/actors", get(gateway_call_actors))
+}
+
+type Parameters = std::collections::BTreeMap<String, String>;
+
+fn valid_filter(k: &str, v: &str) -> bool {
+    match k {
+        "from" | "to" | "before" => v.parse::<u64>().is_ok(),
+        "min" | "max" => v.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.),
+        "status" => matches!(
+            v,
+            "processing" | "interrupted" | "failed" | "succeeded" | "audit_failure"
+        ),
+        "service" | "tool" => {
+            !v.is_empty()
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        }
+        _ => false,
+    }
+}
+
+fn reversed<T: std::str::FromStr + PartialOrd>(params: &Parameters, k: &str, end: &str) -> bool {
+    let parse = |key: &str| params.get(key).and_then(|v| v.parse::<T>().ok());
+    parse(k).zip(parse(end)).is_some_and(|(a, b)| a > b)
+}
+
+async fn search(
+    State(s): State<AdminState>,
+    Query(params): Query<Parameters>,
+) -> Result<Json<Value>, ApiError> {
+    if !params.iter().all(|(k, v)| valid_filter(k, v))
+        || reversed::<u64>(&params, "from", "to")
+        || reversed::<f64>(&params, "min", "max")
+    {
+        return Err(ApiError::bad("invalid audit filter"));
+    }
+    s.identity
+        .call_history(false, &params)
+        .await
+        .map(Json)
+        .map_err(|_| ApiError::unavailable())
+}
+
+async fn metrics(
+    State(s): State<AdminState>,
+    Query(params): Query<Parameters>,
+) -> Result<Json<Value>, ApiError> {
+    if params.len() != 1
+        || !matches!(
+            params.get("days").map(String::as_str),
+            Some("1" | "7" | "30")
+        )
+    {
+        return Err(ApiError::bad("invalid metrics period"));
+    }
+    s.identity
+        .call_history(true, &params)
+        .await
+        .map(Json)
+        .map_err(|_| ApiError::unavailable())
 }
 
 #[derive(Deserialize)]

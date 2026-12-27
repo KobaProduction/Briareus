@@ -186,7 +186,7 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request<Body>) -> R
         "/internal/audit/v1/detail" | "/internal/audit/v1/actors" => {
             return call_detail::route(&state, request).await;
         }
-        "/internal/audit/v1/recent" | "/internal/audit/v1/events" => {
+        path if audit::handles(path) => {
             return audit::route(&state, request).await;
         }
         _ => {}

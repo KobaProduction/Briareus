@@ -1,6 +1,7 @@
 //! Gateway-owned, append-only invocation history. A synchronized admission
 //! precedes dispatch; a missing completion after disconnect/crash means unknown.
 //! No caller payloads, response bodies, credentials or MCP session IDs are stored.
+pub(crate) mod search;
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
@@ -49,6 +50,7 @@ struct JournalFile {
 }
 #[derive(Clone)]
 struct IndexedCall {
+    fields: search::Fields,
     started_at: u64,
     completed_at: Option<u64>,
     tool: Option<String>,
@@ -85,6 +87,7 @@ fn replay_started(calls: &mut Vec<IndexedCall>, record: &Value, offset: u64) {
         return;
     }
     calls.push(IndexedCall {
+        fields: search::Fields::started(record, false),
         started_at: offset,
         completed_at: None,
         tool: None,
@@ -106,6 +109,7 @@ fn replay_existing(calls: &mut [IndexedCall], record: &Value, offset: u64) {
         calls[index].tool = Some(name.to_owned());
     }
     if record["event"] == "completed" {
+        calls[index].fields.finish(record);
         calls[index].completed_at = Some(offset);
         calls[index].active = false;
     }
@@ -319,6 +323,7 @@ fn append_started(inner: &mut JournalFile, mut value: Value) -> Result<u64, Jour
     inner.append(&data)?;
     inner.authors.learn(&value);
     inner.calls.push(IndexedCall {
+        fields: search::Fields::started(&value, true),
         started_at: id,
         completed_at: None,
         tool: None,
@@ -785,7 +790,10 @@ fn append_terminal_record(
     let Some(index) = terminal_index(inner, id)? else {
         return Ok(());
     };
+    let mut fields = inner.calls[index].fields.clone();
+    fields.finish(&value);
     let offset = append_terminal_bytes(inner, value, kind)?;
+    inner.calls[index].fields = fields;
     finalize_terminal_index(inner, index, offset, tool_name);
     if let Some(notify) = &inner.sink_notify {
         notify.notify_one();
@@ -1068,6 +1076,47 @@ mod tests {
             "interrupted"
         );
         drop(journal);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    fn failure_query() -> search::Search {
+        search::Search::parse(
+            [
+                ("status".into(), "failed".into()),
+                ("service".into(), "ghidra".into()),
+                ("tool".into(), "worker_status".into()),
+                ("min".into(), "0".into()),
+            ]
+            .into(),
+        )
+        .unwrap()
+    }
+    fn assert_search_cursor(reopened: &AuditJournal) {
+        let first = reopened.search_index(Default::default()).unwrap();
+        let before = first["next_before"].to_string();
+        let second = reopened
+            .search_index(search::Search::parse([("before".into(), before)].into()).unwrap())
+            .unwrap();
+        assert_eq!(second["records"].as_array().unwrap().len(), 2);
+        assert_eq!(second["has_more"], false);
+    }
+    #[tokio::test]
+    async fn history_search_survives_replay_and_skips_unrelated_pages() {
+        let path = temp();
+        let journal = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        write_ghidra_failure(&journal).await;
+        for _ in 0..101 {
+            write_server_success(&journal).await;
+        }
+        let page = journal.search_index(failure_query()).unwrap();
+        assert_eq!(page["records"].as_array().unwrap().len(), 1);
+        assert_eq!(page["records"][0]["id"], 0);
+        assert!(!page.to_string().contains("fixture-user"));
+        drop(journal);
+        let reopened = AuditJournal::open(&path, MAX_BYTES).unwrap();
+        assert_eq!(page, reopened.search_index(failure_query()).unwrap());
+        assert_search_cursor(&reopened);
+        drop(reopened);
         fs::remove_dir_all(path).unwrap();
     }
 

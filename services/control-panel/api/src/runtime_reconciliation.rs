@@ -145,52 +145,80 @@ async fn claim_due_snapshot(state: &AdminState, key: &str, threshold_seconds: i6
         .is_ok_and(|claimed| claimed)
 }
 
-async fn save_overview(state: &AdminState, value: Value) {
-    let revision = value.get("queue_revision").cloned();
-    let previous = state
-        .snapshots
-        .view(OVERVIEW)
-        .await
-        .ok()
-        .and_then(|(v, _)| v.get("queue_revision").cloned());
-    if state.snapshots.success(OVERVIEW, value).await.is_ok()
-        && revision.is_some()
-        && revision != previous
-    {
+pub(crate) static OVERVIEW_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+fn changed_rows(old: &Value, new: &Value) -> bool {
+    ["projects", "workers"]
+        .iter()
+        .any(|key| old[key] != new[key])
+}
+
+async fn notify_overview(state: &AdminState) {
+    state
+        .publish("management.events", "analysis.overview.changed", json!({}))
+        .await;
+}
+
+async fn save_overview(state: &AdminState, value: Value) -> bool {
+    let (old, meta) = state.snapshots.view(OVERVIEW).await.unwrap_or_default();
+    let rows = changed_rows(&old, &value)
+        || meta["stale"] == true
+        || meta["error_type"].as_str().is_some_and(|s| !s.is_empty());
+    let jobs =
+        value.get("queue_revision").is_some() && value["queue_revision"] != old["queue_revision"];
+    if state.snapshots.success(OVERVIEW, value).await.is_err() {
+        return false;
+    }
+    if rows {
+        notify_overview(state).await;
+    }
+    if jobs {
         state
             .publish("management.events", "analysis.jobs.changed", json!({}))
             .await;
     }
+    true
 }
+
 async fn update_ghidra_overview_snapshot(state: &AdminState) {
-    match snapshots::overview(&state.hands).await {
-        Ok(value) => save_overview(state, value).await,
-        Err(_) => {
-            let _ = state.snapshots.error(OVERVIEW).await;
-        }
+    if let Ok(value) = snapshots::overview(&state.hands).await
+        && save_overview(state, value).await
+    {
+        return;
     }
+    let _ = state.snapshots.error(OVERVIEW).await;
+    notify_overview(state).await;
 }
 
 async fn refresh_ghidra_overview_once(state: &AdminState) {
     if !state.hands.connected("ghidra").await {
+        if let Ok((_, meta)) = state.snapshots.view(OVERVIEW).await
+            && meta["status"] == "ready"
+            && meta["stale"] == true
+            && state.snapshots.error(OVERVIEW).await.is_ok()
+        {
+            notify_overview(state).await;
+        }
         return;
     }
-    if !claim_due_snapshot(
-        state,
-        OVERVIEW,
-        i64::from(GHIDRA_OVERVIEW_FRESHNESS_SECONDS) - 10,
-    )
-    .await
-    {
-        return;
+    let interval = i64::from(GHIDRA_OVERVIEW_FRESHNESS_SECONDS) - 10;
+    if claim_due_snapshot(state, OVERVIEW, interval).await {
+        update_ghidra_overview_snapshot(state).await;
     }
-    update_ghidra_overview_snapshot(state).await;
 }
 
 async fn refresh_ghidra_overview(state: AdminState) {
     loop {
         refresh_ghidra_overview_once(&state).await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+            _ = OVERVIEW_CHANGED.notified() => {
+                // One reader processes both periodic reconciliation and coalesced writes.
+                if claim_due_snapshot(&state, OVERVIEW, 0).await {
+                    update_ghidra_overview_snapshot(&state).await;
+                }
+            }
+        }
     }
 }
 
@@ -266,6 +294,19 @@ async fn refresh_ghidra_coverage(state: AdminState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_invalidates_only_for_project_and_worker_changes() {
+        let previous = json!({"projects":[{"session":"active"}],"workers":[{"state":"idle"}],"queue_revision":1});
+        let mut next = previous.clone();
+        next["queue_revision"] = json!(2);
+        assert!(!changed_rows(&previous, &next));
+        next["workers"][0]["state"] = json!("busy");
+        assert!(changed_rows(&previous, &next));
+        next["workers"] = previous["workers"].clone();
+        next["projects"][0]["session"] = json!("available");
+        assert!(changed_rows(&previous, &next));
+    }
 
     #[test]
     fn unchanged_gateway_tool_calls_are_not_published_twice() {

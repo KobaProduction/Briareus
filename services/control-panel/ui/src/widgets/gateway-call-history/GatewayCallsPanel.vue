@@ -7,13 +7,14 @@ import { gatewayCallsApi, type GatewayInvocation, type GatewayRecentPage } from 
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { formatDuration, formatNumber } from "@/shared/lib/format"
 import { navigation } from "@/shared/navigation/router"
+import CallMetricsPanel from "./CallMetricsPanel.vue"
 import CallDetailDialog from "./CallDetailDialog.vue"
 import { useCallActors } from "./use-call-actors"
 import { RelativeTime } from "@/shared/ui/relative-time"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
-import { callState, defaultCallFilters, filterCalls, nextCallSort, validDurationRange, type CallFilters } from "./call-filters"
+import { callState, defaultCallFilters, filterCalls, nextCallSort, validSearch, historyParams, type CallFilters } from "./call-filters"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
 import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
 
@@ -25,7 +26,14 @@ const filters = ref(defaultCallFilters())
 const filterOpen = ref(false)
 const draftFilters = ref(defaultCallFilters())
 function openFilters(): void { draftFilters.value = { ...filters.value }; filterOpen.value = true }
-function applyFilters(): void { if (validDurationRange(draftFilters.value)) { filters.value = { ...draftFilters.value }; filterOpen.value = false } }
+const historical = ref(false)
+const partial = ref(false)
+let searchController: AbortController | undefined
+function applyFilters(): void {
+  if (!validSearch(draftFilters.value)) return
+  filters.value = { ...draftFilters.value }
+  filterOpen.value = false
+}
 const externalSort = computed(() => {
   if (props.compact) return undefined
   const sort = filters.value.sort
@@ -95,8 +103,46 @@ function status(record: GatewayInvocation): string {
 function valid(page: GatewayRecentPage | null): page is GatewayRecentPage {
   return page?.version === 1 && Array.isArray(page.records) && Number.isSafeInteger(page.total_calls)
 }
+async function searchHistory(before?: number) {
+  const run = ++generation
+  searchController?.abort()
+  searchController = new AbortController()
+  loadingMore.value = true
+  error.value = ""
+  try {
+    const page = await gatewayCallsApi.search(historyParams(filters.value, before), searchController.signal)
+    if (run !== generation) return
+    if (!valid(page) || (page.has_more && (!Number.isSafeInteger(page.next_before) || page.next_before === null || (before !== undefined && page.next_before >= before)))) throw new Error(t("calls.gatewayInvalid"))
+    records.value = before === undefined ? page.records : records.value.concat(page.records)
+    nextBefore.value = page.next_before
+    hasMore.value = page.has_more
+    partial.value = page.scan_limited
+  } catch {
+    if (run === generation) error.value = t("auditView.searchError")
+  } finally { if (run === generation) loadingMore.value = false }
+}
+watch(() => historyParams(filters.value).toString(), query => {
+  if (props.compact || !eventBus.state.sessionActive) return
+  generation++
+  searchController?.abort()
+  historical.value = !!query
+  selectedId.value = null
+  partial.value = false
+  error.value = !query && !snapshot.value ? t("calls.gatewayUnavailable") : ""
+  loadingMore.value = false
+  const page = query ? null : snapshot.value
+  records.value = page?.records ?? []
+  nextBefore.value = page?.next_before ?? null
+  hasMore.value = page?.has_more ?? false
+  if (query) void searchHistory()
+})
 function accept(event: BusEvent): void {
   if (props.compact) return
+  if (historical.value) {
+    if (event.type === "snapshot" && valid(event.data as GatewayRecentPage)) snapshot.value = event.data as GatewayRecentPage
+    if (event.type === "unavailable") snapshot.value = null
+    return
+  }
   if (event.type === "unavailable") {
     error.value = t("calls.gatewayUnavailable")
     return
@@ -125,6 +171,7 @@ function accept(event: BusEvent): void {
 }
 async function loadMore(): Promise<void> {
   if (props.compact || loadingMore.value || !hasMore.value || nextBefore.value === null) return
+  if (historical.value) return searchHistory(nextBefore.value)
   const run = generation
   loadingMore.value = true
   error.value = ""
@@ -138,7 +185,7 @@ async function loadMore(): Promise<void> {
     hasMore.value = next.has_more
   } catch (caught) {
     if (run === generation) error.value = caught instanceof Error ? caught.message : t("calls.gatewayUnavailable")
-  } finally { loadingMore.value = false }
+  } finally { if (run === generation || !historical.value) loadingMore.value = false }
 }
 watch(() => props.recent, current => {
   if (!props.compact) return
@@ -151,6 +198,11 @@ onMounted(() => {
 watch(() => eventBus.state.sessionActive, active => {
   if (!active && !props.compact) {
     generation++
+    searchController?.abort()
+    filters.value = defaultCallFilters()
+    draftFilters.value = defaultCallFilters()
+    historical.value = false
+    loadingMore.value = false
     selectedId.value = null
     snapshot.value = null
     records.value = []
@@ -159,7 +211,7 @@ watch(() => eventBus.state.sessionActive, active => {
     error.value = ""
   }
 })
-onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
+onBeforeUnmount(() => { generation++; searchController?.abort(); unsubscribeGateway?.() })
 </script>
 
 <template>
@@ -192,6 +244,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
               <TooltipContent>{{ t('calls.removeFilter') }}</TooltipContent>
             </Tooltip>
           </div>
+          <CallMetricsPanel v-if="eventBus.state.sessionActive" @filter="(hand, tool) => filters = { ...defaultCallFilters(), module: hand, tool }" />
           <Button size="sm" variant="outline" class="h-8 shrink-0 gap-1.5" data-testid="call-filters-trigger" @click="openFilters">
             <SlidersHorizontal class="size-3.5" aria-hidden="true" />{{ t('calls.filters') }}<span v-if="activeFilters.length" class="rounded-full bg-primary/10 px-1.5 text-[11px] text-primary">{{ activeFilters.length }}</span>
           </Button>
@@ -206,22 +259,10 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
             <section class="space-y-2" aria-labelledby="call-filter-criteria">
               <h3 id="call-filter-criteria" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ t('calls.filterCriteria') }}</h3>
               <div class="grid grid-cols-1 gap-x-3 gap-y-3 rounded-lg border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
-                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.module') }}</span><Select :model-value="draftFilters.module || '__all__'" @update:model-value="draftFilters.module = $event === '__all__' ? '' : String($event)">
-                  <SelectTrigger :aria-label="t('calls.module')" class="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent position="popper">
-                    <SelectItem v-for="option in modules" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
-                  </SelectContent>
-                </Select></label>
-                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.tool') }}</span><Select :model-value="draftFilters.tool || '__all__'" @update:model-value="draftFilters.tool = $event === '__all__' ? '' : String($event)">
-                  <SelectTrigger :aria-label="t('calls.tool')" class="w-full min-w-0">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent position="popper">
-                    <SelectItem v-for="option in tools" :key="option.value" :value="option.value || '__all__'">{{ option.label }}</SelectItem>
-                  </SelectContent>
-                </Select></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.module') }}</span><input v-model.trim="draftFilters.module" list="call-services" maxlength="128" :placeholder="t('calls.allModules')" class="min-h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground" />
+                  <datalist id="call-services"><option v-for="option in modules.slice(1)" :key="option.value" :value="option.value" /></datalist></label>
+                <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('calls.tool') }}</span><input v-model.trim="draftFilters.tool" list="call-tools" maxlength="128" :placeholder="t('calls.allTools')" class="min-h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground" />
+                  <datalist id="call-tools"><option v-for="option in tools.slice(1)" :key="option.value" :value="option.value" /></datalist></label>
                 <label class="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground"><span>{{ t('common.status') }}</span><Select :model-value="draftFilters.status || '__all__'" @update:model-value="draftFilters.status = $event === '__all__' ? '' : String($event)">
                   <SelectTrigger :aria-label="t('common.status')" class="w-full min-w-0">
                     <SelectValue />
@@ -250,22 +291,28 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
               <Switch v-model="showActors" data-testid="toggle-call-actors" :aria-label="t('calls.showCaller')" />
             </section>
           </div>
-          <p v-if="!validDurationRange(draftFilters)" role="alert" class="mt-2 text-destructive">{{ t('calls.invalidDuration') }}</p>
+          <p class="mt-2 text-xs text-muted-foreground">{{ t('auditView.scope') }}</p>
+          <p v-if="!validSearch(draftFilters)" role="alert" class="mt-2 text-destructive">{{ t('auditView.invalid') }}</p>
         </div>
-        <DialogFooter><Button variant="ghost" @click="draftFilters = { ...defaultCallFilters(), sort: filters.sort }">{{ t('calls.resetFilters') }}</Button><Button variant="default" data-testid="apply-call-filters" :disabled="!validDurationRange(draftFilters)" @click="applyFilters">{{ t('calls.applyFilters') }}</Button></DialogFooter>
+        <DialogFooter><Button variant="ghost" @click="draftFilters = { ...defaultCallFilters(), sort: filters.sort }">{{ t('calls.resetFilters') }}</Button><Button variant="default" data-testid="apply-call-filters" :disabled="!validSearch(draftFilters)" @click="applyFilters">{{ t('calls.applyFilters') }}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
+    <div v-if="historical" class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
+      <span role="status">{{ t(loadingMore ? "auditView.searching" : partial ? "auditView.partial" : "auditView.results", { count: records.length }) }}</span>
+      <Button v-if="error" size="sm" variant="outline" @click="searchHistory(nextBefore ?? undefined)">{{ t("common.retry") }}</Button>
+      <Button size="sm" variant="ghost" @click="filters = defaultCallFilters()">{{ t("auditView.live") }}</Button>
+    </div>
     <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
-    <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
+    <p v-else-if="!compact && !historical && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
     <VirtualInfiniteTable
       :columns="columns"
       :table-label="t('calls.gatewayTitle')"
       :data-source="visibleRecords"
       :external-sort="externalSort"
       @sort-header="sortHeader"
-      :loading="!compact && !snapshot && eventBus.topicReady('gateway.calls')"
+      :loading="historical ? loadingMore && !records.length : !compact && !snapshot && eventBus.topicReady('gateway.calls')"
       :loading-more="loadingMore"
-      :has-more="!compact && hasMore"
+      :has-more="!compact && !historical && hasMore"
       :framed="false"
       dense
       :row-key="(record: GatewayInvocation) => String(record.id)"
@@ -274,7 +321,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
       :auto-height="compact"
       :clickable="!compact"
       @row-click="openCall"
-      @end-reached="loadMore"
+      @end-reached="!historical && loadMore()"
     >
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="block truncate whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" compact /><span v-else>—</span></template>
@@ -303,7 +350,7 @@ onBeforeUnmount(() => { generation++; unsubscribeGateway?.() })
     </VirtualInfiniteTable>
     <CallDetailDialog :record="selected" :status="selected ? status(selected) : ''" @close="selectedId = null" />
     <div v-if="!compact && hasMore" class="flex justify-center border-t border-border/60 px-4 py-3">
-      <Button size="sm" variant="outline" data-testid="load-older-calls" :disabled="loadingMore" @click="loadMore">{{ t("calls.gatewayLoadMore") }}</Button>
+      <Button size="sm" variant="outline" data-testid="load-older-calls" :disabled="loadingMore" @click="loadMore">{{ t(historical ? "auditView.more" : "calls.gatewayLoadMore") }}</Button>
     </div>
   </section>
 </template>

@@ -29,7 +29,28 @@ export function callState(record: GatewayInvocation): CallState {
   if (record.mcp_outcome === "succeeded") return "succeeded"
   return "audit_failure"
 }
-function limit(value: string): number | null { return value.trim() === "" ? null : Number(value) }
+/** Attribution is authorized separately and stays local to the loaded matches. */
+export function historyParams(f: CallFilters, before?: number): URLSearchParams {
+  const params = new URLSearchParams()
+  if (before !== undefined) params.set("before", String(before))
+  if (f.module) params.set("service", f.module)
+  if (f.tool) params.set("tool", f.tool)
+  if (f.status) params.set("status", f.status)
+  if (f.from) params.set("from", String(Date.parse(f.from)))
+  if (f.to) params.set("to", String(Date.parse(f.to)))
+  if (f.minDuration !== "") params.set("min", String(f.minDuration))
+  if (f.maxDuration !== "") params.set("max", String(f.maxDuration))
+  return params
+}
+
+export function validSearch(f: CallFilters) {
+  const name = /^[a-zA-Z0-9._-]{0,128}$/
+  const start = f.from ? Date.parse(f.from) : 0
+  const end = f.to ? Date.parse(f.to) : Infinity
+  return name.test(f.module) && name.test(f.tool) && start >= 0 && end >= start && validDurationRange(f)
+}
+
+function limit(value: string): number | null { return String(value).trim() === "" ? null : Number(value) }
 export function validDurationRange(filters: CallFilters): boolean {
   const min = limit(filters.minDuration), max = limit(filters.maxDuration)
   return (min === null || (Number.isFinite(min) && min >= 0))
