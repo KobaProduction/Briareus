@@ -244,6 +244,7 @@ fn spawn_missing_token(owner: &owner_pg::PgTestFixture) -> Process {
     command
         .env_clear()
         .envs(owner.envs())
+        .env("DEPLOYMENT_ENVIRONMENT", "test")
         .env("BRIAREUS_SERVICE_TOKEN", "")
         .env("PORT", unused_port().to_string())
         .env("OTEL_ENDPOINT", "")
@@ -339,6 +340,7 @@ fn spawn_signoz(owner: &owner_pg::PgTestFixture, port: u16) -> Process {
     command
         .env_clear()
         .envs(owner.envs())
+        .env("DEPLOYMENT_ENVIRONMENT", "test")
         .env("BRIAREUS_SERVICE_TOKEN", PANEL_TOKEN)
         .env("PORT", port.to_string())
         .env("BIND_HOST", "127.0.0.1")

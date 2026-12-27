@@ -513,9 +513,11 @@ async fn native_http_mcp_reuses_device_lease_across_independent_clients() {
     run_native_mcp_lease_contract().await;
 }
 
-async fn unused_loopback_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+// Keep the port bound without listening so parallel fixtures cannot accept the request.
+fn refused_endpoint() -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
 }
 
 fn offline_profile(port: u16) -> Profiles {
@@ -555,6 +557,7 @@ async fn serve_router(router: axum::Router) -> (String, tokio::task::JoinHandle<
 }
 
 struct OfflineMcpFixture {
+    _refused: tokio::net::TcpSocket,
     client: appium_test_helpers::McpClient,
     server: tokio::task::JoinHandle<()>,
     _state_root: tempfile::TempDir,
@@ -577,12 +580,14 @@ fn offline_mcp_router(port: u16, state_path: std::path::PathBuf) -> axum::Router
 
 impl OfflineMcpFixture {
     async fn start() -> Self {
-        let port = unused_loopback_port().await;
+        let refused = refused_endpoint();
+        let port = refused.local_addr().unwrap().port();
         let state_root = tempfile::tempdir().unwrap();
         let state_path = state_root.path().join("reservations.json");
         let (endpoint, server) = serve_router(offline_mcp_router(port, state_path.clone())).await;
         let client = appium_test_helpers::connect_client(&endpoint).await;
         Self {
+            _refused: refused,
             client,
             server,
             _state_root: state_root,
@@ -663,7 +668,8 @@ async fn assert_malformed_create_fences_profile(
 
 #[tokio::test]
 async fn refused_appium_connection_releases_preflight_reservation_without_a_session() {
-    let profiles = offline_profile(unused_loopback_port().await);
+    let refused = refused_endpoint();
+    let profiles = offline_profile(refused.local_addr().unwrap().port());
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("reserved.json");
     let sessions = Sessions::with_state_file(profiles, HttpFactory, path.clone()).unwrap();
