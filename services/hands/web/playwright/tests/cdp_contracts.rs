@@ -1501,7 +1501,7 @@ async fn assert_corrupted_storage_fails_managed_only(
     client: &rmcp::service::RunningService<rmcp::service::RoleClient, ()>,
 ) {
     use rmcp::model::CallToolRequestParams;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 29);
+    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 30);
     let internal = client
         .peer()
         .call_tool(CallToolRequestParams::new("browser_status"))
@@ -1624,7 +1624,7 @@ async fn assert_mcp_passive_status(
     client: &rmcp::service::RunningService<rmcp::service::RoleClient, ()>,
 ) {
     use rmcp::model::CallToolRequestParams;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 29);
+    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 30);
     let status = client
         .peer()
         .call_tool(CallToolRequestParams::new("browser_status"))
@@ -3275,7 +3275,8 @@ mod unified {
 
     async fn initial_unified_catalog(h: &Harness, a: &Client) -> Vec<Tool> {
         let initial = a.peer().list_all_tools().await.unwrap();
-        assert_eq!(initial.len(), 29);
+        assert_eq!(initial.len(), 30);
+        assert!(initial.iter().any(|tool| tool.name == "get_help"));
         assert!(
             initial
                 .iter()
@@ -3291,7 +3292,7 @@ mod unified {
             serde_json::to_value(a.peer().list_all_tools().await.unwrap()).unwrap(),
             serde_json::to_value(initial).unwrap()
         );
-        assert_eq!(b.peer().list_all_tools().await.unwrap().len(), 29);
+        assert_eq!(b.peer().list_all_tools().await.unwrap().len(), 30);
         assert_eq!(ok(b, "browser_pages", json!({})).await["count"], 1);
         assert_eq!(ok(b, "browser_status", json!({})).await["running"], true);
     }

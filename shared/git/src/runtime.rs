@@ -340,7 +340,7 @@ async fn attach_git_guidance<P: SourceControlProvider + 'static>(
     )
     .await?;
     if let Some(admin) = &guidance {
-        let authority = briareus_guidance::Authority::new(&token, &environment, &id)
+        let authority = briareus_guidance::Authority::new(&token, environment, id)
             .ok_or(HandError::Configuration)?;
         handler = handler.with_guidance(admin.repository.clone(), authority);
     }
@@ -358,12 +358,11 @@ fn attach_git_routes(
     } else {
         router
     };
-    let router = if let Some(admin) = guidance {
+    if let Some(admin) = guidance {
         router.merge(admin.router(&format!("/internal/{}/v1/guidance", id)))
     } else {
         router
-    };
-    router
+    }
 }
 
 impl GitHandSession {

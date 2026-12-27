@@ -361,7 +361,9 @@ impl McpFixture {
     }
 
     async fn assert_tool_catalog_and_target_rejection(&mut self) {
-        assert_eq!(self.first.peer().list_all_tools().await.unwrap().len(), 8);
+        let tools = self.first.peer().list_all_tools().await.unwrap();
+        assert_eq!(tools.len(), 9);
+        assert!(tools.iter().any(|tool| tool.name == "get_help"));
         let rejected = call_tool(
             &mut self.first,
             "create_mobile_session",

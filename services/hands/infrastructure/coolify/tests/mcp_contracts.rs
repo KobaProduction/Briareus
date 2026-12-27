@@ -204,8 +204,11 @@ async fn assert_tool_catalog(mcp: &mut Mcp) {
     assert_eq!(mcp.info["serverInfo"]["name"], "coolify");
     assert_eq!(mcp.info["serverInfo"]["version"], "git-abcdef123456");
     let list = mcp.rpc("tools/list", json!({})).await;
-    assert_eq!(list["tools"], parse(include_str!("../src/tools.json")));
-    assert_eq!(list["tools"].as_array().unwrap().len(), 25);
+    let mut expected = parse(include_str!("../src/tools.json"));
+    let tools = expected.as_array_mut().unwrap();
+    assert_eq!(tools.len(), 25);
+    tools.push(json!(briareus_guidance::help::tool()));
+    assert_eq!(list["tools"], expected);
 }
 
 fn resource_cases() -> [(&'static str, &'static str, &'static str); 3] {

@@ -332,7 +332,7 @@ async fn resolve_git_guidance<D: AccountDirectory + 'static, P: SourceControlPro
         hand.user_guidance
             .as_ref()
             .map(|(repo, authority)| (repo, authority)),
-        &tools,
+        tools,
     )
     .await?;
     Ok(response)

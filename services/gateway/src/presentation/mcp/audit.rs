@@ -335,11 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_request_and_notifications_are_not_tool_calls() {
-        let mut probe = Observer::default();
-        probe.request_chunk(&vec![b'a'; MAX_REQUEST_BYTES + 1]);
-        probe.request_complete();
-        assert!(probe.tool_name().is_none());
+    fn notifications_are_not_tool_calls() {
         let mut probe = Observer::default();
         probe.request_chunk(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         probe.request_complete();

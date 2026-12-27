@@ -185,7 +185,7 @@ impl Guidance {
     > {
         let base = self.read_base_rows(targets).await?;
         let user = if let Some(actor) = actor {
-            self.repository.read(actor, &targets).await?
+            self.repository.read(actor, targets).await?
         } else {
             Default::default()
         };

@@ -927,7 +927,7 @@ async fn attach_signoz_guidance(
 ) -> anyhow::Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
     let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
         "signoz_hand",
-        &token,
+        token,
         "Call get_help for SigNoz guidance.",
         include_str!("SKILL.md"),
         server.guidance_tools(),
@@ -935,7 +935,7 @@ async fn attach_signoz_guidance(
     .await?;
     if let Some(admin) = &guidance {
         let authority = Authority::new(
-            &token,
+            token,
             &env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
             "signoz",
         )
@@ -1084,6 +1084,7 @@ mod tests {
     }
 
     const EXPECTED_TOOLS: &[&str] = &[
+        "get_help",
         "signoz_sources",
         "signoz_connection",
         "signoz_search_logs",

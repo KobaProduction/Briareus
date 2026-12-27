@@ -610,19 +610,18 @@ impl Catalog {
         entries: &mut BTreeMap<String, CatalogEntry>,
         mode: VocabularyMode,
     ) -> Result<(), ErrorData> {
-        for tool in [help::tool()] {
-            let name = tool.name.to_string();
-            let entry = CatalogEntry {
-                tool,
-                native_name: String::new(),
-                group: None,
-                mode,
-                arguments: BTreeMap::new(),
-                variants: None,
-            };
-            if entries.insert(name, entry).is_some() {
-                return Err(invalid());
-            }
+        let tool = help::tool();
+        let name = tool.name.to_string();
+        let entry = CatalogEntry {
+            tool,
+            native_name: String::new(),
+            group: None,
+            mode,
+            arguments: BTreeMap::new(),
+            variants: None,
+        };
+        if entries.insert(name, entry).is_some() {
+            return Err(invalid());
         }
         Ok(())
     }

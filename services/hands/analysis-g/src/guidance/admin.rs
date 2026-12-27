@@ -161,7 +161,7 @@ async fn read_profiles(
         .read(actor, &[target.to_string()])
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let base = base(&app, &target).await?;
+    let base = base(app, target).await?;
     Ok((rows, base))
 }
 
@@ -303,7 +303,7 @@ async fn base(app: &Admin, target: &str) -> Result<Snapshot, StatusCode> {
     let mut rows = app
         .guidance
         .repository
-        .read(&actor, &[key.clone()])
+        .read(&actor, std::slice::from_ref(&key))
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if target != "*" {

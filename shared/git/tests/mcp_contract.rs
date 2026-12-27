@@ -289,7 +289,7 @@ fn check_catalog_baseline(provider: Provider, tools: &[rmcp::model::Tool]) {
     let baseline: Value = serde_json::from_str(source).unwrap();
     for entry in tools
         .iter()
-        .filter(|tool| tool.name != "read_project_workflow")
+        .filter(|tool| !matches!(tool.name.as_ref(), "read_project_workflow" | "get_help"))
     {
         let actual = serde_json::to_value(entry).unwrap();
         let expected = expected_catalog_entry(&baseline, &actual["name"]);
@@ -304,7 +304,9 @@ fn check_catalog_baseline(provider: Provider, tools: &[rmcp::model::Tool]) {
 async fn check_catalog(provider: Provider, client: &FixtureClient) {
     let tools = client.list_all_tools().await.unwrap();
     let count = if provider == Provider::GitHub { 72 } else { 62 };
-    assert_eq!(tools.len(), count + 1);
+    assert_eq!(tools.len(), count + 2);
+    let help = tools.iter().find(|t| t.name == "get_help").unwrap();
+    assert_eq!(json!(help), json!(briareus_guidance::help::tool()));
     check_catalog_baseline(provider, &tools);
     check_fork_schema(&tools);
 }

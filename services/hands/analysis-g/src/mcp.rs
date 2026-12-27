@@ -662,9 +662,9 @@ mod tests {
         let info = fixture
             .structured("get_help", json!({"tool":"get_help"}))
             .await;
-        assert_eq!(info["operation_id"], "get_help");
-        assert_eq!(info["effect"], "read_only");
-        assert_eq!(info["input_schema"], json!(advertised.input_schema));
+        assert_eq!(info["name"], "get_help");
+        assert_eq!(info["annotations"]["readOnlyHint"], true);
+        assert_eq!(info["inputSchema"], json!(advertised.input_schema));
         assert_eq!(fixture.native.calls.load(Ordering::SeqCst), 0);
     }
 

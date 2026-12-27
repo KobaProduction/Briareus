@@ -319,10 +319,7 @@ fn guidance_catalog(handler: &Ghidra) -> briareus_guidance::admin::CatalogProvid
                 .await
                 .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?
                 .tools();
-            Ok(tools
-                .iter()
-                .map(|tool| briareus_guidance::help::choice(tool))
-                .collect())
+            Ok(tools.iter().map(briareus_guidance::help::choice).collect())
         })
     })
 }

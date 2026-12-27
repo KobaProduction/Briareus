@@ -176,7 +176,9 @@ impl Fixture {
         hand.env("BRIAREUS_SERVICE_TOKEN", "fixture-only")
             .env("OTEL_BEARER_TOKEN", "fixture-only-telemetry")
             .env("OTEL_ENDPOINT", "")
-            .env("DEPLOYMENT_ENVIRONMENT", "test")
+            // The local provider fixture has no deployed node database.
+            .env_remove("DEPLOYMENT_ENVIRONMENT")
+            .env_remove("POSTGRES_PASSWORD")
             .env("RUST_MCP_DISCOVERY_ENABLED", "false")
             .env("PRIVATE_MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*")
             .env("BIND_HOST", "127.0.0.1")
@@ -810,6 +812,7 @@ const EXPECTED_REAL_TOOL_NAMES: &[&str] = &[
     "find_symbol",
     "get_current_config",
     "get_diagnostics_for_file",
+    "get_help",
     "get_symbols_overview",
     "initial_instructions",
     "insert_after_symbol",

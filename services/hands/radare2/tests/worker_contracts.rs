@@ -170,7 +170,9 @@ async fn assert_wire_tools(router: &Router, session: Option<&str>) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(catalog["result"]["tools"].as_array().unwrap().len(), 10);
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 11);
+    assert!(tools.iter().any(|tool| tool["name"] == "get_help"));
 }
 
 async fn assert_wire_caller_rejection(router: &Router, session: Option<&str>) {

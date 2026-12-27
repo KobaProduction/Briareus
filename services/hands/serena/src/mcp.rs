@@ -772,10 +772,7 @@ fn serena_catalog_provider(manager: Arc<Manager>) -> briareus_guidance::admin::C
                 .await
                 .and_then(scoped_catalog)
                 .map_err(|_| axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
-            Ok(tools
-                .iter()
-                .map(|tool| briareus_guidance::help::choice(tool))
-                .collect())
+            Ok(tools.iter().map(briareus_guidance::help::choice).collect())
         })
     })
 }
@@ -786,7 +783,7 @@ async fn serena_guidance(
 ) -> Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
     let mut guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
         "serena",
-        &token,
+        token,
         "Call get_help for Serena guidance.",
         include_str!("SKILL.md"),
         Vec::new(),
@@ -816,12 +813,11 @@ fn compose_serena_app(
         environment,
         user_guidance,
     );
-    let app = if let Some(admin) = guidance {
+    if let Some(admin) = guidance {
         app.merge(admin.router("/internal/serena/v1/guidance"))
     } else {
         app
-    };
-    app
+    }
 }
 
 async fn serena_app(

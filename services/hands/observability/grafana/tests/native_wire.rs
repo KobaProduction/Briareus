@@ -1803,9 +1803,10 @@ fn has_tool(tools: &[Value], name: &str) -> bool {
 
 fn assert_core_catalog(catalog: &Value) {
     let tools = advertised_tools(catalog);
+    assert!(has_tool(tools, "get_help"));
     assert_eq!(
         tools.len(),
-        35,
+        36,
         "enabled modules publish all read and write methods"
     );
     assert!(has_tool(tools, "grafana_query_prometheus"));
@@ -1931,7 +1932,7 @@ async fn module_switch_hides_its_read_and_write_tools_but_not_other_modules() {
     let fixture = TestRuntime::start(RuntimeOptions::CORE_READ_ONLY).await;
     let mut mcp = McpClient::connect(fixture.mcp(), false).await;
     let initial = mcp.request("tools/list", json!({})).await;
-    assert_eq!(advertised_tools(&initial).len(), 35);
+    assert_eq!(advertised_tools(&initial).len(), 36);
     let pool = fixture_policy_pool(&fixture).await;
     let mut policy = briareus_grafana_policy::Policy::core_read_only();
     hide_dashboard_module(&pool, &mut policy).await;
@@ -1975,7 +1976,7 @@ fn has_approval_resource(resources: &Value) -> bool {
 async fn assert_inline_catalog_without_widget(mcp: &mut McpClient) {
     let catalog = mcp.request("tools/list", json!({})).await;
     let tools = advertised_tools(&catalog);
-    assert_eq!(tools.len(), 35);
+    assert_eq!(tools.len(), 36);
     assert!(!has_tool(tools, "grafana_finish_approval"));
     let resources = mcp.request("resources/list", json!({})).await;
     assert!(!has_approval_resource(&resources));
@@ -2050,7 +2051,7 @@ async fn widget_client(fixture: &TestRuntime) -> McpClient {
 async fn assert_widget_catalog(mcp: &mut McpClient) {
     let catalog = mcp.request("tools/list", json!({})).await;
     let tools = advertised_tools(&catalog);
-    assert_eq!(tools.len(), 36, "{catalog}");
+    assert_eq!(tools.len(), 37, "{catalog}");
     let target = tools
         .iter()
         .find(|t| t["name"] == "grafana_create_folder")
@@ -2119,7 +2120,7 @@ async fn ask_inline_keeps_mcp_apps_one_operation_consent() {
 async fn assert_form_approval_catalog(mcp: &mut McpClient) {
     let list = mcp.request("tools/list", json!({})).await;
     let advertised = advertised_tools(&list);
-    assert_eq!(advertised.len(), 35);
+    assert_eq!(advertised.len(), 36);
     assert!(has_tool(advertised, "grafana_update_dashboard"));
     assert!(!has_tool(advertised, "grafana_query_loki_logs"));
     assert!(!has_tool(advertised, "grafana_create_annotation"));
@@ -2304,7 +2305,7 @@ async fn mcp_app_approval_requires_a_real_one_use_widget_challenge() {
 
 async fn assert_hidden_dashboard_write(mcp: &mut McpClient, fixture: &TestRuntime) {
     let hidden = mcp.request("tools/list", json!({})).await;
-    assert_eq!(advertised_tools(&hidden).len(), 28);
+    assert_eq!(advertised_tools(&hidden).len(), 29);
     assert_dashboard_visibility(&hidden, false);
     let stale = mcp
         .call(
@@ -2331,7 +2332,7 @@ async fn enable_snapshot_with_exclusion(
 async fn assert_snapshot_visible_but_denied(mcp: &mut McpClient, fixture: &TestRuntime) {
     let resumed = mcp.request("tools/list", json!({})).await;
     let list = advertised_tools(&resumed);
-    assert_eq!(list.len(), 39);
+    assert_eq!(list.len(), 40);
     assert!(has_tool(list, "grafana_get_snapshot"));
     assert!(has_tool(list, "grafana_create_snapshot"));
     // Tool-level execution exclusion never becomes a catalog exclusion.
@@ -2347,7 +2348,7 @@ async fn module_switch_changes_read_and_write_visibility_without_changing_write_
     let fixture = TestRuntime::start(RuntimeOptions::CORE_READ_ONLY).await;
     let mut mcp = McpClient::connect(fixture.mcp(), false).await;
     let before = mcp.request("tools/list", json!({})).await;
-    assert_eq!(advertised_tools(&before).len(), 35);
+    assert_eq!(advertised_tools(&before).len(), 36);
     assert_dashboard_visibility(&before, true);
     let pool = fixture_policy_pool(&fixture).await;
     let mut policy = briareus_grafana_policy::Policy::core_read_only();
@@ -2360,9 +2361,10 @@ async fn module_switch_changes_read_and_write_visibility_without_changing_write_
 
 fn assert_full_tool_catalog(catalog: &Value) {
     let tools = catalog["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 149);
+    assert_eq!(tools.len(), 150);
     let registered: BTreeSet<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(registered.len(), 149);
+    assert_eq!(registered.len(), 150);
+    assert!(registered.contains("get_help"));
     assert!(registered.contains("grafana_get_datasource"));
     assert!(registered.contains("grafana_create_folder"));
 }

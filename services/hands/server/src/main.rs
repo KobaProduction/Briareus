@@ -208,12 +208,11 @@ fn compose_server_app(
     let app = private_mcp_router(handler, identity, environment, configured_private_http())
         .merge(git_push::router(runtime.clone(), policy, &token))
         .merge(management);
-    let app = if let Some(admin) = guidance_router {
+    if let Some(admin) = guidance_router {
         app.merge(admin)
     } else {
         app
-    };
-    app
+    }
 }
 
 async fn server_guidance_admin(
@@ -221,7 +220,7 @@ async fn server_guidance_admin(
 ) -> Result<Option<briareus_guidance::admin::GuidanceAdmin>> {
     let guide_tools = briareus_server::mcp::catalog()
         .iter()
-        .map(|tool| briareus_guidance::help::choice(&tool))
+        .map(briareus_guidance::help::choice)
         .collect();
     let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
         "server_hand",

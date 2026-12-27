@@ -531,7 +531,8 @@ fn mcp_call(name: &'static str, args: Value) -> rmcp::model::CallToolRequestPara
 
 async fn assert_initial_mcp_catalog(peer: &rmcp::service::Peer<rmcp::service::RoleClient>) {
     let tools = peer.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
+    assert!(tools.iter().any(|tool| tool.name == "get_help"));
     assert!(tools.iter().any(|tool| tool.name == "list_functions"));
     assert!(!tools.iter().any(|tool| tool.name == "list_actions"));
 }

@@ -13,7 +13,13 @@ use super::{
 
 const LOCK: i64 = 7_109_453_619_238;
 const PG_SQL: &str = include_str!("../../migrations/postgresql/0001_initial.sql");
-const PG_TABLES: &str = "SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname=current_schema() ORDER BY tablename";
+// Hands own these two shared tables and can initialize them before the Panel.
+const PG_TABLES: &str = "SELECT tablename::text FROM pg_catalog.pg_tables
+    WHERE schemaname=current_schema()
+      AND NOT (schemaname='public' AND tablename IN (
+        'agent_guidance_configuration', 'agent_guidance_target_limits'
+      ))
+    ORDER BY tablename";
 const PG_CONSTRAINTS: &str = "SELECT con.contype::text AS kind, ARRAY(SELECT att.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS key(attnum, ord) JOIN pg_attribute att ON att.attrelid=con.conrelid AND att.attnum=key.attnum ORDER BY key.ord) AS columns, con.condeferrable AS deferrable, con.condeferred AS deferred, con.convalidated AS validated, COALESCE((to_jsonb(con)->>'conenforced')::boolean, TRUE) AS enforced FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1 ORDER BY con.contype";
 const PG_INDEXES: &str = "SELECT ic.relname::text AS name, idx.indisunique AS unique, idx.indisvalid AS valid, idx.indisready AS ready, idx.indpred IS NULL AS plain, idx.indexprs IS NULL AS no_expressions, idx.indnkeyatts=idx.indnatts AS no_included, am.amname::text AS method, ARRAY(SELECT a.attname::text FROM unnest(idx.indkey) WITH ORDINALITY AS key(attnum, ord) JOIN pg_attribute a ON a.attrelid=idx.indrelid AND a.attnum=key.attnum WHERE key.ord<=idx.indnkeyatts ORDER BY key.ord) AS columns FROM pg_index idx JOIN pg_class tc ON tc.oid=idx.indrelid JOIN pg_namespace n ON n.oid=tc.relnamespace JOIN pg_class ic ON ic.oid=idx.indexrelid JOIN pg_am am ON am.oid=ic.relam WHERE n.nspname=current_schema() AND tc.relname=$1 AND NOT idx.indisprimary ORDER BY ic.relname";
 const ACCOUNT_CUTOVERS: &[(&str, &str)] = &[

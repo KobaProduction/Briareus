@@ -104,6 +104,7 @@ fn postgres_options(root: &std::path::Path) -> PgConnectOptions {
 
 fn database_statement(name: &str) -> &'static str {
     match name {
+        "briareus_native_test_guidance" => "CREATE DATABASE briareus_native_test_guidance",
         "briareus_native_test_fresh" => "CREATE DATABASE briareus_native_test_fresh",
         "briareus_native_test_adopt" => "CREATE DATABASE briareus_native_test_adopt",
         "briareus_native_test_upgrade" => "CREATE DATABASE briareus_native_test_upgrade",
@@ -235,8 +236,40 @@ async fn require_owner_fixture_for_account_upgrade(db: &Database, pool: &PgPool)
 async fn postgres_baseline_fresh_adoption_and_fail_closed() {
     let postgres = Postgres::start();
     verify_fresh_installation(&postgres).await;
+    verify_shared_guidance_tables(&postgres).await;
     verify_predecessor_adoption(&postgres).await;
     verify_native_upgrade(&postgres).await;
+}
+
+async fn verify_shared_guidance_tables(postgres: &Postgres) {
+    let pool = postgres.database("briareus_native_test_guidance").await;
+    let db = Database::Postgres(pool.clone());
+    seed_guidance(&pool).await;
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let value: i32 =
+        sqlx::query_scalar("SELECT default_chars FROM public.agent_guidance_configuration")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(value, 321);
+    sqlx::query("CREATE TABLE public.agent_guidance_unknown (id integer)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(db.migrate().await.is_err());
+    db.close().await;
+}
+
+async fn seed_guidance(pool: &PgPool) {
+    sqlx::raw_sql(
+        "CREATE TABLE public.agent_guidance_configuration (default_chars integer);
+         INSERT INTO public.agent_guidance_configuration VALUES (321);
+         CREATE TABLE public.agent_guidance_target_limits (target text);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn verify_fresh_installation(postgres: &Postgres) {

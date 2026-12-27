@@ -4207,7 +4207,7 @@ fn grafana_catalog_provider(server: &GrafanaHand) -> briareus_guidance::admin::C
             Ok(visible
                 .tools
                 .iter()
-                .map(|tool| briareus_guidance::help::choice(&tool))
+                .map(briareus_guidance::help::choice)
                 .collect())
         })
     })
@@ -4247,14 +4247,13 @@ fn grafana_router(server: GrafanaHand, management: Router, owner_management: Rou
         env::var("PRIVATE_MCP_ALLOWED_HOSTS").ok().as_deref(),
         env::var("PRIVATE_MCP_ALLOWED_ORIGINS").ok().as_deref(),
     );
-    let app = router(
+    router(
         server,
         settings,
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
     )
     .merge(management)
-    .merge(owner_management);
-    app
+    .merge(owner_management)
 }
 
 async fn prepare_application(

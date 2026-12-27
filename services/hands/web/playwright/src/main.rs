@@ -161,7 +161,7 @@ impl OwnerRuntime {
             briareus_guidance::Authority,
         )>,
     ) -> axum::Router {
-        let app = private_mcp_router(
+        private_mcp_router(
             Hand {
                 browser: self.browser.clone(),
                 sessions: Some(self.sessions.clone()),
@@ -173,8 +173,7 @@ impl OwnerRuntime {
             private_settings(),
         )
         .merge(operator::router(self.browser.clone(), self.token.clone()))
-        .merge(management);
-        app
+        .merge(management)
     }
 
     async fn router(&self) -> Result<axum::Router> {

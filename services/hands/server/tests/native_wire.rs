@@ -407,14 +407,15 @@ async fn inspect_catalog(client: &mut McpClient) -> BTreeSet<String> {
     let tools = listing["result"]["tools"]
         .as_array()
         .expect("tools/list result");
-    let expected: Vec<Value> = serde_json::from_str(include_str!("../src/tools.json")).unwrap();
+    let mut expected: Vec<Value> = serde_json::from_str(include_str!("../src/tools.json")).unwrap();
+    expected.push(json!(briareus_guidance::help::tool()));
     assert_eq!(
         tools.len(),
         expected.len(),
         "Server public MCP tool catalog size"
     );
     let names = catalog_fields_match(&expected, tools);
-    assert_eq!(names.len(), 31);
+    assert_eq!(names.len(), 32);
     names
 }
 struct ToolChecks<'a> {
@@ -436,6 +437,10 @@ impl<'a> ToolChecks<'a> {
     }
 
     async fn workflow_and_workspace(&mut self) {
+        let help = self
+            .call("get_help", json!({"tool":"get_help"}), false)
+            .await;
+        assert_eq!(help["name"], "get_help");
         let workflow = self.call("read_project_workflow", json!({}), false).await;
         assert!(
             workflow["result"]

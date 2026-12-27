@@ -402,6 +402,15 @@ fn check_function_graph(args: &Arguments) -> Result<(), ErrorData> {
     accepted_string(args, "direction", &["both", "callers", "callees"])
 }
 
+const FULL_GRAPH_FORMATS: &[&str] = &[
+    "edges",
+    "adjacency",
+    "dot",
+    "mermaid",
+    "json_edges",
+    "unresolved_calls",
+];
+
 fn check_full_graph(args: &Arguments) -> Result<(), ErrorData> {
     bounded_integer(args, "limit", 1000)?;
     if args.get("cursor").is_some_and(|cursor| {
@@ -413,18 +422,7 @@ fn check_full_graph(args: &Arguments) -> Result<(), ErrorData> {
     }) {
         return Err(reject());
     }
-    accepted_string(
-        args,
-        "format",
-        &[
-            "edges",
-            "adjacency",
-            "dot",
-            "mermaid",
-            "json_edges",
-            "unresolved_calls",
-        ],
-    )
+    accepted_string(args, "format", FULL_GRAPH_FORMATS)
 }
 
 fn check_pcode(args: &Arguments) -> Result<(), ErrorData> {
@@ -703,6 +701,7 @@ mod tests {
         "check_connection",
         "get_version",
         "get_storage_info",
+        "load_program_from_project",
         "mcp_schema",
         "list_tool_groups",
         "load_tool_group",
@@ -732,7 +731,7 @@ mod tests {
             .collect();
         assert_eq!(inventory.lines().count(), 253);
         assert_eq!(group("recover_call_site"), Some("function_quality_write"));
-        assert_eq!(grouped.len(), 223);
+        assert_eq!(grouped.len(), 222);
         assert_eq!(grouped.len() + private.len(), 253);
         let unique: std::collections::BTreeSet<_> =
             grouped.iter().chain(private.iter()).copied().collect();

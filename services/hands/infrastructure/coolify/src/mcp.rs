@@ -451,7 +451,7 @@ async fn coolify_admin(
         .collect();
     let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
         "coolify_hand",
-        &token,
+        token,
         INSTRUCTIONS,
         SKILL,
         tools,
@@ -468,7 +468,7 @@ async fn attach_guidance(
     let mut hand = hand;
     if let Some(admin) = &guidance {
         let authority = Authority::new(
-            &token,
+            token,
             &env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
             "coolify",
         )
@@ -489,12 +489,11 @@ fn coolify_app(
         env::var("DEPLOYMENT_ENVIRONMENT").unwrap_or_default(),
     )
     .merge(owner_management);
-    let app = if let Some(admin) = guidance {
+    if let Some(admin) = guidance {
         app.merge(admin.router("/internal/coolify/v1/guidance"))
     } else {
         app
-    };
-    app
+    }
 }
 
 pub async fn run() -> anyhow::Result<()> {
