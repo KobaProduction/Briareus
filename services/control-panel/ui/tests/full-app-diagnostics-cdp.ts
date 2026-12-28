@@ -55,8 +55,13 @@ try {
   await until(() => browser.geometry(buttons("Подробности MCP-вызова")), "Missing call details")
   await clickVisible(buttons("Подробности MCP-вызова"))
   await until(() => browser.geometry('[data-testid="mcp-call-details"]'), "Call details did not open")
-  await until(() => has("Записанный JSON"), "Safe request projection missing")
+  await until(() => has("arguments"), "MCP request missing")
+  await until(() => browser.geometry('[data-testid="call-response"]'), "Missing inline MCP response")
+  await clickVisible('[data-testid="call-metadata"] summary')
+  await until(() => has("local-operator"), "Missing account")
   await action("complete_latest")
+  await until(() => has("isError"), "Live response missing", 15_000)
+  await until(async () => await has("Trace ID") && await has("Span ID"), "Missing telemetry after completion")
   await until(() => browser.evaluate<boolean>('document.querySelector("[data-testid=mcp-call-details]")?.textContent?.includes("Успешно") ?? false'), "Open call did not reconcile after completion", 15_000)
   await browser.escape()
   await until(async () => !(await browser.geometry('[data-testid="mcp-call-details"]')), "Details did not close")
@@ -69,12 +74,12 @@ try {
   await clickVisible('[data-testid="apply-call-filters"]')
   await until(async () => !(await browser.geometry('[data-testid="call-filters"]')), "Filters did not close")
   const loaded = () => browser.evaluate<number>('Number(document.querySelector("[data-testid=gateway-calls-panel]")?.getAttribute("data-loaded-count") ?? 0)')
-  ensure(await loaded() >= 100, "Initial Gateway history page is incomplete")
-  if (await browser.geometry('[data-testid="load-older-calls"]')) {
-    await clickVisible('[data-testid="load-older-calls"]')
+  ensure(await loaded() === 25, "Expected a bounded first page")
+  for (let page = 2; page <= 6; page++) {
+    await clickVisible('[data-testid="gateway-calls-panel"] button:has(.lucide-chevron-right)')
+    await until(async () => await loaded() === (page === 6 ? 7 : 25) && await browser.geometry(`[data-testid="gateway-calls-panel"][data-page="${page}"]`) !== null, "Incorrect Gateway history page")
   }
-  await until(async () => await loaded() === 132, "Older Gateway calls did not load", 15_000)
-  ensure(await browser.evaluate<boolean>('document.querySelector("[data-testid=gateway-calls-panel]")?.getAttribute("data-has-more") === "false"'), "Pagination cursor did not reach end")
+  ensure(await browser.evaluate<boolean>('document.querySelector("[data-testid=gateway-calls-panel]")?.getAttribute("data-has-more") === "false"'), "Last page still has more rows")
 
   await navigate("#dashboard")
   await until(() => has("32") || has("132"), "Dashboard lost the Gateway snapshot")

@@ -81,10 +81,11 @@ impl Session {
         self.active.load(Ordering::Acquire)
     }
 }
-struct Lease(Arc<Session>);
+struct Lease(Arc<Session>, briareus_scheduler::Activity, String);
 impl Drop for Lease {
     fn drop(&mut self) {
         *self.0.last_used.lock().unwrap() = Instant::now();
+        self.1.touch(&self.2);
         self.0.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -93,10 +94,16 @@ struct State {
     sessions: HashMap<String, Arc<Session>>,
     closed: bool,
 }
+struct CachedCatalog {
+    instance: String,
+    tools: Vec<Tool>,
+}
+
 pub struct Manager {
+    pub activity: briareus_scheduler::Activity,
     pub settings: Settings,
     state: Mutex<State>,
-    catalog: Mutex<Option<(String, Vec<Tool>)>>,
+    catalog: Mutex<Option<CachedCatalog>>,
     shutdown: CancellationToken,
 }
 fn read_registry(path: &Path) -> Result<Registry> {
@@ -191,6 +198,7 @@ impl Manager {
         let projects = load_projects(&settings)?;
         Ok(Self {
             settings,
+            activity: Default::default(),
             state: new_state(projects),
             catalog: Mutex::new(None),
             shutdown: CancellationToken::new(),
@@ -267,7 +275,7 @@ impl Manager {
             .map(|p| Self::status(&state, p, instance.as_deref()))
             .collect()
     }
-    async fn stop_locked(state: &mut State, id: &str) -> Result<()> {
+    async fn stop_locked(&self, state: &mut State, id: &str) -> Result<()> {
         if let Some(session) = state.sessions.get(id) {
             ensure!(
                 session.count() == 0,
@@ -282,6 +290,7 @@ impl Manager {
                 session.running.store(false, Ordering::Release);
             }
             state.sessions.remove(id);
+            self.activity.forget(id);
         }
         Ok(())
     }
@@ -293,7 +302,7 @@ impl Manager {
     async fn stop_owned(&self, id: &str, unregister: bool) -> Result<()> {
         validate_id(id)?;
         let mut state = self.state.lock().await;
-        Self::stop_locked(&mut state, id).await?;
+        self.stop_locked(&mut state, id).await?;
         if unregister {
             let mut next = state.projects.clone();
             next.remove(id);
@@ -302,7 +311,7 @@ impl Manager {
         }
         Ok(())
     }
-    async fn refresh_catalog(&self) -> Result<(String, Vec<Tool>)> {
+    async fn refresh_catalog(&self) -> Result<CachedCatalog> {
         let mut engine = self.start_engine(None).await?;
         let result = tokio::select! {
             _ = self.shutdown.cancelled() => { engine.stop().await?; anyhow::bail!(Rejected("Serena is shutting down")); },
@@ -310,148 +319,24 @@ impl Manager {
         };
         let instance = engine.instance().to_owned();
         engine.stop().await?;
-        Ok((instance, result??))
+        Ok(CachedCatalog {
+            instance,
+            tools: result??,
+        })
     }
 
     pub async fn catalog(&self) -> Result<Vec<Tool>> {
         let mut cache = self.catalog.lock().await;
         let instance = health(&self.settings).await?;
-        if let Some((cached, tools)) = cache.as_ref()
-            && cached == &instance
+        if let Some(cached) = cache.as_ref()
+            && cached.instance == instance
         {
-            return Ok(tools.clone());
+            return Ok(cached.tools.clone());
         }
-        let (instance, tools) = self.refresh_catalog().await?;
-        *cache = Some((instance, tools.clone()));
-        Ok(tools)
+        let fresh = self.refresh_catalog().await?;
+        Ok(cache.insert(fresh).tools.clone())
     }
 
-    fn project_for_lease(&self, state: &State, id: &str) -> Result<Project> {
-        let mut project = state
-            .projects
-            .get(id)
-            .ok_or(Rejected(
-                "Register the Server project folder before calling Serena tools",
-            ))?
-            .clone();
-        project.folder = resolve_folder(&self.settings.workspace, &project.folder)?;
-        self.validate_unique_folder(state, &project)?;
-        Ok(project)
-    }
-
-    async fn ensure_process_capacity(&self, state: &mut State) -> Result<()> {
-        let limit = self.settings.max_processes;
-        if limit == 0 || state.sessions.len() < limit {
-            return Ok(());
-        }
-        let victim = state
-            .sessions
-            .iter()
-            .filter(|(_, s)| s.count() == 0)
-            .max_by_key(|(_, s)| s.idle())
-            .map(|(key, _)| key.clone())
-            .ok_or(Rejected(
-                "Serena project process limit reached; all processes are busy",
-            ))?;
-        Self::stop_locked(state, &victim).await
-    }
-
-    async fn lease(&self, id: &str) -> Result<Lease> {
-        validate_id(id)?;
-        let mut state = self.state.lock().await;
-        ensure!(!state.closed, Rejected("Serena is shutting down"));
-        let project = self.project_for_lease(&state, id)?;
-        if !state.sessions.contains_key(id) {
-            self.ensure_process_capacity(&mut state).await?;
-            state
-                .sessions
-                .insert(id.to_owned(), new_session(project.folder.clone()));
-        }
-        let session = state.sessions[id].clone();
-        ensure!(
-            session.folder == project.folder,
-            Rejected("Project folder changed; stop and register it again")
-        );
-        session.active.fetch_add(1, Ordering::AcqRel);
-        Ok(Lease(session))
-    }
-
-    async fn start_engine(&self, project: Option<&Project>) -> Result<Engine> {
-        tokio::select! {
-            _ = self.shutdown.cancelled() => anyhow::bail!(Rejected("Serena is shutting down")),
-            result = Engine::start(&self.settings, project) => result,
-        }
-    }
-
-    async fn prepare_engine(
-        &self,
-        session: &Session,
-        slot: &mut Option<Engine>,
-        id: String,
-    ) -> Result<()> {
-        ensure!(
-            !self.shutdown.is_cancelled(),
-            Rejected("Serena is shutting down")
-        );
-        let instance = health(&self.settings).await?;
-        self.retire_stale_engine(session, slot, &instance).await?;
-        if slot.is_none() {
-            let project = Project {
-                project_id: id,
-                folder: session.folder.clone(),
-            };
-            *slot = Some(self.start_engine(Some(&project)).await?);
-            session.running.store(true, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    async fn retire_stale_engine(
-        &self,
-        session: &Session,
-        slot: &mut Option<Engine>,
-        instance: &str,
-    ) -> Result<()> {
-        if let Some(engine) = slot.as_mut()
-            && (!engine.usable() || engine.instance() != instance)
-        {
-            engine.stop().await?;
-            *slot = None;
-            session.running.store(false, Ordering::Release);
-        }
-        Ok(())
-    }
-
-    async fn call_owned(
-        &self,
-        id: String,
-        request: CallToolRequestParams,
-    ) -> Result<CallToolResult> {
-        let lease = self.lease(&id).await?;
-        let mut slot = lease.0.engine.lock().await;
-        self.prepare_engine(&lease.0, &mut slot, id).await?;
-        let engine = slot.as_mut().unwrap();
-        let response = tokio::select! {
-            _ = self.shutdown.cancelled() => None,
-            result = tokio::time::timeout(Duration::from_secs(300), engine.client().call_tool_once(request)) => Some(result),
-        };
-        match response {
-            Some(Ok(Ok(CallToolResponse::Complete(result)))) => Ok(result),
-            Some(Ok(Err(ServiceError::McpError(error)))) => Ok(protocol_error_result(error)),
-            _ => Ok(interrupted_operation_result(&lease.0, &mut slot).await),
-        }
-    }
-
-    pub async fn call(
-        self: &Arc<Self>,
-        id: String,
-        request: CallToolRequestParams,
-    ) -> Result<CallToolResult> {
-        // A caller disconnect must not cause an edit to be replayed or its child
-        // to be evicted while the operation may still be executing.
-        let manager = self.clone();
-        tokio::spawn(async move { manager.call_owned(id, request).await }).await?
-    }
     pub fn begin_shutdown(&self) {
         self.shutdown.cancel();
     }
@@ -464,9 +349,46 @@ impl Manager {
             .map(|(k, _)| k.clone())
             .collect();
         for id in idle {
-            if Self::stop_locked(&mut state, &id).await.is_err() {
+            if self.stop_locked(&mut state, &id).await.is_err() {
                 eprintln!("Serena idle process cleanup failed");
             }
+        }
+    }
+    fn idle_guard(
+        &self,
+        job: &briareus_scheduler::Job,
+        session: &Session,
+    ) -> Option<briareus_scheduler::Outcome> {
+        use briareus_scheduler::{Outcome, now};
+        let timeout = job.idle_timeout(self.settings.idle);
+        if session.count() != 0 {
+            return Some(Outcome::Deferred(
+                now() + self.settings.sweep.as_millis() as i64,
+            ));
+        }
+        // The last active lease may replace the engine before releasing its count.
+        if !self.activity.current(job) {
+            return Some(Outcome::Cancelled);
+        }
+        let remaining = timeout.saturating_sub(session.idle());
+        if !remaining.is_zero() {
+            return Some(Outcome::Deferred(now() + remaining.as_millis() as i64 + 1));
+        }
+        None
+    }
+    pub async fn expire(&self, job: &briareus_scheduler::Job) -> briareus_scheduler::Outcome {
+        let id = job.resource_id.as_str();
+        use briareus_scheduler::Outcome;
+        let mut state = self.state.lock().await;
+        let Some(session) = state.sessions.get(id) else {
+            return Outcome::Cancelled;
+        };
+        if let Some(result) = self.idle_guard(job, session) {
+            return result;
+        }
+        match self.stop_locked(&mut state, id).await {
+            Ok(()) => Outcome::Done,
+            Err(_) => Outcome::Retry("project_stop"),
         }
     }
     pub async fn close(&self) {
@@ -565,3 +487,5 @@ mod tests {
         assert!(manager.list().await.is_empty());
     }
 }
+
+mod sessions;

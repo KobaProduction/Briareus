@@ -12,6 +12,7 @@ const MAX_CHUNKS: usize = 32;
 pub(super) struct Fields {
     service: Box<str>,
     time: u64,
+    actor: Option<u128>,
     duration: Option<f64>,
     status: &'static str,
 }
@@ -21,6 +22,7 @@ impl Fields {
         Self {
             service: record["service"].as_str().unwrap_or_default().into(),
             time: record["at_ms"].as_u64().unwrap_or_default(),
+            actor: record["actor_label"].as_str().and_then(actor_key),
             duration: None,
             status: if active { "processing" } else { "interrupted" },
         }
@@ -40,6 +42,10 @@ impl Fields {
 
 #[derive(Default)]
 pub(crate) struct Search {
+    page: Option<usize>,
+    size: Option<usize>,
+    sort: Option<String>,
+    actor: Option<u128>,
     before: Option<u64>,
     service: Option<String>,
     tool: Option<String>,
@@ -50,17 +56,57 @@ pub(crate) struct Search {
     max: Option<f64>,
 }
 
+fn actor_key(value: &str) -> Option<u128> {
+    let hex = value.strip_prefix("account-")?;
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u128::from_str_radix(hex, 16).ok()
+}
+
 fn number<T: std::str::FromStr>(v: Option<&String>) -> Result<Option<T>, ()> {
     v.map(|s| s.parse().map_err(|_| ())).transpose()
 }
 
+struct SortKey {
+    index: usize,
+    time: u64,
+    duration: Option<f64>,
+}
+impl SortKey {
+    fn compare(&self, other: &Self, sort: Option<&str>) -> std::cmp::Ordering {
+        match sort {
+            Some("oldest") => self
+                .time
+                .cmp(&other.time)
+                .then(self.index.cmp(&other.index)),
+            Some("fastest") => self
+                .duration
+                .unwrap_or(f64::INFINITY)
+                .total_cmp(&other.duration.unwrap_or(f64::INFINITY))
+                .then(other.index.cmp(&self.index)),
+            Some("slowest") => other
+                .duration
+                .unwrap_or(-1.)
+                .total_cmp(&self.duration.unwrap_or(-1.))
+                .then(other.index.cmp(&self.index)),
+            // The live first page uses the journal's admission order too.
+            _ => other.index.cmp(&self.index),
+        }
+    }
+}
 impl Search {
     pub(crate) const KEYS: &'static [&'static str] = &[
-        "before", "service", "tool", "status", "from", "to", "min", "max",
+        "page", "size", "sort", "actor", "before", "service", "tool", "status", "from", "to",
+        "min", "max",
     ];
 
     pub(crate) fn parse(mut v: BTreeMap<String, String>) -> Result<Self, ()> {
         let q = Self {
+            page: number(v.get("page"))?,
+            size: number(v.get("size"))?,
+            sort: v.remove("sort"),
+            actor: v.get("actor").map(|v| actor_key(v).ok_or(())).transpose()?,
             before: number(v.get("before"))?,
             service: v.remove("service"),
             tool: v.remove("tool"),
@@ -81,6 +127,7 @@ impl Search {
             self.status.as_deref(),
             None | Some("processing" | "interrupted" | "failed" | "succeeded" | "audit_failure")
         );
+        self.validate_page()?;
         if invalid
             || !self.durations_valid()
             || bad_status
@@ -91,6 +138,20 @@ impl Search {
         Ok(())
     }
 
+    fn validate_page(&self) -> Result<(), ()> {
+        if self.page == Some(0)
+            || self.size.is_some_and(|s| !(1..=PAGE).contains(&s))
+            || (self.page.is_none()
+                && (self.sort.is_some() || self.size.is_some() || self.actor.is_some()))
+            || !matches!(
+                self.sort.as_deref(),
+                None | Some("none" | "newest" | "oldest" | "fastest" | "slowest")
+            )
+        {
+            return Err(());
+        }
+        Ok(())
+    }
     fn durations_valid(&self) -> bool {
         self.min
             .iter()
@@ -128,7 +189,8 @@ impl Search {
             return false;
         };
         let f = &call.fields;
-        self.tool.as_deref().is_none_or(|s| s == tool)
+        self.actor.is_none_or(|actor| f.actor == Some(actor))
+            && self.tool.as_deref().is_none_or(|s| s == tool)
             && self.service.as_deref().is_none_or(|s| s == &*f.service)
             && self.status.as_deref().is_none_or(|s| s == f.status)
             && self.from.is_none_or(|n| f.time >= n)
@@ -140,6 +202,9 @@ impl Search {
 
 impl AuditJournal {
     pub(super) fn search_index(&self, q: Search) -> Result<Value, JournalError> {
+        if let Some(page) = q.page {
+            return self.numbered_page(&q, page);
+        }
         let mut cursor = q.before;
         let mut selected = Vec::new();
         let mut more = false;
@@ -155,6 +220,79 @@ impl AuditJournal {
             }
         }
         self.search_page(&selected, cursor, more)
+    }
+
+    fn page_anchor(&self, q: &Search) -> Result<(usize, u64), JournalError> {
+        let inner = self.0.lock().map_err(|_| JournalError)?;
+        let anchor = q.before.unwrap_or(inner.bytes);
+        Ok((
+            inner.calls.partition_point(|c| c.started_at < anchor),
+            anchor,
+        ))
+    }
+
+    fn sort_keys(&self, q: &Search, end: usize) -> Result<Vec<SortKey>, JournalError> {
+        let mut keys = Vec::new();
+        for start in (0..end).step_by(CHUNK) {
+            let inner = self.0.lock().map_err(|_| JournalError)?;
+            if inner.poisoned {
+                return Err(JournalError);
+            }
+            for i in start..end.min(start + CHUNK) {
+                let call = &inner.calls[i];
+                if q.matches(call) {
+                    keys.push(SortKey {
+                        index: i,
+                        time: call.fields.time,
+                        duration: call.fields.duration,
+                    });
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    fn page_rows(
+        &self,
+        keys: &mut [SortKey],
+        offset: usize,
+        size: usize,
+        sort: Option<&str>,
+    ) -> Result<Vec<IndexedCall>, JournalError> {
+        let order = |a: &SortKey, b: &SortKey| a.compare(b, sort);
+        let total = keys.len();
+        if offset > 0 && offset < total {
+            keys.select_nth_unstable_by(offset, order);
+        }
+        let slice = &mut keys[offset..];
+        if slice.len() > size {
+            slice.select_nth_unstable_by(size, order);
+        }
+        let rows = &mut slice[..size.min(total - offset)];
+        rows.sort_unstable_by(order);
+        let inner = self.0.lock().map_err(|_| JournalError)?;
+        Ok(rows
+            .iter()
+            .map(|key| inner.calls[key.index].clone())
+            .collect())
+    }
+    // Admission indices never move. Collect only sort keys in short lock
+    // windows and read at most one page of bodies from the local journal.
+    fn numbered_page(&self, q: &Search, page: usize) -> Result<Value, JournalError> {
+        let size = q.size.unwrap_or(25);
+
+        let (end, anchor) = self.page_anchor(q)?;
+        let mut keys = self.sort_keys(q, end)?;
+        let total = keys.len();
+        let offset = (page - 1).saturating_mul(size).min(total);
+
+        let selected = self.page_rows(&mut keys, offset, size, q.sort.as_deref())?;
+        let mut result = self.search_page(&selected, None, offset + selected.len() < total)?;
+        result["limit"] = json!(size);
+        result["total_calls"] = json!(total);
+        result["anchor"] = json!(anchor);
+        result["scan_limited"] = json!(false);
+        Ok(result)
     }
 
     fn search_page(

@@ -31,6 +31,9 @@ pub(super) fn session_id(headers: &HeaderMap) -> Result<Option<String>, StatusCo
 }
 
 struct OwnerRecord {
+    // Random display identity scoped to this authenticated session lifetime.
+    // The upstream header is never exposed in audit or telemetry.
+    label: u128,
     owner: SessionOwner,
     last_used: Instant,
 }
@@ -55,14 +58,14 @@ fn touch_owned_session(
     id: &str,
     owner: &SessionOwner,
     now: Instant,
-) -> Result<(), StatusCode> {
+) -> Result<u128, StatusCode> {
     let record = state
         .owners
         .get_mut(id)
         .filter(|record| &record.owner == owner)
         .ok_or(StatusCode::NOT_FOUND)?;
     record.last_used = now;
-    Ok(())
+    Ok(record.label)
 }
 
 fn reserve_new_session(state: &mut State) -> Result<(), StatusCode> {
@@ -78,10 +81,12 @@ fn new_admission(
     id: Option<&str>,
     owner: &SessionOwner,
     reserved: bool,
+    label: Option<u128>,
 ) -> Admission {
     Admission {
         boundary: boundary.clone(),
         id: id.map(str::to_owned),
+        label,
         owner: owner.clone(),
         reserved,
     }
@@ -117,16 +122,18 @@ impl SessionBoundary {
         let now = Instant::now();
         expire_idle_sessions(&mut state, now);
         let reserved = id.is_none() && *method == Method::POST;
-        match id {
-            Some(id) => touch_owned_session(&mut state, id, owner, now)?,
-            None if reserved => reserve_new_session(&mut state)?,
-            None => {}
+        if reserved {
+            reserve_new_session(&mut state)?;
         }
-        Ok(new_admission(self, id, owner, reserved))
+        let label = id
+            .map(|id| touch_owned_session(&mut state, id, owner, now))
+            .transpose()?;
+        Ok(new_admission(self, id, owner, reserved, label))
     }
 }
 
 pub(super) struct Admission {
+    pub(super) label: Option<u128>,
     boundary: Arc<SessionBoundary>,
     id: Option<String>,
     owner: SessionOwner,
@@ -157,6 +164,15 @@ fn complete_existing_session(
     Ok(())
 }
 
+impl OwnerRecord {
+    fn new(owner: &SessionOwner) -> Self {
+        Self {
+            label: rand::random(),
+            owner: owner.clone(),
+            last_used: Instant::now(),
+        }
+    }
+}
 fn complete_new_session(
     state: &mut State,
     owner: &SessionOwner,
@@ -174,13 +190,7 @@ fn complete_new_session(
     {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    state.owners.insert(
-        id.to_owned(),
-        OwnerRecord {
-            owner: owner.clone(),
-            last_used: Instant::now(),
-        },
-    );
+    state.owners.insert(id.to_owned(), OwnerRecord::new(owner));
     Ok(())
 }
 

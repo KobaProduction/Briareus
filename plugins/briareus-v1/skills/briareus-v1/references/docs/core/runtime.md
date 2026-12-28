@@ -86,12 +86,14 @@ server-side reconciliation fallback, **not** per-view polling or a new runtime
 execution dependency. Missing events and reconnects require authoritative
 snapshot repair; no stale UI state may be silently portrayed as synchronized.
 
-For current Gateway-owned MCP activity, the Control Panel API performs one
-latest-100 **read-only Gateway journal projection** at most every five seconds,
-publishes changed `gateway.calls` snapshots through the existing authenticated
-WebSocket and sends a distinct unavailable event on source failure. The
-full Calls history is a separately authorized cursor-paginated read, requested
-only when the operator explores older entries. `gateway.calls` is authoritative
+For current Gateway-owned MCP activity, each Control Panel API follows the
+Gateway journal with one outstanding change read per node. The read wakes
+on tool identification or completion, with a four-second recovery timeout.
+Changed latest-100 snapshots reach subscribers over the authenticated WebSocket.
+An unavailable owner produces an explicit unavailable event. Filtered and
+older pages use bounded server queries. An open call follows its own ID even
+outside the snapshot. Payloads travel only through the protected single-call
+endpoint. `gateway.calls` is authoritative
 for public MCP activity. Counts in the operator tool history include only recognized `tools/call`
 admissions, not protocol initialization or discovery traffic. The raw
 Gateway audit retains all transport admissions. Unverifiable MCP outcomes

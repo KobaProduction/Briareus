@@ -12,6 +12,7 @@ on:
       - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
+      - 'shared/scheduler/**'
       - '.github/workflows/rust-analyzer.yaml'
       - '.github/workflows/select-hands.yaml'
   push:
@@ -25,6 +26,7 @@ on:
       - 'shared/hand-required/service-discovery/**'
       - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
+      - 'shared/scheduler/**'
       - '.github/workflows/rust-analyzer.yaml'
       - '.github/workflows/select-hands.yaml'
   workflow_dispatch:
@@ -70,3 +72,43 @@ jobs:
         env:
           OWNER: ${{ matrix.owner }}
         run: docker build -f "services/hands/$OWNER/Dockerfile" -t "briareus-$OWNER-ci" .
+
+  ghidra-scheduler:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.owners), 'ghidra')
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: briareus_scheduler_test
+          POSTGRES_PASSWORD: scheduler-fixture
+        ports:
+          - '127.0.0.1:56483:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d briareus_scheduler_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      valkey:
+        image: valkey/valkey:9.1.2-alpine
+        ports:
+          - '127.0.0.1:56484:6379'
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Check Ghidra idle policy, journal reservations and native release
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: '56483'
+          POSTGRES_DATABASE: briareus_scheduler_test
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: scheduler-fixture
+          VALKEY_URL: redis://127.0.0.1:56484/0
+          VALKEY_NAMESPACE: briareus:test
+          DEPLOYMENT_ENVIRONMENT: fixture
+        run: cargo test --locked --manifest-path services/hands/ghidra/Cargo.toml --test native_lifecycle scheduler::scheduler_pg_policy_reservation_and_release -- --exact --ignored

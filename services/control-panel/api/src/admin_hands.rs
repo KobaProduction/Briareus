@@ -4,6 +4,7 @@ mod analysis_workbench;
 mod appium;
 mod browser;
 mod browser_sessions;
+mod scheduler;
 mod server;
 pub use browser::browser_value;
 
@@ -17,6 +18,7 @@ pub fn routes() -> Router<AdminState> {
         .merge(analysis_workbench::routes())
         .merge(browser::routes())
         .merge(browser_sessions::routes())
+        .merge(scheduler::routes())
         .merge(appium::routes())
 }
 

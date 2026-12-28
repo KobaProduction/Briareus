@@ -1,24 +1,19 @@
 # Briareus history: MCP calls (first scope)
 
-ClickHouse is a separate analytical store, initially **only** for public MCP
-invocation metadata. The Gateway remains the authorization and audit owner.
-The existing durable Gateway journal is retained during migration and is the
-replay/outage buffer. No tool execution may depend on ClickHouse availability.
+Gateway writes one versioned row per MCP tool call. The same row carries
+`request_json`, `response_json` and `metadata_json` with ZSTD level 6.
+Metadata includes the available account and session aliases, call time,
+duration, status and sampled Gateway trace identifiers. The columns
+`trace_id` and `span_id` mirror the sampled identifiers when present.
+Typed fields support the existing aggregate. Use `FINAL` to collapse
+versions by node and call ID. The admission time also protects lookups when
+an offset is reused. The idempotent ALTER statements add empty columns to
+existing volumes. Old payloads cannot be reconstructed. Update Dependencies
+before Gateway. The metrics login has no payload access.
 
-The `mcp_call_events` table stores a bounded, typed projection of public
-MCP tool calls reconstructed by the Gateway journal's indexed summary.
-`call_id` is the durable Gateway admission offset; `(node_id, call_id)` is
-the replay identity.
-`ReplacingMergeTree` eventually merges duplicate replays; readers requiring
-exactly-once presentation must use `FINAL` or group by that identity. `trace_id` and `span_id` are reserved for the independently verified
-end-to-end trace-context contract in Issue #626; they remain empty until
-that correlation is implemented and validated. The
-schema intentionally excludes arguments, response bodies, actor identifiers,
-conversation contents, tokens, firmware and all raw JSON payloads.
-
-Historical agent conversations, messages and contexts are **not** part of this
-migration. Future tables must be separate, with their own owners, access
-controls, retention and deletion policies.
+Calls can contain sensitive text, files and command output even after
+credential masking. Restrict node membership, network access and backups.
+See [Gateway capture and limits](../../gateway/README.md#clickhouse-mcp-calls-projection).
 
 ## Resource and data limits
 
@@ -35,8 +30,8 @@ owner whenever the Compose contract changes.
   Two background merge workers can consolidate small writes.
 - Gateway keeps the durable audit and retries failed inserts. The writer
   waits for ClickHouse to flush asynchronous inserts before acknowledging
-  a batch. It can insert events and read the aggregate view. It cannot
-  read raw events or perform DDL. SQL bootstrap runs as a loopback-only
+  a batch. It can insert events, read the aggregate view and select the three
+  JSON columns with their lookup keys. It cannot perform DDL. SQL bootstrap runs as a loopback-only
   account with a new password on each start. The expanded user config
   contains hashes. Keep the container and data volume private.
 - Daily UTC partitions use a 30-day TTL. The aggregate view filters expired
@@ -75,7 +70,7 @@ profile. The view counts terminal calls after replay deduplication.
 The daily ranking uses the worst five-minute p95 for each tool.
 A successful MCP request does not establish that a native job finished.
 Calls without a recognized tool name do not enter this projection.
-The Control Panel continues to read the Gateway journal.
+The Control Panel reads the authenticated Gateway API.
 
 ## Rollout and recovery
 

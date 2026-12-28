@@ -105,6 +105,65 @@ fn detail_sse_response_matches_single_matching_id() {
     assert!(detail_projection::from_sse(events.repeat(2).as_bytes(), &json!(9)).is_none());
 }
 
+fn custom_request(store: &DetailStore) -> AuditTap {
+    let mut tap = AuditTap::new(Default::default(), "arbitrary".into());
+    tap.bind_details(store.bind("arbitrary", 8));
+    let req = json!({"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"custom","arguments":{"path":"/tmp/test","accessToken":"sensitive"}}});
+    let shared = tap.observer();
+    {
+        let mut observer = shared.lock().unwrap();
+        observer.request_chunk(&serde_json::to_vec(&req).unwrap());
+        observer.request_complete();
+    }
+    let pending = store.lookup(8);
+    assert_eq!(
+        pending["request"]["value"]["params"]["arguments"]["path"],
+        "/tmp/test"
+    );
+    assert_eq!(pending["response"]["state"], "omitted");
+    tap
+}
+async fn custom_response(tap: &mut AuditTap) {
+    let response = json!({"jsonrpc":"2.0","id":"a","result":{"content":[{"type":"text","text":"z".repeat(90000)},{"type":"text","text":"{\"password\":\"sensitive\"}"}],"structuredContent":{"custom":[1,2],"token":"sensitive"}}});
+    let data = format!(
+        "data: {{\"jsonrpc\":\"2.0\",\"method\":\"progress\"}}\r\n\r\ndata: {response}\r\n\r\n"
+    );
+    tap.response(200, Some("text/event-stream"), false);
+    for chunk in data.as_bytes().chunks(3000) {
+        tap.observe(&Ok(Bytes::copy_from_slice(chunk))).await;
+    }
+    tap.completed();
+    tap.snapshot().await.unwrap();
+}
+#[tokio::test]
+async fn history_preserves_unknown_hand_payload_and_masks_credentials() {
+    let store = DetailStore::configure("fixture-node", Some("history")).unwrap();
+
+    let mut tap = custom_request(&store);
+    custom_response(&mut tap).await;
+    let view = store.lookup(8);
+    assert_eq!(
+        view["response"]["value"]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len(),
+        90000
+    );
+    assert_eq!(
+        view["response"]["value"]["result"]["structuredContent"]["custom"],
+        json!([1, 2])
+    );
+    assert!(!view.to_string().contains("sensitive"));
+}
+#[test]
+fn history_masks_error_credentials() {
+    let error = json!({"jsonrpc":"2.0","id":"a","error":{"code":-32000,"message":"failed","data":{"auth":"sensitive"}}});
+    let output =
+        super::history_json::response(error.to_string().as_bytes(), &json!("a"), false).unwrap();
+    assert_eq!(output["error"]["message"], "failed");
+    assert!(!output.to_string().contains("sensitive"));
+}
+
 fn owner(sub: &str) -> briareus_oidc_verifier_rs::VerifiedPrincipal {
     briareus_oidc_verifier_rs::VerifiedPrincipal {
         subject: sub.into(),
@@ -210,6 +269,8 @@ async fn invoke_hand(gateway: &super::McpGateway, url: String, subject: &str) {
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     assert_eq!(bytes.as_ref(), ANSWER.as_bytes());
 }
+
+mod traces;
 
 async fn verify_live_views(gateway: &super::McpGateway) {
     let detail = gateway.audit_detail(0).await.unwrap().unwrap();

@@ -130,17 +130,13 @@ credentials, user identifiers or request URLs are exported.
 
 ## ClickHouse MCP Calls projection
 
-The optional `CLICKHOUSE_PASSWORD` configures an asynchronous, replayable projection of **MCP tool invocation
-metadata only** into `briareus_history.mcp_call_events`. The private URL
-`http://clickhouse:8123` and user `briareus_mcp` are internal defaults. Gateway persists its
-existing local journal first. The projection uses a private `clickhouse.cursor`
-checkpoint in the same Gateway volume; startup replays unprojected entries.
-Failures retry without blocking MCP dispatch. A replay may insert duplicate
-rows before MergeTree merges: exact history readers must use `FINAL` or group
-by `(node_id, call_id)`. No arguments, responses, actor IDs, tokens, messages
-or agent context are sent. The existing Control Panel Calls endpoint continues
-to read the Gateway journal until a separately validated historical read
-migration. Omitting the password disables replication, not public MCP audit.
+With `CLICKHOUSE_PASSWORD`, Gateway sends versions of a call to
+`briareus_history.mcp_call_events` on the private ClickHouse service. The
+local journal owns admission, execution state and terminal metadata. The
+asynchronous writer checkpoints `clickhouse.cursor` after a successful insert.
+It wakes on tool identification and completion. Readers use `FINAL` with
+the node, journal offset and admission time. Deploy the updated ClickHouse
+schema and column grants before upgrading Gateway.
 
 ## Deployment acceptance
 
@@ -291,7 +287,7 @@ unpaired historical admission is classified **interrupted**, never live
 A completed HTTP response whose exact JSON-RPC result cannot be observed is
 `finished` with an **unknown MCP tool result**; it is not misrepresented
 as successful tool execution. Request identity inspection remains bounded to
-16 KiB. Response classification now reads the **standard JSON-RPC outcome
+1 MiB. Response classification now reads the **standard JSON-RPC outcome
 envelope incrementally**: `jsonrpc`, correlated `id`, final `resultType`,
 `result.isError` or protocol `error`. The reader skips image Base64,
 `content`, `structuredContent` and other provider payloads without buffering
@@ -359,29 +355,31 @@ requested private `POST /internal/audit/v1/actors?node=<canonical-node>`
 accepts `{token, ids}` (1–100 unique offsets) under the same authorization;
 it returns per-ID technical actor aliases, optional verified OIDC logins, or
 null without loading any call body.
-No actor labels are added to the realtime snapshot.
+Each authenticated MCP session receives a random display alias scoped to its
+lifetime. The private call summary includes that alias when present. A
+completed call can also include the trace and span IDs of the sampled
+`gateway.mcp.tool` span. The journal and ClickHouse metadata retain these
+identifiers and the account alias. The verified login stays in the private
+journal. List responses and realtime snapshots omit all three identifiers and
+the account alias. No transport session header is stored.
 
-A deployment may deliberately configure `GATEWAY_MCP_DETAIL_CAPTURE` with
-a bounded JSON selection, for example
-`{"node":"example-node","service":"fixture","tools":["list_fixture"]}`.
-Its node must exactly match `BRIAREUS_NODE_ID`. Alternatively,
-`{"node":"example-node","scope":"node"}` explicitly captures the same safe
-projection for all tools on that node, without filtering by actor or service.
-Without a selection, no detail bodies are kept; node-wide details remain
-openable for each recorded call. Every private call detail also includes a
-`summary` reconstructed from the durable, append-only audit journal: service,
-tool, timestamp, phase, HTTP status, MCP outcome and duration. This is
-payload-free diagnostic metadata, survives Gateway restart and is never
-misrepresented as a recorded request or response body. For capture matches only, the Gateway
-temporarily keeps a **filtered JSON projection**, not the verbatim payload:
-bounded counters/pagination and specific booleans/enums, tool name, content
-types and safe result fields. Free text, command output, images, arbitrary
-keys, IDs, headers and credentials are never retained. Each side is bounded
-to 16 KiB before projection; partial or uncorrelated results are omitted.
-The cache holds at most 128 calls, readable for five minutes; expiry is
-checked on every access and swept every 15 seconds. Restart clears it.
-Unavailable history is marked `not_recorded`, not reconstructed from logs.
-This does not enable any release or live capture by default.
+The shipped Compose configuration sets `GATEWAY_MCP_DETAIL_CAPTURE=history`.
+An empty setting also selects history if ClickHouse is configured. This
+captures all Hands at the Gateway. The wire limits are 1 MiB for a tools/call
+request and 4 MiB for a JSON or SSE response. The writer preserves the
+correlated JSON-RPC result or error, including tool-specific fields. HTTP
+headers are never copied. The filter masks known credential fields and common
+inline secrets. Arbitrary output may still contain sensitive data. Operators
+with the node role can inspect other callers' records. Treat the volume,
+backups and node access accordingly.
+
+Only metadata can be replayed from the local journal. The bounded in-memory
+window holds up to 128 calls, 48 MiB and five minutes since capture. A restart
+or prolonged outage before insertion can lose unflushed bodies. Older calls
+without recorded bodies still show their summary. The authenticated detail
+route reads ClickHouse on a cache miss. The list and WebSocket never include
+the payloads. Set `off` to disable body capture and retrieval. Existing JSON
+selections keep the legacy restricted in-memory projection only.
 
 ## OIDC diagnostics
 

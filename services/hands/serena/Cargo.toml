@@ -6,6 +6,7 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
+briareus-scheduler = { path = "../../../shared/scheduler" }
 briareus-guidance = { path = "../../../shared/contracts/guidance", features = ["mcp", "admin"] }
 anyhow = "1"
 axum = "0.8"

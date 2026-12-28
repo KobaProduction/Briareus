@@ -1,6 +1,10 @@
 # Only the Serena Hand and its shared Rust dependencies may enter the image.
 **
 !shared/
+!shared/scheduler/
+!shared/scheduler/Cargo.toml
+!shared/scheduler/src/
+!shared/scheduler/src/**
 !shared/contracts/
 !shared/contracts/guidance/
 !shared/contracts/guidance/Cargo.toml

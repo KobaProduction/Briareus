@@ -18,6 +18,7 @@ pub(crate) fn spawn(state: &AdminState) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(state.core.events.clone().listen()),
         tokio::spawn(state.core.events.clone().listen_playwright()),
+        tokio::spawn(state.core.events.clone().listen_scheduler()),
         tokio::spawn(state.telemetry.clone().run()),
         tokio::spawn(crate::appium_admin::run_health_projection(state.clone())),
         tokio::spawn(publish_workspace_and_browser_status(state.clone())),
@@ -47,8 +48,24 @@ async fn publish_browser_runtime(state: &AdminState) {
     state.publish("browser.runtime", "state", value).await;
 }
 
+fn scheduler_owners(snapshot: &[crate::dependencies::Availability]) -> [bool; 3] {
+    ["playwright", "ghidra", "serena"].map(|owner| {
+        snapshot
+            .iter()
+            .any(|a| a.connected && a.identity.id == owner)
+    })
+}
+
 async fn publish_workspace_and_browser_status(state: AdminState) {
+    let mut previous = None;
     loop {
+        // A startup event may precede expiry of the node-wide negative cache.
+        let current = scheduler_owners(&state.directory.snapshot().await);
+        if previous.replace(current) != Some(current) {
+            state
+                .publish("scheduler.jobs", "reconcile", json!({}))
+                .await;
+        }
         publish_workspace_snapshot(&state).await;
         publish_browser_runtime(&state).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -103,7 +120,15 @@ async fn publish_gateway_call(state: &AdminState, event: GatewayCallPublication)
 }
 
 async fn read_gateway_calls(state: &AdminState, feed: &mut GatewayCallFeed) {
-    let event = match state.identity.audit_recent(None, 100).await {
+    let cursor = feed
+        .previous
+        .as_ref()
+        .and_then(|v| v["journal_bytes"].as_u64());
+    let result = match cursor {
+        Some(after) if !feed.unavailable => state.identity.audit_updates(after).await,
+        _ => state.identity.audit_recent(None, 100).await,
+    };
+    let event = match result {
         Ok(snapshot) => feed.observed(snapshot),
         Err(_) => feed.unavailable(),
     };
@@ -127,12 +152,12 @@ pub(crate) fn spawn_local_ui_diagnostics(state: AdminState) {
 }
 
 async fn reconcile_gateway_tool_calls(state: AdminState) {
-    let mut cadence = tokio::time::interval(Duration::from_secs(5));
-    cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut feed = GatewayCallFeed::default();
     loop {
-        cadence.tick().await;
         read_gateway_calls(&state, &mut feed).await;
+        // Bound fanout under bursts and back off while an older Gateway rejects long reads.
+        let delay = if feed.unavailable { 2500 } else { 200 };
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
 }
 

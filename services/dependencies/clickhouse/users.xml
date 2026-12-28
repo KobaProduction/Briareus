@@ -36,6 +36,7 @@
             <quota>default</quota>
             <grants>
                 <query>GRANT INSERT ON briareus_history.mcp_call_events</query>
+                <query>GRANT SELECT(node_id, call_id, event_time, request_json, response_json, metadata_json) ON briareus_history.mcp_call_events</query>
                 <query>GRANT SELECT ON briareus_history.mcp_metrics_5m</query>
             </grants>
         </briareus_mcp>

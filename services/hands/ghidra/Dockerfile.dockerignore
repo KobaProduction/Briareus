@@ -1,6 +1,10 @@
 # Only the Ghidra native owner and explicitly consumed shared Rust crates.
 **
 !shared/
+!shared/scheduler/
+!shared/scheduler/Cargo.toml
+!shared/scheduler/src/
+!shared/scheduler/src/**
 !shared/contracts/
 !shared/contracts/guidance/
 !shared/contracts/guidance/Cargo.toml

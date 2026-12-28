@@ -18,6 +18,7 @@ export interface GatewayRecentPage {
   limit: number
   scan_limited: boolean
   total_calls: number
+  anchor?: number
   has_more: boolean
   next_before: number | null
   journal_bytes: number

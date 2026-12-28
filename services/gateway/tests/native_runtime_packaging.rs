@@ -298,12 +298,12 @@ fn configuration_and_inner_layer_boundaries() {
 }
 
 #[test]
-fn gateway_detail_capture_requires_explicit_deployment_selection() {
+fn gateway_history_is_enabled_for_all_hands_by_default() {
     for input in ["docker-compose.yaml", "docker-compose.coolify.yaml"] {
         let config = model(input);
         assert_eq!(
             config["services"]["gateway"]["environment"]["GATEWAY_MCP_DETAIL_CAPTURE"],
-            "${GATEWAY_MCP_DETAIL_CAPTURE:-}"
+            "${GATEWAY_MCP_DETAIL_CAPTURE:-history}"
         );
     }
 }

@@ -21,6 +21,7 @@ struct Settings {
 }
 #[derive(Clone)]
 pub struct SessionSettings {
+    changed: tokio::sync::watch::Sender<()>,
     dir: Arc<Dir>,
     value: Arc<Mutex<(Settings, bool)>>,
 }
@@ -119,10 +120,14 @@ impl SessionSettings {
         let (settings, persisted) = load_settings(&dir, default)?;
         Ok(Self {
             dir: Arc::new(dir),
+            changed: tokio::sync::watch::channel(()).0,
             value: Arc::new(Mutex::new((settings, persisted))),
         })
     }
 
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
+    }
     pub fn timeout(&self) -> Result<Duration, EngineError> {
         Ok(Duration::from_secs_f64(
             self.value
@@ -147,6 +152,7 @@ impl SessionSettings {
         persist_settings(&self.dir, &next)?;
         *guard = (next, true);
         drop(guard);
+        self.changed.send_replace(());
         self.get()
     }
 }

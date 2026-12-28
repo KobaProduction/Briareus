@@ -1,24 +1,45 @@
 //! Asynchronous, replayable projection of Gateway's durable MCP audit into ClickHouse.
 //! No MCP execution or admission waits for this analytical sink.
-use super::journal::AuditJournal;
+use super::{
+    detail::{CapturedParts, DetailStore},
+    journal::AuditJournal,
+};
 use crate::config::ClickHouseConfig;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 
+struct Source {
+    journal: AuditJournal,
+    details: DetailStore,
+    pending: std::collections::HashSet<u64>,
+    recovery_cursor: u64,
+}
+
 pub(super) fn start(
     journal: AuditJournal,
+    details: DetailStore,
     notify: Arc<Notify>,
-    config: ClickHouseConfig,
+    config: Arc<ClickHouseConfig>,
     root: PathBuf,
 ) {
-    tokio::spawn(deliver(journal, notify, config, root));
+    tokio::spawn(deliver(
+        Source {
+            journal,
+            details,
+            pending: Default::default(),
+            recovery_cursor: 0,
+        },
+        notify,
+        config,
+        root,
+    ));
 }
 
 async fn deliver(
-    journal: AuditJournal,
+    mut source: Source,
     notify: Arc<Notify>,
-    config: ClickHouseConfig,
+    config: Arc<ClickHouseConfig>,
     root: PathBuf,
 ) {
     let Ok(client) = reqwest::Client::builder()
@@ -30,10 +51,10 @@ async fn deliver(
         return;
     };
     let cursor_file = root.join("clickhouse.cursor");
-    let mut cursor = read_cursor(&cursor_file).unwrap_or(0);
+    let mut cursor = source.resume(&cursor_file);
     let mut unavailable = false;
     loop {
-        let result = drain(&client, &journal, &config, &cursor_file, &mut cursor).await;
+        let result = drain(&client, &mut source, &config, &cursor_file, &mut cursor).await;
         unavailable = handle_delivery_result(result, unavailable, &notify).await;
     }
 }
@@ -97,6 +118,8 @@ fn project_call(node: &str, value: &Value) -> Option<Value> {
     let event_time = chrono::DateTime::from_timestamp_millis(timestamp as i64)?.to_rfc3339();
     Some(json!({
         "node_id":node,"call_id":id,"event_time":event_time,
+        "trace_id":value.get("trace_id").and_then(Value::as_str).unwrap_or_default(),
+        "span_id":value.get("span_id").and_then(Value::as_str).unwrap_or_default(),
         "hand":value.get("service").and_then(Value::as_str).unwrap_or(""),
         "tool":tool,"phase":value.get("phase").and_then(Value::as_str).unwrap_or("unknown"),
         "version":if value["phase"] == "processing" { 1 } else { 2 },
@@ -108,18 +131,15 @@ fn project_call(node: &str, value: &Value) -> Option<Value> {
 
 async fn drain(
     client: &reqwest::Client,
-    journal: &AuditJournal,
+    source: &mut Source,
     config: &ClickHouseConfig,
     cursor_file: &std::path::Path,
     cursor: &mut u64,
 ) -> Result<(), ()> {
     loop {
-        let page = journal.page(*cursor, 65536).await.map_err(|_| ())?;
+        let page = source.journal.page(*cursor, 65536).await.map_err(|_| ())?;
         let next = page["next_cursor"].as_u64().ok_or(())?;
-        let batch = project_page(journal, &config.node, &page).await?;
-        if !batch.is_empty() {
-            insert(client, config, batch).await?;
-        }
+        project_page(client, config, source, &page).await?;
         persist_cursor(cursor_file, next)?;
         *cursor = next;
         if page["eof"] == true {
@@ -128,21 +148,197 @@ async fn drain(
     }
 }
 
-async fn project_page(journal: &AuditJournal, node: &str, page: &Value) -> Result<String, ()> {
-    let mut batch = String::new();
+impl Source {
+    fn resume(&mut self, path: &std::path::Path) -> u64 {
+        self.recovery_cursor = read_cursor(path).unwrap_or(0);
+        self.recovery_cursor
+    }
+
+    fn may_have_request(&self, id: u64) -> bool {
+        // IDs are byte offsets of admission records. A completion after restart
+        // can refer to a request delivered before the last durable checkpoint.
+        // On a fresh backfill the boundary is zero, avoiding a lookup per row.
+        id < self.recovery_cursor || self.pending.contains(&id)
+    }
+
+    fn attach_capture(&mut self, id: u64, row: &mut Value) -> bool {
+        if !self.details.history() {
+            return false;
+        }
+        let Some(CapturedParts { request, response }) = self.details.parts(id) else {
+            return false;
+        };
+        row["request_json"] = Value::from(request.as_ref());
+        if let Some(response) = response {
+            row["response_json"] = Value::from(response.as_ref());
+        }
+        self.version_capture(id, row);
+        true
+    }
+
+    fn version_capture(&mut self, id: u64, row: &mut Value) {
+        // A later metadata-only replay must not replace a captured completion.
+        if row["version"] == 2 {
+            row["version"] = if row.get("response_json").is_some() {
+                json!(4)
+            } else {
+                json!(3)
+            };
+        } else {
+            self.pending.insert(id);
+        }
+    }
+    async fn project_row(
+        &mut self,
+        client: &reqwest::Client,
+        config: &ClickHouseConfig,
+        id: u64,
+    ) -> Result<Option<Value>, ()> {
+        let Some(summary) = self.journal.tool_summary(id).await.map_err(|_| ())? else {
+            return Ok(None);
+        };
+        let Some(mut row) = project_call(&config.node, &summary) else {
+            return Ok(None);
+        };
+        row["metadata_json"] = Value::String(summary.to_string());
+        // Restore a previously saved request if a long-running call outlives the cache.
+        if !self.attach_capture(id, &mut row)
+            && row["version"] == 2
+            && self.may_have_request(id)
+            && let Some(view) = lookup(client, config, id, &summary).await?
+        {
+            row["request_json"] = Value::String(view["request"]["value"].to_string());
+            row["version"] = json!(3);
+        }
+        Ok(Some(row))
+    }
+}
+
+fn page_ids(page: &Value) -> Result<Vec<u64>, ()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::new();
     for record in page["records"].as_array().ok_or(())? {
         if !matches!(record["event"].as_str(), Some("identified" | "completed")) {
             continue;
         }
         let id = record["id"].as_u64().ok_or(())?;
-        if let Some(summary) = journal.tool_summary(id).await.map_err(|_| ())?
-            && let Some(row) = project_call(node, &summary)
-        {
-            batch.push_str(&row.to_string());
-            batch.push('\n');
+        if seen.insert(id) {
+            ids.push(id);
         }
     }
-    Ok(batch)
+    Ok(ids)
+}
+
+async fn project_page(
+    client: &reqwest::Client,
+    config: &ClickHouseConfig,
+    source: &mut Source,
+    page: &Value,
+) -> Result<(), ()> {
+    let mut batch = String::new();
+    let mut completed = Vec::new();
+    for id in page_ids(page)? {
+        let Some(row) = source.project_row(client, config, id).await? else {
+            continue;
+        };
+        if row["version"] != 1 {
+            completed.push(id);
+        }
+        append_row(client, config, &mut batch, row).await?;
+    }
+    if !batch.is_empty() {
+        insert(client, config, batch).await?;
+    }
+    for id in completed {
+        source.pending.remove(&id);
+    }
+    Ok(())
+}
+
+async fn append_row(
+    client: &reqwest::Client,
+    config: &ClickHouseConfig,
+    batch: &mut String,
+    row: Value,
+) -> Result<(), ()> {
+    batch.push_str(&row.to_string());
+    batch.push('\n');
+    if batch.len() >= 4 * 1024 * 1024 {
+        insert(client, config, std::mem::take(batch)).await?;
+    }
+    Ok(())
+}
+const READ_CALL: &str = r"SELECT request_json, response_json, metadata_json
+FROM briareus_history.mcp_call_events FINAL
+WHERE node_id = {node:String} AND call_id = {id:UInt64}
+  AND event_time = fromUnixTimestamp64Milli({ms:Int64}) AND event_time >= now() - INTERVAL 30 DAY
+LIMIT 1 SETTINGS max_threads=1,max_execution_time=4 FORMAT JSONEachRow";
+
+pub(super) async fn lookup(
+    client: &reqwest::Client,
+    config: &ClickHouseConfig,
+    id: u64,
+    summary: &Value,
+) -> Result<Option<Value>, ()> {
+    let at = summary["occurred_at_ms"].as_u64().ok_or(())?;
+    let res = lookup_request(client, config, id, at)
+        .send()
+        .await
+        .map_err(|_| ())?
+        .error_for_status()
+        .map_err(|_| ())?;
+    let data = read_response(res).await?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let row: Value = serde_json::from_slice(&data).map_err(|_| ())?;
+    captured_view(id, summary, &row)
+}
+
+fn lookup_request(
+    client: &reqwest::Client,
+    config: &ClickHouseConfig,
+    id: u64,
+    at: u64,
+) -> reqwest::RequestBuilder {
+    client
+        .post(&config.url)
+        .basic_auth(&config.user, Some(&config.password))
+        .query(&[
+            ("param_node", config.node.as_str()),
+            ("param_id", &id.to_string()),
+            ("param_ms", &at.to_string()),
+        ])
+        .timeout(Duration::from_secs(5))
+        .body(READ_CALL)
+}
+async fn read_response(mut res: reqwest::Response) -> Result<Vec<u8>, ()> {
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| ())? {
+        if data.len() + chunk.len() > 14 * 1024 * 1024 {
+            return Err(());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+fn captured_view(id: u64, summary: &Value, row: &Value) -> Result<Option<Value>, ()> {
+    let Some(request) = row["request_json"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let meta: Value =
+        serde_json::from_str(row["metadata_json"].as_str().ok_or(())?).map_err(|_| ())?;
+    if ["id", "occurred_at_ms", "tool", "service"]
+        .iter()
+        .any(|&k| meta[k] != summary[k])
+    {
+        return Err(());
+    }
+    Ok(Some(super::detail::view(
+        id,
+        request,
+        row["response_json"].as_str(),
+    )))
 }
 
 fn insert_request(
@@ -180,30 +376,4 @@ async fn insert(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn projection_keeps_only_bounded_metadata() {
-        let source = json!({"id":42,"occurred_at_ms":1798156800000_u64,
-            "service":"analysis-g","tool":"project_read","phase":"finished",
-            "mcp_outcome":"succeeded","http_status":200,"duration_ms":31.5,
-            "arguments":{"token":"do-not-store"},"response":"secret"});
-        let row = project_call("koba", &source).unwrap();
-        assert_eq!(row["hand"], "analysis-g");
-        assert_eq!(row["tool"], "project_read");
-        assert_eq!(row["duration_ms"], 31.5);
-        assert!(row.get("arguments").is_none());
-        assert!(row.get("response").is_none());
-        assert!(project_call("koba", &json!({"id":1,"tool":"invalid / name"})).is_none());
-    }
-
-    #[test]
-    fn cursor_is_replayable() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clickhouse.cursor");
-        assert_eq!(read_cursor(&path).unwrap(), 0);
-        persist_cursor(&path, 8192).unwrap();
-        assert_eq!(read_cursor(&path).unwrap(), 8192);
-    }
-}
+mod tests;

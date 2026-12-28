@@ -199,16 +199,11 @@ sessions. Appium Hand operation remains independent of Control Panel.
 ## Shared live Gateway audit snapshots (#598)
 
 The Panel API is a read client of Gateway's protected latest-100 **tool-call**
-audit projection; transport-only MCP requests remain in the private raw audit. One bounded read per node every five seconds is coalesced and
-published as `gateway.calls` snapshots on the existing authenticated realtime
-WebSocket (through the public Gateway relay). All subscribers observe the same
-node-wide event; initial subscription/reconnect uses the API event cache,
-**not** an additional per-tab Gateway request. Loss of the audit reader emits
-an explicit unavailable event while preserving the previous snapshot; the
-Gateway still executes and journals without the Panel running. Individual
-HTTP GETs are reserved for explicit older-history pagination. This is the
-bounded interim reconciliation mode of the [binding interactive administration
-rule](../../../docs/core/runtime.md#interactive-administration-and-owner-events).
+audit projection; transport-only MCP requests remain in the private raw audit. One outstanding journal read per API node waits up to four seconds for a
+change. The API publishes changed snapshots over the authenticated
+`gateway.calls` WebSocket topic. Each replica follows its own Gateway and
+keeps a local snapshot for reconnects. A source outage emits an unavailable
+event. An open call can reconcile by ID even outside the latest 100 calls.
 
 ## Gateway-owned MCP audit reader
 

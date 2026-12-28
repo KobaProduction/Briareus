@@ -252,10 +252,11 @@ real account credentials or ZITADEL sign-in were exercised.
 Follow the [binding interactive administration and event-delivery rule](../../../docs/core/runtime.md#interactive-administration-and-owner-events).
 The Dashboard and MCP Calls subscribe to one authenticated `gateway.calls`
 WebSocket topic; they do not initiate read requests on timers. The Control Panel
-API reads the Gateway recent snapshot once per node every five seconds and
-broadcasts changed state to all clients, not once per tab or table row. The
-WebSocket reconnect/subscribe snapshot reconciles missed changes; the Calls page no longer queries the old Panel audit archive. Only explicit
-older-history pagination sends a separate Gateway cursor GET. Ordinary live views have no Refresh
+API waits for journal changes and publishes changed snapshots to subscribers.
+The first page can use this snapshot. Older pages keep an admission boundary.
+A filtered page and an open call reconcile on relevant changes. The dialog shows the request and response together.
+Its collapsible technical metadata stays open through completion and shows
+the recorded account, session alias and available Gateway trace identifiers. Ordinary live views have no Refresh
 button; relative-time labels update locally. Source unavailability is
 reported without fabricating an MCP status or clearing the last known data.
 A lost authenticated websocket marks the retained metrics/history explicitly
@@ -310,11 +311,9 @@ after disconnect or recovered unfinished admission. The live tool history contai
 validated tool names are visible already during processing. A completed tool
 response without a verifiable JSON-RPC outcome is shown as **Audit error**,
 not as a fictitious tool success or the misleading **Completed (HTTP)**.
-Tool failure, tool success, observation errors and interruption are distinct. The passive observer never stores raw request or result bodies.
-
-MCP Calls pages through all *retained* Gateway entries using explicit byte-offset
-start IDs; batches are bounded to 100, but the history and cumulative count
-are **not truncated to 100**. The obsolete Control Panel archive tab, filters and destructive operations were
+Tool failure, tool success, observation errors and interruption are distinct. Only the authenticated single-call endpoint can return
+captured content. The list uses numbered pages of 5–100 rows and defaults to
+25 rows. The obsolete Control Panel archive tab, filters and destructive operations were
 removed; Gateway history remains read-only and append-only. The retired MCP
 logging/payload/retention settings tab is also removed: it could not control
 Gateway-owned history, and the old Panel audit cleanup endpoint is unavailable. This is not infinite storage:

@@ -68,12 +68,23 @@ impl ProxyFailure {
             Self::ResponseBuild => "proxy_response_build",
             Self::UpstreamHttp => "upstream_http",
             Self::Discovery(failure) => failure.name(),
+            Self::McpExchangeCapacity
+            | Self::McpSurfaceCapacity
+            | Self::McpSessionUnavailable
+            | Self::McpSessionConflict
+            | Self::McpBoundaryInvalidated
+            | Self::McpAuditUnavailable => self.mcp_name(),
+        }
+    }
+    fn mcp_name(self) -> &'static str {
+        match self {
             Self::McpExchangeCapacity => "mcp_exchange_capacity",
             Self::McpSurfaceCapacity => "mcp_surface_capacity",
             Self::McpSessionUnavailable => "mcp_session_unavailable",
             Self::McpSessionConflict => "mcp_session_conflict",
             Self::McpBoundaryInvalidated => "mcp_boundary_invalidated",
             Self::McpAuditUnavailable => "mcp_audit_unavailable",
+            _ => unreachable!("non-MCP failures are classified by name"),
         }
     }
 }
@@ -324,17 +335,22 @@ impl Inner {
         self.log_request_failure(request);
     }
 
-    fn record_tool(&self, result: McpToolTelemetry<'_>) {
+    fn record_tool(&self, result: McpToolTelemetry<'_>) -> Option<(String, String)> {
         let attrs = tool_attributes(result);
         self.tool.calls.add(1, &attrs);
         let duration = result.started.elapsed();
         self.tool
             .duration
             .record(duration.as_secs_f64() * 1000., &attrs);
-        self.trace_tool(result, duration, &attrs);
+        self.trace_tool(result, duration, &attrs)
     }
 
-    fn trace_tool(&self, result: McpToolTelemetry<'_>, duration: Duration, attrs: &[KeyValue]) {
+    fn trace_tool(
+        &self,
+        result: McpToolTelemetry<'_>,
+        duration: Duration,
+        attrs: &[KeyValue],
+    ) -> Option<(String, String)> {
         let now = SystemTime::now();
         let mut span = self
             .tracer
@@ -347,7 +363,9 @@ impl Inner {
         if matches!(result.outcome, "rpc_error" | "tool_error") {
             span.set_status(Status::error("MCP tool reported failure"));
         }
+        let ids = sampled_ids(&span);
         span.end_with_timestamp(now);
+        ids
     }
 }
 
@@ -423,11 +441,11 @@ impl GatewayTelemetry {
         );
     }
 
-    // Passive semantic completion observation, not a durable audit record.
-    pub(crate) fn record_mcp_tool_result(&self, result: McpToolTelemetry<'_>) {
-        if let Some(inner) = &self.0 {
-            inner.record_tool(result);
-        }
+    pub(crate) fn record_mcp_tool_result(
+        &self,
+        result: McpToolTelemetry<'_>,
+    ) -> Option<(String, String)> {
+        self.0.as_ref()?.record_tool(result)
     }
 
     pub(crate) fn shutdown(&self) {
@@ -437,56 +455,15 @@ impl GatewayTelemetry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oidc_caller_rejections_are_warnings_and_provider_failures_are_errors() {
-        for code in [
-            "accessDenied",
-            "loginRequired",
-            "interactionRequired",
-            "callback",
-        ] {
-            assert!(matches!(
-                oidc_failure_severity(code),
-                DiagnosticSeverity::Warning
-            ));
-        }
-        for code in ["providerUnavailable", "verificationFailed"] {
-            assert!(matches!(
-                oidc_failure_severity(code),
-                DiagnosticSeverity::Error
-            ));
-        }
-    }
-
-    #[test]
-    fn token_provider_outages_are_diagnostics() {
-        for reason in [
-            "provider_unavailable",
-            "discovery_failed",
-            "introspection_failed",
-            "invalid_machine_credential",
-        ] {
-            assert!(matches!(
-                token_failure_severity(reason),
-                Some(DiagnosticSeverity::Error)
-            ));
-        }
-    }
-
-    #[test]
-    fn token_rejections_do_not_log_provider_failures() {
-        for reason in [
-            "invalid_token",
-            "invalid_claims",
-            "invalid_signature",
-            "invalid_issuer",
-            "expired",
-        ] {
-            assert!(token_failure_severity(reason).is_none());
-        }
-    }
+fn sampled_ids(span: &impl Span) -> Option<(String, String)> {
+    let context = span.span_context();
+    (context.is_valid() && context.is_sampled()).then(|| {
+        (
+            context.trace_id().to_string(),
+            context.span_id().to_string(),
+        )
+    })
 }
+
+#[cfg(test)]
+mod tests;

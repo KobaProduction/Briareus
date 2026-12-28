@@ -1,3 +1,4 @@
+mod scheduling;
 use anyhow::{Result, ensure};
 use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, ServiceIdentity, Telemetry, TelemetryConfig,
@@ -19,6 +20,7 @@ use uuid::Uuid;
 fn read(key: &str, default: &str) -> String {
     env::var(key).unwrap_or_else(|_| default.into())
 }
+
 fn number(key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
     let n = read(key, &default.to_string())
         .parse::<u64>()
@@ -26,11 +28,32 @@ fn number(key: &str, default: u64, min: u64, max: u64) -> Result<u64> {
     ensure!((min..=max).contains(&n), "invalid {key} range");
     Ok(n)
 }
+
 fn flag(key: &str, default: bool) -> Result<bool> {
     match read(key, if default { "true" } else { "false" }).as_str() {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
         _ => anyhow::bail!("invalid {key}"),
+    }
+}
+
+enum Maintenance {
+    Scheduled(briareus_scheduler::Worker, tokio::task::JoinHandle<()>),
+    Local(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>),
+}
+impl Maintenance {
+    async fn shutdown(self) {
+        match self {
+            Self::Scheduled(worker, feed) => {
+                feed.abort();
+                worker.shutdown(Duration::from_secs(8)).await;
+            }
+            Self::Local(reaper, lease_reaper) => {
+                reaper.abort();
+                lease_reaper.abort();
+                let _ = tokio::join!(reaper, lease_reaper);
+            }
+        }
     }
 }
 
@@ -85,7 +108,9 @@ async fn start_registration(
 async fn owner_sessions() -> Result<Sessions> {
     let store = Store::from_env().await?;
     let runtime = ValkeyState::from_env()?;
-    Ok(Sessions::new(store).with_runtime(runtime))
+    let sessions = Sessions::new(store).with_runtime(runtime);
+    sessions.refresh_deadlines().await?;
+    Ok(sessions)
 }
 
 async fn owner_telemetry(environment: &str) -> Result<Telemetry> {
@@ -107,6 +132,7 @@ fn owner_discovery(
 impl OwnerRuntime {
     async fn new() -> Result<Self> {
         let browser = Browser::new(Settings::from_env()?)?;
+        browser.enable_scheduler().await?;
         let environment = read("DEPLOYMENT_ENVIRONMENT", "");
         let token = read("BRIAREUS_SERVICE_TOKEN", "");
         ensure!(!token.is_empty(), "BRIAREUS_SERVICE_TOKEN is required");
@@ -184,24 +210,43 @@ impl OwnerRuntime {
         )?;
         let (guidance, user_guidance) = self.playwright_guidance().await?;
         let app = self.base_router(management, user_guidance);
-        Ok(if let Some(admin) = guidance {
+        let mut app = if let Some(admin) = guidance {
             app.merge(admin.router("/internal/playwright/v1/guidance"))
         } else {
             app
-        })
+        };
+        if let Some(q) = self.browser.scheduler() {
+            app = app.merge(briareus_scheduler::router(q.clone(), &self.token));
+        }
+        Ok(app)
     }
 
-    async fn serve(self) -> Result<()> {
+    async fn start_maintenance(&self) -> Result<Maintenance> {
+        let Some(queue) = self.browser.scheduler() else {
+            let (tabs, sessions) = spawn_reapers(&self.browser, &self.sessions, &self.telemetry);
+            return Ok(Maintenance::Local(tabs, sessions));
+        };
+        let (worker, feed) = scheduling::start(
+            queue.clone(),
+            self.browser.clone(),
+            self.sessions.clone(),
+            self.telemetry.clone(),
+        )
+        .await?;
+
+        Ok(Maintenance::Scheduled(worker, feed))
+    }
+
+    async fn serve(mut self) -> Result<()> {
         let app = self.router().await?;
         let listener = tokio::net::TcpListener::bind(listen_address()?).await?;
         let (stop, receiver) = watch::channel(false);
-        let registration = start_registration(self.discovery, receiver).await?;
-        let (reaper, lease_reaper) = spawn_reapers(&self.browser, &self.sessions, &self.telemetry);
+        let registration = start_registration(self.discovery.take(), receiver).await?;
+
+        let maintenance = self.start_maintenance().await?;
         let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
         let result = server.await;
-        reaper.abort();
-        lease_reaper.abort();
-        let _ = tokio::join!(reaper, lease_reaper);
+        maintenance.shutdown().await;
         self.browser.shutdown().await;
         let _ = stop.send(true);
         if let Some(registration) = registration {
@@ -217,6 +262,7 @@ impl OwnerRuntime {
 async fn main() -> Result<()> {
     OwnerRuntime::new().await?.serve().await
 }
+
 fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
     Ok(TelemetryConfig {
         endpoint: read("OTEL_ENDPOINT", ""),

@@ -102,6 +102,14 @@ impl ApiError {
         Self(StatusCode::CONFLICT, s.into())
     }
 }
+fn fallback_error_code(status: u16) -> &'static str {
+    match status {
+        500 => "internal_error",
+        504 => "timeout",
+        _ => "http_error",
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let code = match self.0.as_u16() {
@@ -113,9 +121,7 @@ impl IntoResponse for ApiError {
             422 => "validation_error",
             502 => "provider_unavailable",
             503 => "service_unavailable",
-            500 => "internal_error",
-            504 => "timeout",
-            _ => "http_error",
+            status => fallback_error_code(status),
         };
         (self.0,Json(json!({"error":{"version":1,"code":code,"message":self.1,"status":self.0.as_u16()}}))).into_response()
     }
@@ -232,7 +238,7 @@ fn section_owner(section: &str) -> Option<&'static str> {
 }
 
 fn section_session_required(section: &str) -> bool {
-    matches!(section, "skills" | "appium" | "guidance")
+    matches!(section, "skills" | "appium" | "guidance" | "scheduler")
 }
 
 fn authorized_admin_session(headers: &HeaderMap, section: &str) -> bool {

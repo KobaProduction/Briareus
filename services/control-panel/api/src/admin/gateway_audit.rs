@@ -23,20 +23,31 @@ pub(super) fn routes() -> Router<AdminState> {
 
 type Parameters = std::collections::BTreeMap<String, String>;
 
+fn valid_name(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 128
+        && v.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+}
+
+fn valid_actor(v: &str) -> bool {
+    v.strip_prefix("account-")
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn valid_filter(k: &str, v: &str) -> bool {
     match k {
+        "page" => v.parse::<usize>().is_ok_and(|n| n > 0),
+        "size" => v.parse::<usize>().is_ok_and(|n| (1..=100).contains(&n)),
+        "sort" => matches!(v, "none" | "newest" | "oldest" | "fastest" | "slowest"),
+        "actor" => valid_actor(v),
         "from" | "to" | "before" => v.parse::<u64>().is_ok(),
         "min" | "max" => v.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.),
         "status" => matches!(
             v,
             "processing" | "interrupted" | "failed" | "succeeded" | "audit_failure"
         ),
-        "service" | "tool" => {
-            !v.is_empty()
-                && v.len() <= 128
-                && v.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
-        }
+        "service" | "tool" => valid_name(v),
         _ => false,
     }
 }

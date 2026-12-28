@@ -55,8 +55,8 @@ host port, additional network or Keeper is needed. PostgreSQL and Valkey
 retain their existing mounts. Inspect the resolved volume names before
 authorizing a rollout of this shared resource.
 
-Start with two CPUs and 1024 MiB of RAM. Retain invocation metadata for
-30 days. The local read-only report shows volume, failures and latency.
+Start with two CPUs and 1024 MiB of RAM. Retain MCP requests, responses and metadata for
+30 days. Restrict access to the private volume and backups. The local read-only report shows volume, failures and latency.
 Run this inside the ClickHouse container without supplying a password
 on the command line.
 

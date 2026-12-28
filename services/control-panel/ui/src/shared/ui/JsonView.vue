@@ -44,12 +44,15 @@ const parsed = computed(() => {
 
 const formatted = computed(() => parsed.value.structured ? JSON.stringify(parsed.value.value, null, 2) : String(parsed.value.value))
 const display = computed(() => mode.value === "raw" ? raw.value : formatted.value)
-const truncated = computed(() => display.value.length > DISPLAY_LIMIT)
+// MCP envelopes already have a byte budget. Render large ones as a single
+// text node so the tail remains readable without building a huge token tree.
+const largeExact = computed(() => props.exactJson && display.value.length > DISPLAY_LIMIT)
+const truncated = computed(() => !largeExact.value && display.value.length > DISPLAY_LIMIT)
 const visible = computed(() => truncated.value ? `${display.value.slice(0, DISPLAY_LIMIT)}\n…` : display.value)
 
 const tokenPattern = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"\s*:)|("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*")|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
 const tokens = computed<Token[]>(() => {
-  if (mode.value === "raw" || !parsed.value.structured) return [{ text: visible.value || "—", kind: "plain" }]
+  if (largeExact.value || mode.value === "raw" || !parsed.value.structured) return [{ text: visible.value || "—", kind: "plain" }]
   const source = visible.value || "—"
   const result: Token[] = []
   let last = 0

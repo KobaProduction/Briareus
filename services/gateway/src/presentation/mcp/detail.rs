@@ -1,4 +1,4 @@
-//! Optional ephemeral inspection of individually selected tools for this configured node.
+//! Bounded hot window for in-flight calls and the asynchronous ClickHouse writer.
 //! No records are appended to the audit journal; its metadata-only contract is unchanged.
 use super::{audit::valid_name, detail_projection, result_stream::WireMode};
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use std::{
 const TTL: Duration = Duration::from_secs(300);
 const MAX_ENTRIES: usize = 128;
 const MAX_RESPONSE: usize = 16 * 1024;
+const MAX_HISTORY: usize = 4 * 1024 * 1024;
+const CACHE_BYTES: usize = 48 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,14 +60,20 @@ fn valid_tools(tools: &[String]) -> bool {
     !tools.is_empty() && tools.len() <= 32 && tools.iter().all(|tool| valid_name(tool))
 }
 
+pub(super) struct CapturedParts {
+    pub(super) request: Arc<str>,
+    pub(super) response: Option<Arc<str>>,
+}
+
 struct Entry {
     id: u64,
     until: Instant,
-    request: Value,
-    response: Option<Value>,
+    request: Arc<str>,
+    response: Option<Arc<str>>,
 }
 
 struct Cache {
+    history: bool,
     selection: Selection,
     entries: Mutex<VecDeque<Entry>>,
 }
@@ -78,9 +86,13 @@ impl DetailStore {
         let Some(raw) = raw else {
             return Ok(Self::default());
         };
-        let selection = parse_selection(node, raw)
-            .ok_or_else(|| anyhow::anyhow!("Invalid MCP detail capture selection"))?;
+        if raw == "off" {
+            return Ok(Self::default());
+        }
+        let history = raw == "history";
+        let selection = capture_selection(node, raw)?;
         let cache = Arc::new(Cache {
+            history,
             selection,
             entries: Default::default(),
         });
@@ -88,26 +100,33 @@ impl DetailStore {
         Ok(Self(Some(cache)))
     }
 
+    pub(super) fn history(&self) -> bool {
+        self.0.as_ref().is_some_and(|c| c.history)
+    }
+
     pub(super) fn bind(&self, service: &str, id: u64) -> Option<Binding> {
         let cache = self.0.as_ref()?;
         cache.selection.includes_service(service).then(|| Binding {
             cache: cache.clone(),
+            request: Default::default(),
             id,
         })
     }
 
     pub(super) fn lookup(&self, id: u64) -> Value {
-        let Some(cache) = self.0.as_ref() else {
+        let Some(CapturedParts { request, response }) = self.parts(id) else {
             return absent(id);
         };
-        let Ok(mut entries) = cache.entries.lock() else {
-            return absent(id);
-        };
+        view(id, &request, response.as_deref())
+    }
+
+    pub(super) fn parts(&self, id: u64) -> Option<CapturedParts> {
+        let mut entries = self.0.as_ref()?.entries.lock().ok()?;
         purge(&mut entries, Instant::now());
-        entries
-            .iter()
-            .find(|e| e.id == id)
-            .map_or_else(|| absent(id), view)
+        entries.iter().find(|e| e.id == id).map(|e| CapturedParts {
+            request: e.request.clone(),
+            response: e.response.clone(),
+        })
     }
 }
 
@@ -145,17 +164,21 @@ fn recorded(value: &Value) -> Value {
     json!({"state":"recorded","filtered":true,"value":value})
 }
 
-fn view(entry: &Entry) -> Value {
-    let resp = entry
-        .response
+pub(super) fn view(id: u64, request: &str, response: Option<&str>) -> Value {
+    let Ok(req) = serde_json::from_str::<Value>(request) else {
+        return absent(id);
+    };
+    let resp = response
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .as_ref()
         .map_or_else(|| json!({"state":"omitted"}), recorded);
-    json!({"version":1,"id":entry.id,"signature":null,"request":recorded(&entry.request),"response":resp})
+    json!({"version":1,"id":id,"signature":null,"request":recorded(&req),"response":resp})
 }
 
 #[derive(Clone)]
 pub(super) struct Binding {
     cache: Arc<Cache>,
+    request: Arc<std::sync::OnceLock<Arc<str>>>,
     id: u64,
 }
 
@@ -164,31 +187,69 @@ impl Binding {
         if !self.cache.selection.includes_tool(tool) {
             return false;
         }
-        let Ok(mut entries) = self.cache.entries.lock() else {
-            return false;
+        let body = if self.cache.history {
+            super::history_json::clean(value.clone())
+        } else {
+            detail_projection::request(value, tool)
         };
-        let now = Instant::now();
-        purge(&mut entries, now);
-        if entries.len() >= MAX_ENTRIES {
-            entries.pop_front();
+        let body = body.to_string();
+        if body.len() > 2 * 1024 * 1024 {
+            return false;
         }
-        entries.push_back(Entry {
-            id: self.id,
-            until: now + TTL,
-            request: detail_projection::request(value, tool),
-            response: None,
-        });
+        if self.request.set(body.into()).is_err() {
+            return false;
+        }
+        self.store(None);
         true
     }
 
     fn result(&self, projection: Value) {
+        let text = projection.to_string();
+        if text.len() <= MAX_HISTORY {
+            self.store(Some(text.into()));
+        }
+    }
+
+    fn store(&self, response: Option<Arc<str>>) {
+        let Some(request) = self.request.get() else {
+            return;
+        };
         let Ok(mut entries) = self.cache.entries.lock() else {
             return;
         };
-        purge(&mut entries, Instant::now());
-        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == self.id) {
-            entry.response = Some(projection);
+        let now = Instant::now();
+        entries.retain(|e| e.id != self.id && e.until > now);
+        entries.push_back(Entry {
+            id: self.id,
+            request: request.clone(),
+            response,
+            until: now + TTL,
+        });
+        trim_entries(&mut entries);
+    }
+}
+fn capture_selection(node: &str, raw: &str) -> anyhow::Result<Selection> {
+    let selection = if raw == "history" {
+        Selection {
+            node: node.into(),
+            scope: Some(CaptureScope::Node),
+            service: None,
+            tools: None,
         }
+    } else {
+        parse_selection(node, raw)
+            .ok_or_else(|| anyhow::anyhow!("Invalid MCP detail capture selection"))?
+    };
+    Ok(selection)
+}
+fn trim_entries(entries: &mut VecDeque<Entry>) {
+    let size = |e: &Entry| e.request.len() + e.response.as_ref().map_or(0, |s| s.len());
+    let mut bytes: usize = entries.iter().map(size).sum();
+    while entries.len() > MAX_ENTRIES || bytes > CACHE_BYTES {
+        let Some(first) = entries.pop_front() else {
+            break;
+        };
+        bytes -= size(&first);
     }
 }
 
@@ -209,11 +270,19 @@ impl ResponseCapture {
         }
     }
 
+    pub(super) fn history(&self) -> bool {
+        self.binding.cache.history
+    }
     pub(super) fn chunk(&mut self, chunk: &[u8]) {
+        let max = if self.history() {
+            MAX_HISTORY
+        } else {
+            MAX_RESPONSE
+        };
         let Some(bytes) = self.bytes.as_mut() else {
             return;
         };
-        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
+        if bytes.len().saturating_add(chunk.len()) > max {
             self.bytes = None;
         } else {
             bytes.extend_from_slice(chunk);
@@ -222,9 +291,13 @@ impl ResponseCapture {
 
     pub(super) fn finish(self) {
         let Some(bytes) = self.bytes else { return };
-        let value = match self.mode {
-            WireMode::Json => detail_projection::from_json(&bytes, &self.id),
-            WireMode::Sse => detail_projection::from_sse(&bytes, &self.id),
+        let value = if self.binding.cache.history {
+            super::history_json::response(&bytes, &self.id, matches!(self.mode, WireMode::Sse))
+        } else {
+            match self.mode {
+                WireMode::Json => detail_projection::from_json(&bytes, &self.id),
+                WireMode::Sse => detail_projection::from_sse(&bytes, &self.id),
+            }
         };
         if let Some(value) = value {
             self.binding.result(value);

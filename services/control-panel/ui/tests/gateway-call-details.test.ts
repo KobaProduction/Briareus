@@ -35,6 +35,12 @@ describe("node-authorized call details", () => {
     expect(validActors({ ...batch, records: [{ id: 0, actor }, { id: 0, actor }] }, [0, 4])).toBe(false)
     expect(validActors({ ...batch, records: [{ id: 0, actor: { ...actor, label: "actor-subject" } }] }, [0])).toBe(false)
   })
+  test("accepts only a session alias and paired trace identifiers", () => {
+    const summary = { id: 0, service: "demo", tool: "read", phase: "finished", occurred_at_ms: 10, http_status: 200, mcp_outcome: "succeeded", duration_ms: 1, session_label: "session-" + "ab".repeat(16), trace_id: "aa".repeat(16), span_id: "bb".repeat(8) }
+    expect(validDetail({ ...entry, summary }, 0)).toBe(true)
+    expect(validDetail({ ...entry, summary: { ...summary, session_label: "raw-session" } }, 0)).toBe(false)
+    expect(validDetail({ ...entry, summary: { ...summary, span_id: undefined } }, 0)).toBe(false)
+  })
   test("never accepts a different entry, schema revision or unfiltered value", () => {
     expect(validDetail(entry, 1)).toBe(false)
     expect(validDetail({ ...entry, node: '' }, 0)).toBe(false)

@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+regex = "1"
 briareus-guidance = { path = "../../shared/contracts/guidance" }
 rand = "=0.8.8"
 briareus-skills-contracts = { path = "../../contracts/skills" }
@@ -33,7 +34,6 @@ openidconnect = { version = "=4.1.0", default-features = false, features = ["req
 tempfile = "3"
 prost = "0.14"
 yaml-rust2 = { version = "=0.13.0", default-features = false }
-regex = "1"
 aws-lc-rs = "=1.19.0"
 base64 = "=0.22.1"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }

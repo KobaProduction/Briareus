@@ -14,9 +14,9 @@ import { RelativeTime } from "@/shared/ui/relative-time"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/shared/ui/select"
-import { callState, defaultCallFilters, filterCalls, nextCallSort, validSearch, historyParams, type CallFilters } from "./call-filters"
+import { callState, defaultCallFilters, nextCallSort, validSearch, historyParams, type CallFilters } from "./call-filters"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
-import { VirtualInfiniteTable, type DataTableColumn } from "@/shared/ui/table"
+import { PaginatedTable, type DataTableColumn } from "@/shared/ui/table"
 
 const props = withDefaults(defineProps<{ compact?: boolean; recent?: GatewayRecentPage | null }>(), { compact: false })
 const { t } = useI18n()
@@ -26,8 +26,13 @@ const filters = ref(defaultCallFilters())
 const filterOpen = ref(false)
 const draftFilters = ref(defaultCallFilters())
 function openFilters(): void { draftFilters.value = { ...filters.value }; filterOpen.value = true }
-const historical = ref(false)
-const partial = ref(false)
+const page = ref(1)
+const size = ref(25)
+const total = ref(0)
+let anchor: number | undefined
+const revision = ref(0)
+const pageBusy = ref(false)
+let refreshQueued = false
 let searchController: AbortController | undefined
 function applyFilters(): void {
   if (!validSearch(draftFilters.value)) return
@@ -47,7 +52,7 @@ const activeFilters = computed(() => {
   const current = filters.value
   const labels: Array<{ key: Exclude<keyof CallFilters, "sort">; label: string; value: string }> = []
   for (const [key, label] of [["module", t("calls.module")], ["tool", t("calls.tool")], ["status", t("common.status")], ["account", t("calls.accountLabel")], ["from", t("calls.fromTime")], ["to", t("calls.toTime")], ["minDuration", t("calls.minDuration")], ["maxDuration", t("calls.maxDuration")]] as const) {
-    if (current[key]) labels.push({ key, label, value: current[key] })
+    if (current[key]) labels.push({ key, label, value: key === "account" ? accounts.value.find(item => item.value === current[key])?.label ?? current[key] : current[key] })
   }
   return labels
 })
@@ -57,26 +62,28 @@ const optionList = (values: (string | null)[], allLabel: string) => [
 ]
 const modules = computed(() => optionList(records.value.map(row => row.service), t("calls.allModules")))
 const tools = computed(() => optionList(records.value.map(row => row.tool), t("calls.allTools")))
-const accounts = computed(() => optionList([...actors.value.values()].map(actor => actor?.login ?? actor?.label ?? null), t("calls.allAccounts")))
+const accounts = computed(() => {
+  const values = new Map<string, string>()
+  for (const actor of actors.value.values()) if (actor) values.set(actor.label, actor.login ?? actor.label)
+  return [{ value: "", label: t("calls.allAccounts") }, ...Array.from(values, ([value, label]) => ({ value, label }))]
+})
 const statuses = computed(() => [
   { value: "", label: t("calls.allStatuses") },
   ...(["succeeded", "failed", "processing", "interrupted", "audit_failure"] as const).map(value => ({ value, label: t(`calls.statusFilter.${value}`) })),
 ])
-const visibleRecords = computed(() => props.compact ? records.value : filterCalls(records.value, filters.value, actors.value))
 const { enabled: showActors, actors, failed: actorError } = useCallActors(records, computed(() => !props.compact && eventBus.state.sessionActive))
-const selectedId = ref<number | null>(null)
-const selected = computed(() => selectedId.value === null ? null : records.value.find(row => row.id === selectedId.value) ?? null)
+const selected = ref<GatewayInvocation | null>(null)
 function openCall(row: GatewayInvocation): void {
-  if (!props.compact && eventBus.state.sessionActive) selectedId.value = row.id
+  if (!props.compact && eventBus.state.sessionActive) selected.value = row
 }
-watch(selected, current => { if (!current) selectedId.value = null })
+function updateSelected(row: GatewayInvocation): void {
+  if (selected.value?.id === row.id && (lifecycle(selected.value) === "processing" || lifecycle(row) !== "processing")) selected.value = row
+}
 watch(showActors, enabled => { if (!enabled) filters.value.account = "" })
-const loadingMore = ref(false)
 const error = ref("")
 let generation = 0
 let unsubscribeGateway: undefined | (() => void)
-const nextBefore = ref<number | null>(null)
-const hasMore = ref(false)
+const hasMore = computed(() => page.value * size.value < total.value)
 const recentFailures = computed(() => snapshot.value?.records.filter(record => ["failed", "interrupted"].includes(lifecycle(record))).length ?? 0)
 const recentProcessing = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "processing").length ?? 0)
 const recentAuditErrors = computed(() => snapshot.value?.records.filter(record => lifecycle(record) === "audit_failure").length ?? 0)
@@ -103,89 +110,97 @@ function status(record: GatewayInvocation): string {
 function valid(page: GatewayRecentPage | null): page is GatewayRecentPage {
   return page?.version === 1 && Array.isArray(page.records) && Number.isSafeInteger(page.total_calls)
 }
-async function searchHistory(before?: number) {
-  const run = ++generation
-  searchController?.abort()
-  searchController = new AbortController()
-  loadingMore.value = true
-  error.value = ""
-  try {
-    const page = await gatewayCallsApi.search(historyParams(filters.value, before), searchController.signal)
-    if (run !== generation) return
-    if (!valid(page) || (page.has_more && (!Number.isSafeInteger(page.next_before) || page.next_before === null || (before !== undefined && page.next_before >= before)))) throw new Error(t("calls.gatewayInvalid"))
-    records.value = before === undefined ? page.records : records.value.concat(page.records)
-    nextBefore.value = page.next_before
-    hasMore.value = page.has_more
-    partial.value = page.scan_limited
-  } catch {
-    if (run === generation) error.value = t("auditView.searchError")
-  } finally { if (run === generation) loadingMore.value = false }
-}
-watch(() => historyParams(filters.value).toString(), query => {
-  if (props.compact || !eventBus.state.sessionActive) return
+const query = computed(() => {
+  const params = historyParams(filters.value)
+  if (filters.value.account) params.set("actor", filters.value.account)
+  params.set("sort", filters.value.sort)
+  return params.toString()
+})
+
+function invalidate(): void {
   generation++
   searchController?.abort()
-  historical.value = !!query
-  selectedId.value = null
-  partial.value = false
-  error.value = !query && !snapshot.value ? t("calls.gatewayUnavailable") : ""
-  loadingMore.value = false
-  const page = query ? null : snapshot.value
-  records.value = page?.records ?? []
-  nextBefore.value = page?.next_before ?? null
-  hasMore.value = page?.has_more ?? false
-  if (query) void searchHistory()
-})
-function accept(event: BusEvent): void {
-  if (props.compact) return
-  if (historical.value) {
-    if (event.type === "snapshot" && valid(event.data as GatewayRecentPage)) snapshot.value = event.data as GatewayRecentPage
-    if (event.type === "unavailable") snapshot.value = null
+  searchController = undefined
+  refreshQueued = false
+  pageBusy.value = false
+}
+
+function showPage(data: GatewayRecentPage): void {
+  total.value = data.total_calls
+  if (page.value === 1) anchor = data.anchor ?? data.journal_bytes
+  records.value = data.records.slice(0, size.value)
+  error.value = ""
+  const row = records.value.find(item => item.id === selected.value?.id)
+  if (row) updateSelected(row)
+}
+
+async function fetchPage(background = false): Promise<void> {
+  if (props.compact || !eventBus.state.sessionActive) return
+  if (page.value === 1 && query.value === "sort=newest" && snapshot.value && !snapshot.value.scan_limited
+      && snapshot.value.records.length >= Math.min(size.value, snapshot.value.total_calls)) {
+    invalidate()
+    showPage(snapshot.value)
     return
   }
+  if (background && searchController) { refreshQueued = true; return }
+  invalidate()
+  const run = generation
+  searchController = new AbortController()
+  pageBusy.value = !background
+  const params = new URLSearchParams(query.value)
+  params.set("page", String(page.value))
+  params.set("size", String(size.value))
+  if (page.value > 1 && anchor !== undefined) params.set("before", String(anchor))
+  try {
+    const data = await gatewayCallsApi.search(params, searchController.signal)
+    if (run !== generation) return
+    if (!valid(data) || data.limit !== size.value || data.records.length > size.value || !Number.isSafeInteger(data.anchor)) throw new Error()
+    const last = Math.max(1, Math.ceil(data.total_calls / size.value))
+    if (page.value > last) { changePage(last); return }
+    showPage(data)
+  } catch {
+    if (run === generation) error.value = t("auditView.searchError")
+  } finally {
+    if (run === generation) {
+      searchController = undefined
+      pageBusy.value = false
+      if (refreshQueued) void fetchPage(true)
+    }
+  }
+}
+
+function changePage(number: number): void {
+  page.value = number
+  records.value = []
+  if (number === 1) anchor = undefined
+  void fetchPage()
+}
+watch(query, () => { if (!props.compact && eventBus.state.sessionActive) changePage(1) })
+
+function accept(event: BusEvent): void {
+  if (props.compact || !eventBus.state.sessionActive) return
   if (event.type === "unavailable") {
+    invalidate()
+    snapshot.value = null
     error.value = t("calls.gatewayUnavailable")
     return
   }
   if (event.type !== "snapshot") return
-  const page = event.data as GatewayRecentPage | null
-  if (!valid(page)) { error.value = t("calls.gatewayInvalid"); return }
-  const existing = new Set(records.value.map(record => record.id))
-  const overlap = page.records.some(record => existing.has(record.id))
-  if (!records.value.length || !overlap) {
-    // Invalidate any in-flight older-page request before resetting the cursor.
-    generation++
-    // Recover from a missed >100-call window without pretending that the
-    // previous page is still adjacent. The cursor always follows this page.
-    records.value = page.records
-    nextBefore.value = page.next_before
-    hasMore.value = page.has_more
-  } else {
-    const replacements = new Map(page.records.map(record => [record.id, record]))
-    const older = records.value.filter(record => !replacements.has(record.id))
-    records.value = [...page.records, ...older].sort((a, b) => b.id - a.id)
-    // Existing cursor/hasMore remain anchored to the oldest loaded page.
-  }
-  snapshot.value = page
-  error.value = ""
-}
-async function loadMore(): Promise<void> {
-  if (props.compact || loadingMore.value || !hasMore.value || nextBefore.value === null) return
-  if (historical.value) return searchHistory(nextBefore.value)
-  const run = generation
-  loadingMore.value = true
-  error.value = ""
-  try {
-    const next = await gatewayCallsApi.recent(100, { notifyErrors: false }, nextBefore.value)
-    if (run !== generation) return
-    if (next.version !== 1 || !Array.isArray(next.records)) throw new Error(t("calls.gatewayInvalid"))
-    const existing = new Set(records.value.map(record => record.id))
-    records.value = [...records.value, ...next.records.filter(record => !existing.has(record.id))]
-    nextBefore.value = next.next_before
-    hasMore.value = next.has_more
-  } catch (caught) {
-    if (run === generation) error.value = caught instanceof Error ? caught.message : t("calls.gatewayUnavailable")
-  } finally { if (run === generation || !historical.value) loadingMore.value = false }
+  const next = event.data as GatewayRecentPage | null
+  if (!valid(next)) { error.value = t("calls.gatewayInvalid"); return }
+  const recovered = snapshot.value === null || !!error.value
+  snapshot.value = next
+  const row = next.records.find(item => item.id === selected.value?.id)
+  if (row) updateSelected(row)
+  // An old, still open call may finish outside the latest 100 admissions.
+  if (selected.value && (!row || recovered) && lifecycle(selected.value) === "processing") revision.value++
+  // A fixed admission boundary cannot acquire newer rows. Re-read only
+  // if an existing call or a filter can still change membership or order.
+  if (!recovered && page.value > 1 && !pageBusy.value &&
+      !records.value.some(item => lifecycle(item) === "processing") &&
+      !filters.value.status && !filters.value.minDuration && !filters.value.maxDuration &&
+      !["fastest", "slowest"].includes(filters.value.sort)) return
+  void fetchPage(true)
 }
 watch(() => props.recent, current => {
   if (!props.compact) return
@@ -193,29 +208,29 @@ watch(() => props.recent, current => {
   records.value = current?.records.slice(0, 12) ?? []
 }, { immediate: true })
 onMounted(() => {
-  if (!props.compact) unsubscribeGateway = eventBus.subscribe("gateway.calls", accept)
+  if (props.compact) return
+  unsubscribeGateway = eventBus.subscribe("gateway.calls", accept)
+  if (!snapshot.value && !searchController) void fetchPage()
 })
 watch(() => eventBus.state.sessionActive, active => {
-  if (!active && !props.compact) {
-    generation++
-    searchController?.abort()
-    filters.value = defaultCallFilters()
-    draftFilters.value = defaultCallFilters()
-    historical.value = false
-    loadingMore.value = false
-    selectedId.value = null
-    snapshot.value = null
-    records.value = []
-    nextBefore.value = null
-    hasMore.value = false
-    error.value = ""
-  }
+  if (props.compact) return
+  if (active) { void fetchPage(); return }
+  invalidate()
+  filters.value = defaultCallFilters()
+  draftFilters.value = defaultCallFilters()
+  selected.value = null
+  snapshot.value = null
+  records.value = []
+  page.value = 1
+  total.value = 0
+  anchor = undefined
+  error.value = ""
 })
-onBeforeUnmount(() => { generation++; searchController?.abort(); unsubscribeGateway?.() })
+onBeforeUnmount(() => { invalidate(); unsubscribeGateway?.() })
 </script>
 
 <template>
-  <section class="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-testid="gateway-calls-panel" :data-loaded-count="records.length" :data-has-more="hasMore">
+  <section class="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-testid="gateway-calls-panel" :data-loaded-count="records.length" :data-page="page" :data-has-more="hasMore">
     <div class="border-b border-border/70 px-3 py-2.5">
       <div v-if="compact" class="flex min-w-0 items-center justify-between gap-2">
         <h2 class="truncate text-sm font-semibold tracking-tight">{{ t("calls.gatewayTitle") }}</h2>
@@ -297,31 +312,28 @@ onBeforeUnmount(() => { generation++; searchController?.abort(); unsubscribeGate
         <DialogFooter><Button variant="ghost" @click="draftFilters = { ...defaultCallFilters(), sort: filters.sort }">{{ t('calls.resetFilters') }}</Button><Button variant="default" data-testid="apply-call-filters" :disabled="!validSearch(draftFilters)" @click="applyFilters">{{ t('calls.applyFilters') }}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
-    <div v-if="historical" class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
-      <span role="status">{{ t(loadingMore ? "auditView.searching" : partial ? "auditView.partial" : "auditView.results", { count: records.length }) }}</span>
-      <Button v-if="error" size="sm" variant="outline" @click="searchHistory(nextBefore ?? undefined)">{{ t("common.retry") }}</Button>
-      <Button size="sm" variant="ghost" @click="filters = defaultCallFilters()">{{ t("auditView.live") }}</Button>
-    </div>
-    <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }}</p>
-    <p v-else-if="!compact && !historical && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
-    <VirtualInfiniteTable
+    <p v-if="error" role="alert" class="mx-4 mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ error }} <Button size="sm" variant="outline" @click="fetchPage()">{{ t("common.retry") }}</Button></p>
+    <p v-else-if="!compact && !eventBus.topicReady('gateway.calls')" role="status" class="mx-4 mt-3 text-xs text-muted-foreground">{{ t('dashboard.eventsDisconnected') }}</p>
+    <PaginatedTable
+      :hide-pagination="compact"
+      :page="page"
+      :page-size="size"
+      :page-jump-label="t('calls.pageNumber')"
+      :total-rows="compact ? records.length : total"
+      @update:page="changePage"
+      @update:page-size="size = $event"
       :columns="columns"
       :table-label="t('calls.gatewayTitle')"
-      :data-source="visibleRecords"
+      :data-source="records"
       :external-sort="externalSort"
       @sort-header="sortHeader"
-      :loading="historical ? loadingMore && !records.length : !compact && !snapshot && eventBus.topicReady('gateway.calls')"
-      :loading-more="loadingMore"
-      :has-more="!compact && !historical && hasMore"
-      :framed="false"
+      :loading="pageBusy"
       dense
       :row-key="(record: GatewayInvocation) => String(record.id)"
       :scroll-y="compact ? 620 : 700"
-      :virtual="!compact"
       :auto-height="compact"
       :clickable="!compact"
       @row-click="openCall"
-      @end-reached="!historical && loadMore()"
     >
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'time'"><RelativeTime v-if="record.occurred_at_ms > 0" class="block truncate whitespace-nowrap tabular-nums" :value="new Date(record.occurred_at_ms)" compact /><span v-else>—</span></template>
@@ -347,10 +359,7 @@ onBeforeUnmount(() => { generation++; searchController?.abort(); unsubscribeGate
           <TooltipContent>{{ value == null ? undefined : String(value) }}</TooltipContent>
         </Tooltip></template>
       </template>
-    </VirtualInfiniteTable>
-    <CallDetailDialog :record="selected" :status="selected ? status(selected) : ''" @close="selectedId = null" />
-    <div v-if="!compact && hasMore" class="flex justify-center border-t border-border/60 px-4 py-3">
-      <Button size="sm" variant="outline" data-testid="load-older-calls" :disabled="loadingMore" @click="loadMore">{{ t(historical ? "auditView.more" : "calls.gatewayLoadMore") }}</Button>
-    </div>
+    </PaginatedTable>
+    <CallDetailDialog :record="selected" :revision="revision" :status="selected ? status(selected) : ''" @update="updateSelected" @close="selected = null" />
   </section>
 </template>

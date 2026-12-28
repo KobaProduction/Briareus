@@ -10,6 +10,7 @@ use serde_json::Value;
 enum CallPart {
     Recorded { filtered: bool, value: Value },
     NotRecorded {},
+    Unavailable {},
     Omitted {},
 }
 
@@ -40,6 +41,12 @@ struct CallSummary {
     http_status: Option<u16>,
     mcp_outcome: Option<String>,
     duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span_id: Option<String>,
 }
 
 impl CallPart {
@@ -54,9 +61,27 @@ impl CallPart {
     }
 }
 
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
+}
+
 impl CallSummary {
+    fn valid_context(&self) -> bool {
+        let session = self.session_label.as_deref().is_none_or(|s| {
+            s.strip_prefix("session-")
+                .is_some_and(|id| valid_hex(id, 32))
+        });
+        session
+            && match (&self.trace_id, &self.span_id) {
+                (None, None) => true,
+                (Some(trace), Some(span)) => valid_hex(trace, 32) && valid_hex(span, 16),
+                _ => false,
+            }
+    }
+
     fn valid(&self, id: u64) -> bool {
         self.id == id
+            && self.valid_context()
             && self.service.len() <= 96
             && self.tool.as_ref().is_none_or(|tool| tool.len() <= 128)
             && matches!(
@@ -126,7 +151,7 @@ async fn read_detail(
     id: u64,
     node: &str,
 ) -> Result<GatewayCallDetail, IdentityError> {
-    let detail: GatewayCallDetail = read_json_limited(response, 65_536).await?;
+    let detail: GatewayCallDetail = read_json_limited(response, 8 * 1024 * 1024).await?;
     detail
         .valid(id, node)
         .then_some(detail)
@@ -153,12 +178,29 @@ mod tests {
         let parsed: GatewayCallDetail = serde_json::from_value(detail.clone()).unwrap();
         assert!(parsed.valid(0, "node"));
         assert_eq!(serde_json::to_value(parsed).unwrap(), detail);
+        detail["summary"]["session_label"] = json!("session-0123456789abcdef0123456789abcdef");
+        detail["summary"]["trace_id"] = json!("abcdef0123456789abcdef0123456789");
+        check_trace_and_session(&mut detail);
+    }
+
+    fn valid(d: &Value) -> bool {
+        serde_json::from_value::<GatewayCallDetail>(d.clone())
+            .unwrap()
+            .valid(0, "node")
+    }
+
+    fn check_trace_and_session(detail: &mut Value) {
+        assert!(!valid(detail));
+        detail["summary"]["span_id"] = json!("0123456789abcdef");
+        assert!(valid(detail));
+        detail["summary"]["session_label"] = json!("raw-session");
+        assert!(!valid(detail));
+        detail["summary"]
+            .as_object_mut()
+            .unwrap()
+            .remove("session_label");
         detail["summary"]["id"] = json!(1);
-        assert!(
-            !serde_json::from_value::<GatewayCallDetail>(detail)
-                .unwrap()
-                .valid(0, "node")
-        );
+        assert!(!valid(detail));
     }
 
     #[test]

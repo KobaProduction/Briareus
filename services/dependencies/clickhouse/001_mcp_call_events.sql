@@ -1,5 +1,5 @@
--- Gateway-owned MCP invocation metadata only. No prompts, arguments, responses,
--- authentication data, user identifiers, or provider payloads.
+-- The Gateway writes one versioned row per tool call. Existing volumes
+-- acquire the three compressed JSON columns without rewriting old parts.
 CREATE DATABASE IF NOT EXISTS briareus_history;
 CREATE TABLE IF NOT EXISTS briareus_history.mcp_call_events
 (
@@ -22,6 +22,11 @@ ORDER BY (node_id, call_id)
 TTL toDateTime(event_time) + INTERVAL 30 DAY DELETE
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
 
+ALTER TABLE briareus_history.mcp_call_events
+    ADD COLUMN IF NOT EXISTS request_json String DEFAULT '' CODEC(ZSTD(6)),
+    ADD COLUMN IF NOT EXISTS response_json String DEFAULT '' CODEC(ZSTD(6)),
+    ADD COLUMN IF NOT EXISTS metadata_json String DEFAULT '' CODEC(ZSTD(6));
+
 -- Replays and the processing/completion pair share one logical call.
 CREATE OR REPLACE VIEW briareus_history.mcp_metrics_5m
 DEFINER = default SQL SECURITY DEFINER AS
@@ -34,5 +39,5 @@ SELECT
     round(avg(duration_ms), 2) AS avg_ms,
     round(quantileTDigest(0.95)(duration_ms), 2) AS p95_ms
 FROM briareus_history.mcp_call_events FINAL
-WHERE version = 2 AND event_time >= now() - INTERVAL 30 DAY
+WHERE version >= 2 AND event_time >= now() - INTERVAL 30 DAY
 GROUP BY bucket, node_id, hand, tool;

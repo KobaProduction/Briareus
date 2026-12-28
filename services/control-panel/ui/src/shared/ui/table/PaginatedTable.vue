@@ -23,6 +23,11 @@ const props = withDefaults(defineProps<{
   rowKey?: string | ((record: any) => string)
   scrollY?: number
   clickable?: boolean
+  dense?: boolean
+  autoHeight?: boolean
+  hidePagination?: boolean
+  pageJumpLabel?: string
+  externalSort?: { column: string; direction: "asc" | "desc" } | null
 }>(), {
   pageSizeOptions: () => [5, 10, 25, 50, 100],
   loading: false,
@@ -34,6 +39,7 @@ const emit = defineEmits<{
   "update:page": [value: number]
   "update:pageSize": [value: number]
   rowClick: [record: any]
+  sortHeader: [column: string]
 }>()
 
 const { t } = useI18n()
@@ -65,6 +71,12 @@ function setPage(value: number) {
   current.value = value
   emit("update:page", value)
 }
+function jump(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const value = input.valueAsNumber
+  if (Number.isSafeInteger(value) && value >= 1 && value <= pageCount.value && value !== page.value) setPage(value)
+  else input.value = String(page.value)
+}
 function setPageSize(value: string) {
   size.value = Number(value)
   emit("update:pageSize", size.value)
@@ -90,9 +102,11 @@ function setPageSize(value: string) {
       :columns="columns"
       :data-source="filtered"
       :page-limit="local ? pageSize : undefined"
-      :auto-height="local"
+      :auto-height="local || autoHeight"
       responsive
-      @sort-header="current = 1"
+      :external-sort="externalSort"
+      :dense="dense"
+      @sort-header="column => { current = 1; emit('sortHeader', column) }"
       :table-label="tableLabel"
       :total-rows="totalRows"
       :row-index-offset="(page - 1) * pageSize"
@@ -105,7 +119,7 @@ function setPageSize(value: string) {
     >
       <template #bodyCell="slotProps"><slot name="bodyCell" v-bind="slotProps" /></template>
     </DataTable>
-    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+    <div v-if="!hidePagination" class="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
       <div class="flex items-center gap-2">
         <span aria-live="polite" class="tabular-nums">{{ totalRows ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, totalRows) }} / {{ totalRows }}</span>
         <div class="w-16"><Select :model-value="pageSizeSelect" @update:model-value="setPageSize(String($event))">
@@ -118,7 +132,13 @@ function setPageSize(value: string) {
         </Select></div>
       </div>
       <div class="flex items-center gap-2">
-        <span>{{ page }} / {{ pageCount }}</span>
+        <div v-if="pageJumpLabel" class="flex items-center gap-1 tabular-nums">
+          <input type="number" min="1" :max="pageCount" :value="page" :disabled="loading || pageCount <= 1"
+            class="h-8 w-16 rounded-md border border-input bg-background px-1 text-center text-foreground focus-visible:outline-ring"
+            :aria-label="pageJumpLabel" @change="jump" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
+          <span>/ {{ pageCount }}</span>
+        </div>
+        <span v-else class="tabular-nums">{{ page }} / {{ pageCount }}</span>
         <Button variant="outline" size="icon" class="size-8" :aria-label="t('panelMessages.previousPage')" :disabled="!canPrevious" @click="setPage(page - 1)"><ChevronLeft class="size-4" /></Button>
         <Button variant="outline" size="icon" class="size-8" :aria-label="t('panelMessages.nextPage')" :disabled="!canNext" @click="setPage(page + 1)"><ChevronRight class="size-4" /></Button>
       </div>

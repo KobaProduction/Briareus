@@ -55,6 +55,7 @@ const brandLogoUrl = `${import.meta.env.BASE_URL}briareus.svg`
 const DashboardPage = defineAsyncComponent(
   () => import("@/pages/dashboard/DashboardPage.vue"),
 )
+const SchedulerPage = defineAsyncComponent(() => import("@/pages/scheduler/SchedulerPage.vue"))
 const CallsPage = defineAsyncComponent(
   () => import("@/pages/calls/CallsPage.vue"),
 )
@@ -207,7 +208,7 @@ const current = computed(() => {
         : providerPage ? {} : { serviceId: id },
     }
   }
-  const pages = { dashboard: DashboardPage, calls: CallsPage, settings: SettingsPage, connections: ConnectionsPage }
+  const pages = { dashboard: DashboardPage, calls: CallsPage, scheduler: SchedulerPage, settings: SettingsPage, connections: ConnectionsPage }
   const id = coreRouteForPath(activePath.value) ?? "dashboard"
   const meta = coreRoutes.find(route => route.id === id)!
   return { id, label: t(meta.label), component: pages[id], props: {} }

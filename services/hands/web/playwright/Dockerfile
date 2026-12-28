@@ -2,6 +2,8 @@
 # Compile only this Hand and its focused Rust shared dependency.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY shared/scheduler/Cargo.toml shared/scheduler/Cargo.toml
+COPY shared/scheduler/src/ shared/scheduler/src/
 COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
 COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml

@@ -6,6 +6,7 @@ pub mod jobs;
 pub mod mcp;
 pub mod project_storage;
 pub mod projects;
+pub mod scheduling;
 pub mod scripts;
 pub mod session_settings;
 pub mod supervisor;

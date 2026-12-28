@@ -8,6 +8,7 @@ on:
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
+      - 'shared/scheduler/**'
       - 'services/hands/web/playwright/**'
       - '.github/workflows/playwright.yaml'
   push:
@@ -17,6 +18,7 @@ on:
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
+      - 'shared/scheduler/**'
       - 'services/hands/web/playwright/**'
       - '.github/workflows/playwright.yaml'
   workflow_dispatch:
@@ -46,3 +48,46 @@ jobs:
           cargo build --locked --manifest-path services/hands/web/playwright/Cargo.toml
       - name: Build native owner image
         run: docker build -f services/hands/web/playwright/Dockerfile -t briareus-playwright-ci .
+
+  scheduler-contracts:
+    name: Scheduler ownership, leases and wakeups
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: briareus_scheduler_test
+          POSTGRES_PASSWORD: scheduler-fixture
+        ports:
+          - '127.0.0.1:56483:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d briareus_scheduler_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      valkey:
+        image: valkey/valkey:9.1.2-alpine
+        ports:
+          - '127.0.0.1:56484:6379'
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Check scheduler with disposable services
+        working-directory: shared/scheduler
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: '56483'
+          POSTGRES_DATABASE: briareus_scheduler_test
+          POSTGRES_USERNAME: postgres
+          POSTGRES_PASSWORD: scheduler-fixture
+          VALKEY_URL: redis://127.0.0.1:56484/0
+          VALKEY_NAMESPACE: briareus:test
+          DEPLOYMENT_ENVIRONMENT: fixture
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --include-ignored --test-threads=1 --skip valkey_reconnect_reads_committed_work

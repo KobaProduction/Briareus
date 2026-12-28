@@ -54,17 +54,29 @@ pub(super) fn no_store(mut response: Response) -> Response {
 struct RecentPage {
     limit: usize,
     before: Option<u64>,
+    after: Option<u64>,
 }
 
 impl RecentPage {
     fn parse<B>(request: &Request<B>) -> Result<Self, StatusCode> {
-        let values = query(request, &["limit", "before"])?;
+        let values = query(request, &["limit", "before", "after"])?;
         let limit = bounded(values.get("limit"), 100, 1, 100)?;
         let before = values
             .get("before")
             .map(|raw| nonnegative(Some(raw), 0))
             .transpose()?;
-        Ok(Self { limit, before })
+        let after = values
+            .get("after")
+            .map(|raw| nonnegative(Some(raw), 0))
+            .transpose()?;
+        if after.is_some() && before.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(Self {
+            limit,
+            before,
+            after,
+        })
     }
 }
 
@@ -88,6 +100,11 @@ async fn recent(state: &AppState, request: &Request<()>) -> Response {
         Ok(page) => page,
         Err(status) => return status.into_response(),
     };
+    if let Some(after) = page.after
+        && state.mcp.wait_for_audit(after).await.is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     no_store(
         match state.mcp.audit_recent(page.before, page.limit).await {
             Ok(value) => axum::Json(value).into_response(),

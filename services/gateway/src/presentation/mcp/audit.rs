@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::result_stream::{ResultStream, WireMode};
 
-const MAX_REQUEST_BYTES: usize = 256 * 1024;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_NAME_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,6 +32,7 @@ impl ResultKind {
 pub(super) struct ToolObservation {
     pub(super) tool: String,
     pub(super) outcome: ResultKind,
+    pub(super) trace: Option<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -129,7 +130,7 @@ pub(super) struct AuditTap {
     failed: bool,
     stream: Option<ResultStream>,
     capture: Option<super::detail::ResponseCapture>,
-    resolved: Option<ResultKind>,
+    recorded: bool,
 }
 
 fn response_wire_mode(content_type: Option<&str>) -> Option<WireMode> {
@@ -160,7 +161,7 @@ impl AuditTap {
             failed: false,
             stream: None,
             capture: None,
-            resolved: None,
+            recorded: false,
         }
     }
 
@@ -227,8 +228,24 @@ impl AuditTap {
 
     pub(super) async fn snapshot(&mut self) -> Option<ToolObservation> {
         let tool = self.observer.lock().ok()?.tool_name()?;
+        let outcome = self.finish_outcome().await;
+        if self.ended
+            && (outcome != ResultKind::Unknown
+                || self.capture.as_ref().is_some_and(|c| c.history()))
+            && let Some(capture) = self.capture.take()
+        {
+            capture.finish();
+        }
+        let trace = self.record(&tool, outcome);
+        Some(ToolObservation {
+            tool,
+            outcome,
+            trace,
+        })
+    }
+    async fn finish_outcome(&mut self) -> ResultKind {
         let stream = self.stream.take();
-        let outcome = if self.ended && !self.failed && self.status < 400 {
+        if self.ended && !self.failed && self.status < 400 {
             match stream {
                 Some(stream) => stream.finish().await,
                 None => None,
@@ -236,32 +253,35 @@ impl AuditTap {
         } else {
             None
         }
-        .unwrap_or(ResultKind::Unknown);
-        if outcome != ResultKind::Unknown
-            && let Some(capture) = self.capture.take()
-        {
-            capture.finish();
+        .unwrap_or(ResultKind::Unknown)
+    }
+
+    fn record(&mut self, tool: &str, outcome: ResultKind) -> Option<(String, String)> {
+        if std::mem::replace(&mut self.recorded, true) {
+            return None;
         }
-        self.resolved = Some(outcome);
-        Some(ToolObservation { tool, outcome })
+        self.telemetry.record_mcp_tool_result(McpToolTelemetry {
+            service: &self.service,
+            status: self.status,
+            started: self.started,
+            tool,
+            outcome: outcome.name(),
+        })
     }
 }
 
 impl Drop for AuditTap {
     fn drop(&mut self) {
+        if self.recorded {
+            return;
+        }
         let tool = self
             .observer
             .lock()
             .ok()
             .and_then(|probe| probe.tool_name());
         if let Some(tool) = tool {
-            self.telemetry.record_mcp_tool_result(McpToolTelemetry {
-                service: &self.service,
-                status: self.status,
-                started: self.started,
-                tool: &tool,
-                outcome: self.resolved.unwrap_or(ResultKind::Unknown).name(),
-            });
+            self.record(&tool, ResultKind::Unknown);
         }
     }
 }

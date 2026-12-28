@@ -118,7 +118,7 @@ pub(super) fn from_sse(data: &[u8], id: &Value) -> Option<Value> {
     matched
 }
 
-fn event_data(block: &str) -> String {
+pub(super) fn event_data(block: &str) -> String {
     block
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))

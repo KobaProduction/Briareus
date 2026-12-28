@@ -4,6 +4,7 @@ export const coreRoutes = [
   { id: "dashboard", path: "dashboard", label: "nav.dashboard" },
   { id: "connections", path: "connections", label: "services.connections" },
   { id: "calls", path: "calls", label: "nav.calls" },
+  { id: "scheduler", path: "scheduler", label: "scheduler.title" },
   { id: "settings", path: "settings/interface", label: "nav.settings" },
 ] as const
 
