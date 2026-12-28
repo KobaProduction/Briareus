@@ -2,7 +2,7 @@
 
 Briareus V1 is a **multi-service MCP platform**: one Gateway and Control Panel, independent MCP Hands, and stable PostgreSQL/Valkey/Chromium dependencies. Human authentication uses an external OpenID Connect provider; Briareus does not run a local user identity issuer.
 
-**V1, on branch `v1`, is the only actively developed version.** V2 is a retired experimental prototype. Its former branch was removed after the complete source history was preserved in the annotated Git tag [`archive/v2-final-2026-12-14`](https://github.com/KobaProduction/Briareus/tree/archive/v2-final-2026-12-14). Only selected concepts from its documentation may be considered as optional future directions for V1; see [product direction](docs/core/product-direction.md). Do not port V2 Python source, Rauthy integration or its runtime architecture.
+**V1, on branch `v1`, is the only actively developed version.** V2 is a retired experimental prototype. Only selected concepts from its documentation may be considered as optional future directions for V1; see [product direction](docs/core/product-direction.md). Do not port V2 Python source, Rauthy integration or its runtime architecture.
 
 ## Documentation by owner
 

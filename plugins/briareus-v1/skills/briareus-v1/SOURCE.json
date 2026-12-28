@@ -3,8 +3,8 @@
   "branch": "v1",
   "files": {
     "AGENTS.md": "7ea31bd5a8f51c0ce30dba8a3fe62673930909d23d19163de2c503845a85766c",
-    "README.md": "d9036f6ceda993d822d3a0aa5c8c3d1b00f821efe047937696db70b9cf12bcc3",
-    "docs/README.md": "154119f32406eeaa0f3ca70017cbe08868904be9765778d5925d9200e93c68cb",
+    "README.md": "31455b10d218fd65373c14bf290eca18fa8d8d7fd24854076dc072af588f723a",
+    "docs/README.md": "ab7aefd700abbb20a9a84798c77f1fb537c67a4e42a1a6d8585936b6ef27689b",
     "docs/core/README.md": "3fe2a6753ed79040c5f3f751d168748e4159cc2a604d74a84aa75d50db13f36f",
     "docs/core/architecture-principles.md": "8e1abdcb1f18585cb7af721eb17606da3cbe4563cae8dd1b3a58c36170ed196d",
     "docs/core/product-direction.md": "e937bc6d11eb5f92d2f091f6fb716b2b4609fb5c1077bfaa697b8f3b25638f90",
@@ -77,8 +77,8 @@
   },
   "original_files": {
     "AGENTS.md": "d4636d8896ea563d0111d83b204f9a40b52f193ba7a4d28c760f21e646a5e486",
-    "README.md": "db4fce9362d7c3b41aa38ca9725035e9940bfa8182e63f4589bfbf817162d7da",
-    "docs/README.md": "154119f32406eeaa0f3ca70017cbe08868904be9765778d5925d9200e93c68cb",
+    "README.md": "01c8907a08e3c0859dc2c71e027b02b5f054711dae05177eee2e13c16913e02b",
+    "docs/README.md": "ab7aefd700abbb20a9a84798c77f1fb537c67a4e42a1a6d8585936b6ef27689b",
     "docs/core/README.md": "3fe2a6753ed79040c5f3f751d168748e4159cc2a604d74a84aa75d50db13f36f",
     "docs/core/architecture-principles.md": "8e1abdcb1f18585cb7af721eb17606da3cbe4563cae8dd1b3a58c36170ed196d",
     "docs/core/product-direction.md": "e937bc6d11eb5f92d2f091f6fb716b2b4609fb5c1077bfaa697b8f3b25638f90",
