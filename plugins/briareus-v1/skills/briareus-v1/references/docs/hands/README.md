@@ -16,6 +16,8 @@ documents in this directory. Do not maintain a second static Hand inventory,
 count or deployment-status list here. A source directory or catalog entry does
 not prove that a Hand is installed, connected, enabled or callable.
 
+See [WayLane](../../services/hands/infrastructure/waylane/README.md) for panel accounts, subscription diagnostics and node operations.
+
 ## MCP operation contract
 
 Before a call, inspect the live tool list and input schema, confirm the exact

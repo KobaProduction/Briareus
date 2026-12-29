@@ -1,6 +1,6 @@
 # Briareus brand assets
 
-All 14 MCP icons retain the **complete original Briareus frame** from
+All 15 MCP icons retain the **complete original Briareus frame** from
 `base/frame.svg`: four corner heads and eighteen hands, with their original
 vector paths and approved copper `#E87516` and dark `#0A1928` colors.
 The frame crop is defined once in the canonical SVG `viewBox`, not in an

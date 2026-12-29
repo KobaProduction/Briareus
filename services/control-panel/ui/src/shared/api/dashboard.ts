@@ -11,7 +11,7 @@ export interface DashboardSnapshotMeta {
   error_message?: string
 }
 export interface DashboardState {
-  accounts: { total: number; enabled: number; by_provider: Record<string, number> }
+  accounts: { total: number; enabled: number; by_provider: Partial<Record<string, number>>; unavailable_providers?: string[] }
   calls: { total: number; errors: number; error_rate: number; average_duration_ms: number }
   workspace: WorkspaceStatistics
   workspace_meta: DashboardSnapshotMeta

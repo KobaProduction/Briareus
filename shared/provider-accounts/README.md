@@ -2,7 +2,7 @@
 
 This is a reusable Rust library, not a new service or a separate database.
 Provider Hands use the node's shared PostgreSQL database with distinct schemas:
-`coolify_hand`, `github_hand`, `gitlab_hand`, `grafana_hand` and `signoz_hand`.
+`waylane_hand`, `coolify_hand`, `github_hand`, `gitlab_hand`, `grafana_hand` and `signoz_hand`.
 A closed `ProviderHand` identity selects the schema and private endpoint.
 Grafana's tool-policy tables remain a separate Hand-owned policy concern.
 
@@ -61,6 +61,7 @@ Prefix: `/internal/owner-accounts/v1`.
 | POST | `/accounts/{id}/verify` | Bounded provider verification result |
 | GET/PUT | `/git-policy` | GitHub/GitLab Hand-owned mutation policy |
 | GET/PUT | `/signoz-policy` | SigNoz Hand-owned alert-mutation policy |
+| GET/PUT | `/accounts/{id}/waylane-policy` | WayLane node grants and approved device profiles. GET exposes only HWID presence. PUT requires the account timestamp and policy revision. |
 
 Provider URLs, keys, credentials and SQL errors are never copied into error
 bodies. Invalid changes fail validation; stale revisions conflict; missing

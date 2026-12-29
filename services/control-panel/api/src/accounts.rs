@@ -1,4 +1,8 @@
 //! Typed Control Panel account contracts; runtime provider authority remains with Hands.
+mod owner_mutation;
+#[cfg(test)]
+mod owner_mutation_tests;
+pub(crate) use owner_mutation::provider_account_mutation;
 mod store;
 use briareus_provider_accounts::{
     AccountMutation as ProviderAccountMutation, AccountPublic as ProviderAccountPublic,
@@ -17,6 +21,7 @@ use crate::policies::CommitIdentity;
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Coolify,
+    Waylane,
     Github,
     Gitlab,
     Grafana,
@@ -28,8 +33,9 @@ impl Provider {
         matches!(self, Self::Github | Self::Gitlab)
     }
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Coolify,
+        Self::Waylane,
         Self::Github,
         Self::Gitlab,
         Self::Grafana,
@@ -47,6 +53,7 @@ pub enum AuthType {
     JobToken,
     SignozApiKey,
     CoolifyApiToken,
+    WaylaneApiKey,
     GrafanaServiceToken,
 }
 
@@ -60,6 +67,7 @@ impl AuthType {
             Self::JobToken => "job_token",
             Self::SignozApiKey => "signoz_api_key",
             Self::CoolifyApiToken => "coolify_api_token",
+            Self::WaylaneApiKey => "waylane_api_key",
             Self::GrafanaServiceToken => "grafana_service_token",
         }
     }
@@ -72,6 +80,7 @@ impl AuthType {
             Self::JobToken,
             Self::SignozApiKey,
             Self::CoolifyApiToken,
+            Self::WaylaneApiKey,
             Self::GrafanaServiceToken,
         ]
         .into_iter()
@@ -139,6 +148,7 @@ pub struct AccountPublic {
 fn provider_from_name(name: &str) -> Result<Provider, AccountError> {
     match name {
         "coolify" => Ok(Provider::Coolify),
+        "waylane" => Ok(Provider::Waylane),
         "github" => Ok(Provider::Github),
         "gitlab" => Ok(Provider::Gitlab),
         "grafana" => Ok(Provider::Grafana),
@@ -187,6 +197,8 @@ pub struct ResolvedAccount {
 }
 #[derive(Serialize)]
 pub struct AccountList {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_providers: Vec<Provider>,
     pub accounts: Vec<AccountPublic>,
     pub count: usize,
 }
@@ -238,6 +250,7 @@ fn auth_type_matches_provider(provider: Provider, auth_type: AuthType) -> bool {
         ),
         Provider::Signoz => auth_type == AuthType::SignozApiKey,
         Provider::Coolify => auth_type == AuthType::CoolifyApiToken,
+        Provider::Waylane => auth_type == AuthType::WaylaneApiKey,
         Provider::Grafana => auth_type == AuthType::GrafanaServiceToken,
     }
 }
@@ -309,6 +322,24 @@ fn external_provider_fields(
     })
 }
 
+fn set_waylane_fields(
+    fields: &mut NormalizedProviderFields,
+    external_id: &str,
+) -> Result<(), AccountError> {
+    let url = url::Url::parse(&fields.base_url)
+        .map_err(|_| AccountError::Invalid("invalid WayLane origin"))?;
+    if !fields.verify_tls || url.scheme() != "https" || url.path() != "/" {
+        return Err(AccountError::Invalid(
+            "WayLane requires an HTTPS origin and TLS verification",
+        ));
+    }
+    if !external_id.is_empty() {
+        fields.external_id = Uuid::parse_str(external_id)
+            .map_err(|_| AccountError::Invalid("invalid WayLane subscription UUID"))?
+            .to_string();
+    }
+    Ok(())
+}
 fn normalize_provider_fields(
     payload: &AccountPayload,
 ) -> Result<NormalizedProviderFields, AccountError> {
@@ -320,10 +351,14 @@ fn normalize_provider_fields(
         return Err(AccountError::Invalid("invalid auth_type for provider"));
     }
     if payload.provider == Provider::Github {
-        github_provider_fields(payload.auth_type, external_id)
-    } else {
-        external_provider_fields(payload.provider, base_url, payload.verify_tls, ca_cert_pem)
+        return github_provider_fields(payload.auth_type, external_id);
     }
+    let mut fields =
+        external_provider_fields(payload.provider, base_url, payload.verify_tls, ca_cert_pem)?;
+    if payload.provider == Provider::Waylane {
+        set_waylane_fields(&mut fields, &external_id)?;
+    }
+    Ok(fields)
 }
 
 fn normalize_commit_identity(
@@ -450,292 +485,9 @@ impl Account {
     }
 }
 
-/// A handoff may inherit only metadata for the same provider identity.
-fn inherit_provider_account_identity(
-    payload: &mut AccountPayload,
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<(), AccountError> {
-    let Some(old) = previous else {
-        return Ok(());
-    };
-    let provider = serde_json::to_value(payload.provider)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned));
-    if provider != Some(old.provider.clone()) {
-        return Err(AccountError::Invalid("provider cannot be changed"));
-    }
-    if payload.commit_identity.is_none() {
-        payload.commit_identity = old.commit_identity.as_ref().map(|ci| CommitIdentity {
-            name: ci.name.clone(),
-            email: ci.email.clone(),
-        });
-    }
-    Ok(())
-}
-
-fn stored_timestamp(value: &str) -> Result<NaiveDateTime, AccountError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|timestamp| timestamp.naive_utc())
-        .map_err(|_| AccountError::Storage)
-}
-
-fn provider_account_timestamps(
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<(NaiveDateTime, NaiveDateTime), AccountError> {
-    let created = previous
-        .map(|p| stored_timestamp(&p.created_at))
-        .transpose()?
-        .unwrap_or_else(now);
-    let last_updated = previous
-        .map(|p| stored_timestamp(&p.updated_at))
-        .transpose()?;
-    let updated = last_updated.map_or_else(now, |old| {
-        now().max(old + chrono::Duration::microseconds(1))
-    });
-    Ok((created, updated))
-}
-
-fn normalized_provider_account(
-    payload: AccountPayload,
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<(Account, Zeroizing<String>), AccountError> {
-    let id = previous
-        .map(|p| p.id.clone())
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let (created, updated) = provider_account_timestamps(previous)?;
-    Account::normalize(payload, id, created, updated)
-}
-
-fn sensitive_provider_settings_changed(
-    account: &Account,
-    previous: &ProviderAccountPublic,
-) -> bool {
-    account.auth_type.as_str() != previous.auth_type
-        || account.base_url != previous.base_url
-        || (!account.external_id.is_empty()
-            && Some(account.external_id.as_str()) != previous.external_id.as_deref())
-        || account.verify_tls != previous.verify_tls
-        || (!account.ca_cert_pem.is_empty()
-            && Some(account.ca_cert_pem.as_str()) != previous.ca_cert_pem.as_deref())
-}
-
-fn require_account_credential(
-    account: &Account,
-    secret: &str,
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<(), AccountError> {
-    if secret.is_empty() && previous.is_none() {
-        return Err(AccountError::Invalid("credential is required"));
-    }
-    if let Some(old) = previous
-        && secret.is_empty()
-        && sensitive_provider_settings_changed(account, old)
-    {
-        return Err(AccountError::Invalid(
-            "new credential required when authentication changes",
-        ));
-    }
-    Ok(())
-}
-
-fn projected_commit_identity(public: &AccountPublic) -> Option<ProviderAccountCommitIdentity> {
-    public.commit_identity.as_ref().and_then(|ci| {
-        (!ci.name.is_empty()).then(|| ProviderAccountCommitIdentity {
-            name: ci.name.clone(),
-            email: ci.email.clone(),
-            account_id: Some(public.id.clone()),
-        })
-    })
-}
-
-fn provider_account_name(provider: Provider) -> Result<String, AccountError> {
-    serde_json::to_value(provider)
-        .map_err(|_| AccountError::Storage)?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or(AccountError::Storage)
-}
-
-fn provider_account_projection(
-    account: &Account,
-    public: AccountPublic,
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<ProviderAccountPublic, AccountError> {
-    let provider = provider_account_name(public.provider)?;
-    let commit_identity = projected_commit_identity(&public);
-    Ok(ProviderAccountPublic {
-        id: public.id,
-        alias: public.alias,
-        provider,
-        auth_type: account.auth_type.as_str().to_owned(),
-        base_url: public.base_url,
-        external_id: public.external_id,
-        verify_tls: public.verify_tls,
-        ca_cert_pem: public.ca_cert_pem,
-        enabled: public.enabled,
-        created_at: previous.map_or(public.created_at.clone(), |p| p.created_at.clone()),
-        updated_at: public.updated_at,
-        commit_identity,
-        revision: previous.map_or(1, |p| p.revision + 1),
-    })
-}
-
-/// Normalize provider account changes without writing legacy Panel tables.
-/// The owning Hand performs the final authoritative compare-and-swap.
-pub(crate) fn provider_account_mutation(
-    mut payload: AccountPayload,
-    previous: Option<&ProviderAccountPublic>,
-) -> Result<ProviderAccountMutation, AccountError> {
-    inherit_provider_account_identity(&mut payload, previous)?;
-    let (account, secret) = normalized_provider_account(payload, previous)?;
-    let secret = secret.trim();
-    require_account_credential(&account, secret, previous)?;
-    let public = provider_account_projection(&account, account.public(), previous)?;
-    Ok(ProviderAccountMutation {
-        public,
-        expected_revision: previous.map(|p| p.revision),
-        credential: (!secret.is_empty()).then(|| Zeroizing::new(secret.to_owned())),
-    })
-}
-
 fn now() -> NaiveDateTime {
     let now = Utc::now();
     DateTime::from_timestamp_micros(now.timestamp_micros())
         .expect("valid current time")
         .naive_utc()
-}
-#[cfg(test)]
-mod owner_mutation_tests {
-    use super::*;
-
-    fn github(credential: &str) -> AccountPayload {
-        AccountPayload {
-            alias: "Fixture".into(),
-            provider: Provider::Github,
-            auth_type: AuthType::GithubToken,
-            base_url: String::new(),
-            external_id: String::new(),
-            verify_tls: true,
-            ca_cert_pem: String::new(),
-            enabled: true,
-            credential: Zeroizing::new(credential.into()),
-            commit_identity: None,
-        }
-    }
-
-    fn created_owner_account() -> briareus_provider_accounts::AccountMutation {
-        let created = provider_account_mutation(github("fixture-token"), None).unwrap();
-        assert_eq!(created.public.revision, 1);
-        assert!(created.expected_revision.is_none());
-        assert_eq!(created.public.base_url, "https://api.github.com");
-        assert_eq!(
-            created.credential.as_deref().map(String::as_str),
-            Some("fixture-token")
-        );
-        created
-    }
-
-    fn owner_account_fixture() -> ProviderAccountPublic {
-        let created = created_owner_account();
-        ProviderAccountPublic {
-            updated_at: "2026-12-05T05:28:09.054428Z".into(),
-            created_at: "2026-12-05T05:26:33.617033Z".into(),
-            revision: 1,
-            commit_identity: Some(ProviderAccountCommitIdentity {
-                name: "Fixture User".into(),
-                email: "fixture@example.test".into(),
-                account_id: Some(created.public.id.clone()),
-            }),
-            ..created.public
-        }
-    }
-
-    fn assert_preserved_commit_identity(
-        existing: &ProviderAccountPublic,
-        changed: &ProviderAccountPublic,
-    ) {
-        assert_eq!(
-            changed
-                .commit_identity
-                .as_ref()
-                .map(|value| value.name.as_str()),
-            Some("Fixture User")
-        );
-        assert_eq!(
-            changed
-                .commit_identity
-                .as_ref()
-                .and_then(|value| value.account_id.as_deref()),
-            Some(existing.id.as_str())
-        );
-    }
-
-    fn assert_unchanged_account_identity(existing: &ProviderAccountPublic) {
-        let unchanged = provider_account_mutation(github(""), Some(existing)).unwrap();
-        assert_eq!(unchanged.expected_revision, Some(1));
-        assert_eq!(unchanged.public.revision, 2);
-        assert_eq!(unchanged.public.id, existing.id);
-        assert_eq!(unchanged.public.created_at, existing.created_at);
-        assert!(unchanged.credential.is_none());
-        assert_preserved_commit_identity(existing, &unchanged.public);
-    }
-
-    fn assert_replacement_credential_required(existing: &ProviderAccountPublic) {
-        let mut changed = github("");
-        changed.auth_type = AuthType::GithubApp;
-        changed.external_id = "123".into();
-        assert!(matches!(
-            provider_account_mutation(changed, Some(existing)),
-            Err(AccountError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn owner_updates_preserve_immutable_identity_and_require_credential_on_auth_change() {
-        let existing = owner_account_fixture();
-        assert_unchanged_account_identity(&existing);
-        assert_replacement_credential_required(&existing);
-    }
-
-    #[test]
-    fn owner_account_projection_preserves_public_fields_without_private_revision() {
-        let owner = owner_account_fixture();
-        let id = owner.id.clone();
-        let view = AccountPublic::try_from(owner).unwrap();
-        assert_eq!(view.id, id);
-        assert_eq!(view.provider, Provider::Github);
-        assert_eq!(view.auth_type, AuthType::GithubToken);
-        assert_eq!(
-            view.commit_identity.as_ref().map(|ci| ci.name.as_str()),
-            Some("Fixture User")
-        );
-        let public_json = serde_json::to_value(view).unwrap();
-        assert!(public_json.get("revision").is_none());
-        assert!(public_json["commit_identity"].get("account_id").is_none());
-    }
-
-    #[test]
-    fn owner_account_projection_rejects_unknown_provider_and_auth_type() {
-        let mut wrong_provider = owner_account_fixture();
-        wrong_provider.provider = "unsupported".into();
-        assert!(matches!(
-            AccountPublic::try_from(wrong_provider),
-            Err(AccountError::Storage)
-        ));
-        let mut wrong_auth = owner_account_fixture();
-        wrong_auth.auth_type = "unsupported".into();
-        assert!(matches!(
-            AccountPublic::try_from(wrong_auth),
-            Err(AccountError::Storage)
-        ));
-    }
-
-    #[test]
-    fn owner_account_projection_covers_each_public_provider_name() {
-        for provider in Provider::ALL {
-            let serialized = serde_json::to_value(provider).unwrap();
-            let name = serialized.as_str().unwrap();
-            assert_eq!(provider_from_name(name).unwrap(), provider);
-        }
-    }
 }

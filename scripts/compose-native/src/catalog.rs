@@ -184,7 +184,9 @@ fn approved_export_path(base: &Path, parent: &Path, target: &Path) -> Result<Pat
     ))
 }
 
-pub fn service_dependencies(root: &Path) -> Result<Vec<(PathBuf, BTreeSet<String>)>> {
+pub type ServiceDependencies = (PathBuf, BTreeSet<String>);
+
+pub fn service_dependencies(root: &Path) -> Result<Vec<ServiceDependencies>> {
     services(root)?
         .into_iter()
         .map(|s| Ok((root.join(&s.directory), s.dependencies)))
@@ -205,7 +207,7 @@ mod tests {
     #[test]
     fn actual_services_are_native_and_watches_do_not_include_shared() {
         let owners = services(&root()).unwrap();
-        assert_eq!(owners.len(), 19);
+        assert_eq!(owners.len(), 20);
         let names: BTreeSet<_> = owners.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains("gateway"));
         assert!(names.contains("server"));
@@ -213,7 +215,8 @@ mod tests {
         assert!(names.contains("analysis-g"));
         assert!(names.contains("analysis-r"));
         assert!(names.contains("chromium-provider"));
-        assert_eq!(names.len(), 19);
+        assert!(names.contains("waylane"));
+        assert_eq!(names.len(), 20);
         for owner in &owners {
             assert_eq!(owner.watch_paths, vec![format!("{}/**", owner.directory)]);
             assert!(!owner.watch_paths[0].starts_with("shared/"));
@@ -230,6 +233,9 @@ mod tests {
         let github = by_name("github");
         assert!(github.dependencies.contains("shared/git"));
         assert!(!git.dependencies.contains("services/hands/svc/github"));
+        let waylane = by_name("waylane");
+        assert!(waylane.dependencies.contains("shared/provider-accounts"));
+        assert!(!waylane.dependencies.contains("shared/git"));
         let dep = by_name("dependencies");
         assert_eq!(
             dep.dependencies,
@@ -244,9 +250,9 @@ mod tests {
         assert_eq!(
             text.matches("Compose Location: /docker-compose.coolify.yaml")
                 .count(),
-            19
+            20
         );
-        assert_eq!(text.matches("Watch Paths:\n").count(), 19);
+        assert_eq!(text.matches("Watch Paths:\n").count(), 20);
         assert!(text.contains("[gateway]\nBase Directory: /services/gateway\n"));
         assert!(text.contains("services/gateway/**\n"));
         assert!(!text.contains("PASSWORD=") && !text.contains("TOKEN="));

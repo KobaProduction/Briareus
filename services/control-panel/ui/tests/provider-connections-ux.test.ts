@@ -16,12 +16,12 @@ describe("Provider Connections editor and policy scope", () => {
   test("observability and infrastructure accounts have a full-page route, without a separate Parameters tab", () => {
     const { script, template } = sfc("widgets/provider-configuration/ProviderConfiguration.vue")
     expect(script).toContain('props.provider === "github" || props.provider === "gitlab"')
-    expect(script).toContain('["grafana", "signoz", "coolify"].includes(props.provider)')
+    expect(script).toContain('["grafana", "signoz", "coolify", "waylane"].includes(props.provider)')
     expect(script).toContain("providerSection(navigation.path.value, vcs.value)")
     expect(template).toContain(':inline-editor="pageEditor"')
     expect(template).toContain('<template #policy=')
     expect(template).toContain(':account-id="account.id"')
-    for (const name of ["grafana", "signoz", "coolify"]) {
+    for (const name of ["grafana", "signoz", "coolify", "waylane"]) {
       expect(providerSection(providerSectionPath(name, "parameters"), false)).toBe("accounts")
       const detail = providerSectionPath(name, "accounts/example-account")
       expect(providerSection(detail, false)).toBe("accounts")
@@ -39,6 +39,29 @@ describe("Provider Connections editor and policy scope", () => {
     expect(template).toContain('name="policy"')
     expect(template).toContain('v-if="!inlineEditor"')
     expect(template).toContain(':busy="saving"')
+  })
+
+  test("WayLane policy drafts and in-flight writes participate in the account editor guards", () => {
+    const panel = sfc("features/accounts/AccountsPanel.vue")
+    const widget = sfc("widgets/provider-configuration/ProviderConfiguration.vue")
+    const policy = sfc("features/waylane-policy/WaylanePolicyPanel.vue")
+    expect(policy.script).toContain('emit("draft-state", { dirty: changed, saving: busy })')
+    expect(widget.template).toContain('@draft-state="report"')
+    expect(panel.template).toContain(':report="reportPolicy"')
+    expect(panel.template).toContain(':disabled="saving || connectionLocked"')
+    expect(panel.script).toContain("dirty.value || policyDirty.value")
+    expect(panel.script).toContain("if (editorBusy.value) return")
+    expect(panel.script).toContain("if (editorDirty.value || policySaving.value)")
+    expect(panel.script).toContain("navigation.beforeLeave(")
+    expect(panel.script).toContain('window.addEventListener("beforeunload", protectUnload)')
+    expect(panel.script).toContain("cancelPendingLeave()")
+  })
+
+  test("SigNoz uses a complete, explicitly scoped owner snapshot before applying grants", () => {
+    const { script } = sfc("features/signoz-policy/SignozPolicyPanel.vue")
+    expect(script).toContain('accountsApi.accounts({}, "signoz")')
+    expect(script).toContain('if (!completeSignozAccounts(a, p, props.accountId)) throw')
+    expect(script).not.toContain("p.grants.filter(")
   })
 
   test("Signoz write and test switches expose account-scoped accessible labels", () => {

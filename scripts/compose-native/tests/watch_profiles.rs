@@ -25,14 +25,14 @@ fn count(profile: Profile, path: &str) -> usize {
         .count()
 }
 const FILE_CASES: &[(&str, usize)] = &[
-    (RUNTIME, 15),
-    ("shared/hand-required/hand-core/Cargo.toml", 14),
-    ("shared/hand-required/service-discovery/src/nested/a.rs", 16),
+    (RUNTIME, 16),
+    ("shared/hand-required/hand-core/Cargo.toml", 15),
+    ("shared/hand-required/service-discovery/src/nested/a.rs", 17),
     ("shared/services/catalog/src/lib.rs", 10),
-    ("shared/provider-accounts/src/lib.rs", 6),
+    ("shared/provider-accounts/src/lib.rs", 7),
     ("contracts/grafana/Cargo.toml", 2),
     ("contracts/skills/src/lib.rs", 3),
-    ("shared/contracts/guidance/src/help.rs", 16),
+    ("shared/contracts/guidance/src/help.rs", 17),
     ("shared/scheduler/Cargo.toml", 3),
     ("shared/scheduler/src/schema.sql", 3),
     ("shared/scheduler/src/worker.rs", 3),
@@ -40,11 +40,11 @@ const FILE_CASES: &[(&str, usize)] = &[
     ("shared/hand-required/mcp-runtime/README.md", 0),
     (
         "shared/hand-required/mcp-runtime/src/some_secrets/src.rs",
-        15,
+        16,
     ),
     ("shared/hand-required/mcp-runtime/src/secrets/case.rs", 0),
     ("shared/hand-required/mcp-runtime/src/pub.pem", 0),
-    ("shared/hand-required/mcp-runtime/src/dot.env", 15),
+    ("shared/hand-required/mcp-runtime/src/dot.env", 16),
     ("docs/operations/README.md", 0),
     ("services/hands/appium/README.md", 1),
 ];
@@ -64,7 +64,7 @@ fn current_packages_are_exact_with_no_global_shared_watch() {
             .values()
             .filter(|o| o.watch_inputs.is_some())
             .count(),
-        16
+        17
     );
     for &(path, expected) in FILE_CASES {
         assert_eq!(count(Profile::Packaged, path), expected, "{path}");
@@ -236,7 +236,7 @@ fn positive_folder_rules_are_real_scoped_directories() {
             assert!(!dir.starts_with('!') && !dir.contains('*'));
         }
     }
-    assert_eq!(matched, 16);
+    assert_eq!(matched, 17);
 }
 
 #[test]
@@ -244,13 +244,13 @@ fn folder_rules_preserve_shared_consumer_boundaries() {
     let core = format!("{}/Cargo.toml", package_location("hand-core"));
     let runtime = format!("{}/Cargo.toml", package_location("mcp-runtime"));
     let discovery = format!("{}/Cargo.toml", package_location("service-discovery"));
-    assert_eq!(count(Profile::Folders, &core), 14);
-    assert_eq!(count(Profile::Folders, &runtime), 15);
-    assert_eq!(count(Profile::Folders, &discovery), 16);
-    assert_eq!(count(Profile::Folders, "shared/telemetry/Cargo.toml"), 15);
+    assert_eq!(count(Profile::Folders, &core), 15);
+    assert_eq!(count(Profile::Folders, &runtime), 16);
+    assert_eq!(count(Profile::Folders, &discovery), 17);
+    assert_eq!(count(Profile::Folders, "shared/telemetry/Cargo.toml"), 16);
     assert_eq!(
         count(Profile::Folders, "shared/provider-accounts/Cargo.toml"),
-        6
+        7
     );
     assert_eq!(
         count(Profile::Folders, "shared/hand-required-other/src/lib.rs"),

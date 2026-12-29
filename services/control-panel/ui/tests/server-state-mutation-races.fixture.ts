@@ -119,6 +119,26 @@ test("authoritative settings writes and account mutations outrank in-flight stal
     expect(accountStore.state.accounts).toEqual([])
     expect(accountStore.state.error).toBe("")
     expect(accountStore.state.loading).toBe(false)
+
+    // A standalone WayLane owner remains usable with all unrelated Hands offline.
+    accountStore.upsert(account("other"))
+    const selectedProviders: (string | undefined)[] = []
+    accountsApi.accounts = async (_, provider) => {
+      selectedProviders.push(provider)
+      if (provider !== "waylane") throw new Error("unrelated owner offline")
+      return { accounts: [{ ...account("test-panel"), provider }], count: 1 }
+    }
+    await accountStore.refresh("waylane")
+    expect(selectedProviders).toEqual(["waylane"])
+    expect(accountStore.state.accounts.map(a => a.id)).toEqual(["other", "test-panel"])
+    accountsApi.accounts = async () => { throw new Error("owner unavailable") }
+    await expect(accountStore.refresh("waylane")).rejects.toThrow("owner unavailable")
+    expect(accountStore.state.synced).toBe(false)
+    expect(accountStore.state.error).toBe("owner unavailable")
+    accountsApi.accounts = async () => ({ accounts: [], count: 0 })
+    await accountStore.refresh("waylane")
+    expect(accountStore.state.accounts.map(a => a.id)).toEqual(["other"])
+    accountStore.release("waylane")
   } finally {
     settingsStore.setSessionActive(false)
     accountStore.setSessionActive(false)

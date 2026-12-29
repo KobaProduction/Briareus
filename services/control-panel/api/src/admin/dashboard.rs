@@ -28,6 +28,9 @@ fn enabled_by_provider(
 ) -> Result<serde_json::Map<String, Value>, ApiError> {
     let mut counts = serde_json::Map::new();
     for provider in Provider::ALL {
+        if accounts.unavailable_providers.contains(&provider) {
+            continue;
+        }
         let key = serde_json::to_value(provider)
             .map_err(|_| ApiError::unavailable())?
             .as_str()
@@ -52,7 +55,8 @@ pub async fn dashboard_value(s: &AdminState) -> Result<Value, ApiError> {
     let enabled = accounts.accounts.iter().filter(|a| a.enabled).count();
     let by_provider = enabled_by_provider(&accounts)?;
     Ok(json!({
-        "accounts":{"total":accounts.count,"enabled":enabled,"by_provider":by_provider},
+        "accounts":{"total":accounts.count,"enabled":enabled,"by_provider":by_provider,
+            "unavailable_providers":accounts.unavailable_providers},
         "workspace":workspace.0,"workspace_meta":workspace.1,
         "analysis":analysis_summary(analysis.0),"analysis_meta":analysis.1,
     }))

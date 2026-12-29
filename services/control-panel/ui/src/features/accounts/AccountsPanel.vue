@@ -54,6 +54,14 @@ const displayError = computed(() => error.value || accountStore.state.error)
 const modalOpen = ref(false)
 const editing = ref<AccountRecord | null>(null)
 const saving = ref(false)
+const policyDirty = ref(false)
+const policySaving = ref(false)
+const connectionLocked = computed(() => policyDirty.value || policySaving.value)
+const editorBusy = computed(() => saving.value || policySaving.value)
+function reportPolicy(state: { dirty: boolean; saving: boolean }) {
+  policyDirty.value = state.dirty
+  policySaving.value = state.saving
+}
 const saveError = ref("")
 const credentialReading = ref(false)
 const credentialInvalid = ref(false)
@@ -106,6 +114,7 @@ function currentPayload(): AccountPayload {
 }
 
 const dirty = computed(() => Boolean(draftBaseline.value) && accountDraftDirty(currentPayload(), draftBaseline.value!))
+const editorDirty = computed(() => dirty.value || policyDirty.value)
 const connectionChanged = computed(() => {
   if (!editing.value || !draftBaseline.value) return !editing.value
   return accountConnectionChanged(currentPayload(), draftBaseline.value)
@@ -248,6 +257,7 @@ function resetDraft(): void {
 
 function closeEditor(closeRoute = true): void {
   modalOpen.value = false
+  reportPolicy({ dirty: false, saving: false })
   discardConfirmOpen.value = false
   modalVerifyRun += 1
   editing.value = null
@@ -259,24 +269,49 @@ function closeEditor(closeRoute = true): void {
 }
 
 function requestClose(): void {
-  if (saving.value) return
-  if (dirty.value) {
+  if (editorBusy.value) return
+  if (editorDirty.value) {
     discardConfirmOpen.value = true
     return
   }
   closeEditor()
 }
 
+let pendingLeave: ((allow: boolean) => void) | undefined
+const releaseLeaveGuard = navigation.beforeLeave(() => {
+  if (initialProvider !== "waylane" || !modalOpen.value) return true
+  if (policySaving.value || (saving.value && dirty.value) || discardConfirmOpen.value) return false
+  if (!editorDirty.value) return true
+  discardConfirmOpen.value = true
+  return new Promise<boolean>(resolve => { pendingLeave = resolve })
+})
+
+function cancelPendingLeave(): void {
+  pendingLeave?.(false)
+  pendingLeave = undefined
+}
+watch(discardConfirmOpen, open => { if (!open) cancelPendingLeave() }, { flush: "sync" })
+
 function discardAndClose(): void {
-  if (saving.value) return
-  discardConfirmOpen.value = false
-  closeEditor()
+  if (editorBusy.value) return
+  const proceed = pendingLeave
+  pendingLeave = undefined
+  closeEditor(!proceed)
+  proceed?.(true)
+}
+
+function protectUnload(event: BeforeUnloadEvent): void {
+  if (initialProvider !== "waylane" || !modalOpen.value || (!editorDirty.value && !editorBusy.value)) return
+  event.preventDefault()
+  event.returnValue = true
 }
 
 async function reloadEditing(): Promise<void> {
+  if (connectionLocked.value || editorBusy.value) return
   const current = editing.value
   if (!current) return
   await load()
+  if (connectionLocked.value || editorBusy.value || editing.value?.id !== current.id) return
   const fresh = rows.value.find((row) => row.id === current.id && row.provider === current.provider)
   if (!fresh) {
     accountConflict.value = String(t("accounts.accountMissing"))
@@ -299,7 +334,7 @@ function handleEditorKeydown(event: KeyboardEvent): void {
 async function load(): Promise<void> {
   error.value = ""
   try {
-    await accountStore.refresh()
+    await accountStore.refresh(initialProvider === "waylane" && props.providers.length === 1 ? initialProvider : undefined)
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : "Unable to load accounts"
   }
@@ -352,7 +387,7 @@ async function verifyCurrent(): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  if (!modalOpen.value || saving.value || !dirty.value || !currentDraftVerified.value || credentialReading.value || inputError.value) return
+  if (!modalOpen.value || editorBusy.value || connectionLocked.value || !dirty.value || !currentDraftVerified.value || credentialReading.value || inputError.value) return
   saving.value = true
   accountConflict.value = ""
   saveError.value = ""
@@ -393,7 +428,7 @@ watch(() => accountStore.state.accounts, (accounts) => {
     return
   }
   if (fresh.updated_at === current.updated_at) return
-  if (dirty.value) {
+  if (editorDirty.value || policySaving.value) {
     accountConflict.value = String(t("accounts.accountConflict"))
     return
   }
@@ -407,7 +442,7 @@ watch([() => navigation.path.value, rows], ([path]) => {
   if (segments[2] !== "accounts") return
   const id = segments[3]
   const activeId = editing.value?.id ?? "new"
-  if (modalOpen.value && dirty.value && id !== activeId) {
+  if (modalOpen.value && (editorDirty.value || policySaving.value) && id !== activeId) {
     // Browser Back/Forward must not silently discard verified credentials.
     navigation.navigate(providerSectionPath(initialProvider, `accounts/${activeId}`), true)
     discardConfirmOpen.value = true
@@ -419,8 +454,19 @@ watch([() => navigation.path.value, rows], ([path]) => {
   if (record && (!modalOpen.value || editing.value?.id !== id)) editAccount(record, false)
 }, { immediate: true })
 
-onMounted(() => { void load(); window.addEventListener("keydown", handleEditorKeydown) })
-onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown", handleEditorKeydown) })
+onMounted(() => {
+  void load()
+  window.addEventListener("keydown", handleEditorKeydown)
+  window.addEventListener("beforeunload", protectUnload)
+})
+onBeforeUnmount(() => {
+  releaseLeaveGuard()
+  cancelPendingLeave()
+  window.removeEventListener("beforeunload", protectUnload)
+  modalVerifyRun += 1
+  accountStore.release(initialProvider)
+  window.removeEventListener("keydown", handleEditorKeydown)
+})
 </script>
 
 <template>
@@ -521,11 +567,12 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
           <h3 id="account-connection-heading" class="text-base font-semibold">{{ t("providerPermissions.connectionTitle") }}</h3>
           <p class="mt-1 text-sm text-muted-foreground">{{ t("accounts.description") }}</p>
         </div>
-        <fieldset :disabled="saving" class="min-w-0">
+        <p v-if="connectionLocked" role="status" class="text-sm text-muted-foreground">{{ t("waylane.finishPolicy") }}</p>
+        <fieldset :disabled="saving || connectionLocked" class="min-w-0">
           <AccountFields :form="form" :providers="providers" :editing="Boolean(editing)"
             :keep-existing-credential="!replacementRequired" :credential-session="draftSession"
             :default-identity="defaultIdentity" :identity-preview-state="identityPreviewState"
-            @patch="Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
+            @patch="!connectionLocked && Object.assign(form, $event)" @provider-change="defaults" @auth-change="changeAuth"
             @credential-busy="credentialReading = $event" @credential-invalid="credentialInvalid = $event" />
         </fieldset>
         <div class="min-h-5 text-sm" role="status">
@@ -539,7 +586,7 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
         <p v-if="saveError" role="alert" class="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{{ saveError }}</p>
         <div v-if="accountConflict" role="status" class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
           <span>{{ accountConflict }}</span>
-          <Button size="sm" variant="outline" @click="reloadEditing">{{ t("accounts.reloadAccount") }}</Button>
+          <Button size="sm" variant="outline" :disabled="connectionLocked || editorBusy" @click="reloadEditing">{{ t("accounts.reloadAccount") }}</Button>
         </div>
         <div class="flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
           <Button v-if="(dirty && requiresDraftVerification) || (form.commit_identity && !requiresDraftVerification && identityPreviewState === 'unavailable')"
@@ -561,7 +608,7 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
           <p class="mt-1 text-sm text-muted-foreground">{{ t("providerPermissions.permissionsHint") }}</p>
         </div>
         <p v-if="dirty" role="status" class="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">{{ t("providerPermissions.saveConnectionFirst") }}</p>
-        <div v-else><slot name="policy" :account="editing" /></div>
+        <div v-if="!dirty || connectionLocked"><slot name="policy" :account="editing" :report="reportPolicy" /></div>
       </section>
       <p v-else class="text-sm text-muted-foreground">{{ t("providerPermissions.createThenPermissions") }}</p>
     </div>
@@ -612,7 +659,7 @@ onBeforeUnmount(() => { modalVerifyRun += 1; window.removeEventListener("keydown
       <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[460px]" :close-label="String(t('common.close'))">
         <DialogHeader class="pr-6"><DialogTitle>{{ t('accounts.discardTitle') }}</DialogTitle></DialogHeader>
         <div class="min-h-0 overflow-y-auto overscroll-contain">
-          <p class="text-sm text-muted-foreground">{{ t("accounts.discardHint") }}</p>
+          <p class="text-sm text-muted-foreground">{{ t(policyDirty ? "waylane.discardPolicy" : "accounts.discardHint") }}</p>
         </div>
         <DialogFooter>
         <Button variant="ghost" @click="discardConfirmOpen = false">{{ t("accounts.keepEditing") }}</Button>

@@ -82,6 +82,10 @@ fn policy_routes() -> Router<ProviderAccountStore> {
             &format!("{PROVIDER_ACCOUNT_ADMIN_PATH}/signoz-policy"),
             get(signoz_policy).put(update_signoz_policy),
         )
+        .route(
+            &format!("{PROVIDER_ACCOUNT_ADMIN_PATH}/accounts/{{id}}/waylane-policy"),
+            get(waylane_policy).put(update_waylane_policy),
+        )
 }
 
 fn account_routes() -> Router<ProviderAccountStore> {
@@ -239,6 +243,22 @@ async fn update_signoz_policy(
             .await?,
     ))
 }
+async fn waylane_policy(
+    State(store): State<ProviderAccountStore>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::WaylanePolicy>, ProviderAccountError> {
+    Ok(Json(store.waylane_policy(&id).await?))
+}
+
+async fn update_waylane_policy(
+    State(store): State<ProviderAccountStore>,
+    Path(id): Path<String>,
+    input: Result<Json<crate::WaylanePolicyUpdate>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<crate::WaylanePolicy>, ProviderAccountError> {
+    let Json(update) = input.map_err(|_| ProviderAccountError::Invalid)?;
+    Ok(Json(store.update_waylane_policy(&id, update).await?))
+}
+
 async fn stage(
     State(store): State<ProviderAccountStore>,
     Json(input): Json<ImportAccount>,

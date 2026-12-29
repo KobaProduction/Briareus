@@ -12,6 +12,11 @@ mod http_body;
 mod model;
 mod store;
 mod verify;
+mod waylane;
+pub use waylane::{
+    WaylaneDevice, WaylaneDeviceUpdate, WaylanePolicy, WaylanePolicyUpdate, WaylaneRuntimeDevice,
+    WaylaneRuntimePolicy,
+};
 
 pub use client::ProviderAccountAdminClient;
 pub use http::{

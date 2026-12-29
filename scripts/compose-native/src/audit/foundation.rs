@@ -19,6 +19,7 @@ const FULL_OWNERS: &[&str] = &[
     "services/hands/analysis-r",
     "services/hands/ghidra",
     "services/hands/infrastructure/coolify",
+    "services/hands/infrastructure/waylane",
     "services/hands/observability/grafana",
     "services/hands/observability/signoz",
     "services/hands/radare2",

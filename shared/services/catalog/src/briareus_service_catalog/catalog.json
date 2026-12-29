@@ -35,6 +35,11 @@
     "group": "observability"
   },
   {
+    "id": "waylane",
+    "name": "WayLane",
+    "group": "infrastructure"
+  },
+  {
     "id": "coolify",
     "name": "Coolify",
     "group": "infrastructure"

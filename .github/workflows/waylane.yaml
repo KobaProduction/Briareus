@@ -1,0 +1,58 @@
+name: WayLane CI
+
+on:
+  pull_request:
+    branches: [v1]
+    paths:
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/provider-accounts/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
+      - 'shared/contracts/guidance/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/infrastructure/waylane/**'
+      - '.github/workflows/waylane.yaml'
+  push:
+    branches: [v1]
+    paths:
+      - 'shared/hand-required/hand-core/**'
+      - 'shared/provider-accounts/**'
+      - 'shared/hand-required/mcp-runtime/**'
+      - 'shared/hand-required/service-discovery/**'
+      - 'shared/contracts/guidance/**'
+      - 'shared/telemetry/**'
+      - 'services/hands/infrastructure/waylane/**'
+      - '.github/workflows/waylane.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: waylane-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  waylane-contracts:
+    name: Format, lint, test and build WayLane
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup default 1.95.0
+      - name: Provision disposable native PostgreSQL test toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          echo "BRIAREUS_TEST_PG_BIN_DIR=$(pg_config --bindir)" >> "$GITHUB_ENV"
+      - name: Check Rust formatting
+        run: cargo fmt --check --manifest-path services/hands/infrastructure/waylane/Cargo.toml
+      - name: Run WayLane and shared Rust tests and Clippy
+        run: |
+          cargo test --locked --manifest-path services/hands/infrastructure/waylane/Cargo.toml
+          cargo test --manifest-path shared/hand-required/hand-core/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path services/hands/infrastructure/waylane/Cargo.toml -- -D warnings
+      - name: Build WayLane
+        run: cargo build --locked --manifest-path services/hands/infrastructure/waylane/Cargo.toml

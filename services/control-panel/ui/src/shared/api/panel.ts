@@ -21,6 +21,7 @@ const previewBootstrap: ControlPanelBootstrap = {
     {id:"gitlab",name:"GitLab",group:"svc",connected:false,mcp_path:"/svc/gitlab/mcp"},
     {id:"grafana",name:"Grafana",group:"observability",connected:false,mcp_path:"/observability/grafana/mcp"},
     {id:"signoz",name:"SigNoz",group:"observability",connected:true,mcp_path:"/observability/signoz/mcp"},
+    {id:"waylane",name:"WayLane",group:"infrastructure",connected:false,mcp_path:"/infrastructure/waylane/mcp"},
     {id:"coolify",name:"Coolify",group:"infrastructure",connected:false,mcp_path:"/infrastructure/coolify/mcp"},
     {id:"serena",name:"Serena",group:"server",connected:true,mcp_path:"/server/serena/mcp"},
     {id:"skills-manager",name:"Skills Manager",group:"knowledge",connected:true,mcp_path:"/knowledge/skills-manager/mcp"},

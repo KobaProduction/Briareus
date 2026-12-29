@@ -234,6 +234,7 @@ fn server_owner_and_panel_consumer_have_distinct_validation_scope() {
 fn provider_account_changes_select_provider_owners() {
     for file in [
         "coolify.yaml",
+        "waylane.yaml",
         "grafana.yaml",
         "signoz.yaml",
         "source-control.yaml",

@@ -28,7 +28,7 @@ export function unavailableServiceMessage(
   const names: Record<string, string> = {
     playwright: "Playwright", server: "Server", ghidra: "Ghidra", radare2: "radare2",
     "analysis-r": "Analyzer-R", "analysis-g": "Analyzer-G", serena: "Serena",
-    github: "GitHub", gitlab: "GitLab", signoz: "SigNoz", coolify: "Coolify",
+    github: "GitHub", gitlab: "GitLab", signoz: "SigNoz", coolify: "Coolify", waylane: "WayLane",
   }
   const label = Object.hasOwn(names, service) ? names[service] : service
   return translate("apiErrors.namedServiceUnavailable", { service: label })

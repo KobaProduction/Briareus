@@ -88,6 +88,9 @@ const providerPages: Record<string, ReturnType<typeof defineAsyncComponent>> = {
   signoz: defineAsyncComponent(
     () => import("@/pages/services/observability/signoz/SigNozPage.vue"),
   ),
+  waylane: defineAsyncComponent(
+    () => import("@/pages/services/infrastructure/waylane/WayLanePage.vue"),
+  ),
   coolify: defineAsyncComponent(
     () => import("@/pages/services/infrastructure/coolify/CoolifyPage.vue"),
   ),

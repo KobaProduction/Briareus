@@ -4,7 +4,7 @@ const states = {
   delivery: ["disabled", "idle", "sending", "delivered", "retrying", "error"],
   level: ["debug", "info", "warn", "error"],
   connection: ["idle", "connecting", "connected", "reconnecting", "mock", "disabled", "error", "partial"],
-  auth: ["github_token", "github_app", "private_token", "bearer", "job_token", "grafana_service_token", "signoz_api_key", "coolify_api_token"],
+  auth: ["github_token", "github_app", "private_token", "bearer", "job_token", "grafana_service_token", "signoz_api_key", "waylane_api_key", "coolify_api_token"],
 } satisfies Record<string, readonly string[]>
 
 export type StatusFamily = keyof typeof states

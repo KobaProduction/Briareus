@@ -5,12 +5,14 @@ import { accountsApi, type AccountRecord } from "@/shared/api/accounts"
 import { settingsApi, type SignozGrant, type SignozPolicy } from "@/shared/api/settings"
 import Button from "@/shared/ui/Button.vue"
 import Switch from "@/shared/ui/Switch.vue"
+import { completeSignozAccounts, currentSignozGrants } from "./snapshot"
 
 const props = defineProps<{ accountId?: string }>()
 const { t } = useI18n()
 const snapshot = ref<SignozPolicy | null>(null)
 const accounts = ref<AccountRecord[]>([])
 const grants = ref<SignozGrant[]>([])
+const staleCount = ref(0)
 const visibleAccounts = computed(() => props.accountId ? accounts.value.filter(a => a.id === props.accountId) : accounts.value)
 const busy = ref(false)
 const error = ref("")
@@ -30,13 +32,15 @@ function toggle(a: AccountRecord, enabled: boolean, test = false) {
 }
 function apply(p: SignozPolicy) {
   snapshot.value = p
-  grants.value = p.grants.filter(g => accounts.value.some(a => a.enabled && a.id === g.account_id && a.updated_at === g.account_revision))
+  grants.value = currentSignozGrants(accounts.value, p)
+  staleCount.value = p.grants.length - grants.value.length
 }
 async function refresh() {
   busy.value = true; error.value = ""; snapshot.value = null
   try {
-    const [p, a] = await Promise.all([settingsApi.signozPolicy(), accountsApi.accounts()])
-    accounts.value = a.accounts.filter(a => a.provider === "signoz")
+    const [p, a] = await Promise.all([settingsApi.signozPolicy(), accountsApi.accounts({}, "signoz")])
+    if (!completeSignozAccounts(a, p, props.accountId)) throw new Error(t("signozPolicy.loadError"))
+    accounts.value = a.accounts
     apply(p)
   } catch(e) { error.value = e instanceof Error ? e.message : t("signozPolicy.loadError") }
   finally { busy.value = false }
@@ -58,6 +62,7 @@ onMounted(refresh)
       <p class="mt-1 text-sm leading-6 text-muted-foreground">{{ t("signozPolicy.description") }}</p></div>
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
     <template v-if="snapshot">
+      <p v-if="staleCount" role="status" class="text-sm text-muted-foreground">{{ t("signozPolicy.stale", { count: staleCount }) }}</p>
       <div v-for="a in visibleAccounts" :key="a.id" class="space-y-4 rounded-lg border border-border/70 p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="font-medium">{{ a.alias }}</h3>
@@ -75,7 +80,7 @@ onMounted(refresh)
       <p v-if="!visibleAccounts.length" role="status" class="text-sm text-muted-foreground">{{ t("providerPermissions.accountUnavailable") }}</p>
     </template>
     <div class="flex flex-wrap gap-2">
-      <Button :disabled="busy || !dirty" @click="save">{{ t("common.save") }}</Button>
+      <Button :disabled="busy || !dirty" @click="save">{{ t(snapshot && staleCount ? "signozPolicy.saveAndClear" : "common.save") }}</Button>
       <Button variant="outline" :disabled="busy" @click="refresh">{{ t("common.refresh") }}</Button>
     </div>
   </div>

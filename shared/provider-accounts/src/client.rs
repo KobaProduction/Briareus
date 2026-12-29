@@ -73,9 +73,13 @@ fn allowed_account_route(route: &str) -> bool {
     let id = tail
         .strip_suffix("/revoke")
         .or_else(|| tail.strip_suffix("/verify"))
+        .or_else(|| tail.strip_suffix("/waylane-policy"))
         .unwrap_or(tail);
     uuid::Uuid::parse_str(id).is_ok()
-        && (tail == id || tail.ends_with("/revoke") || tail.ends_with("/verify"))
+        && (tail == id
+            || tail.ends_with("/revoke")
+            || tail.ends_with("/verify")
+            || tail.ends_with("/waylane-policy"))
 }
 
 fn allowed_management_route(route: &str) -> bool {
@@ -276,6 +280,41 @@ impl ProviderAccountAdminClient {
         changed.validate()?;
         confirmed_policy_reply(changed, policy)
     }
+    fn waylane_route(&self, id: &str) -> Result<String, ProviderAccountError> {
+        if self.owner != ProviderHand::Waylane || uuid::Uuid::parse_str(id).is_err() {
+            return Err(ProviderAccountError::Invalid);
+        }
+        Ok(format!("accounts/{id}/waylane-policy"))
+    }
+
+    pub async fn waylane_policy(
+        &self,
+        id: &str,
+    ) -> Result<crate::WaylanePolicy, ProviderAccountError> {
+        let path = self.waylane_route(id)?;
+        let policy: crate::WaylanePolicy = self.json(Method::GET, &path, None::<&()>).await?;
+        policy
+            .validate()
+            .map_err(|_| ProviderAccountError::Storage)?;
+        Ok(policy)
+    }
+
+    pub async fn update_waylane_policy(
+        &self,
+        id: &str,
+        input: &crate::WaylanePolicyUpdate,
+    ) -> Result<crate::WaylanePolicy, ProviderAccountError> {
+        let path = self.waylane_route(id)?;
+        let policy: crate::WaylanePolicy = self.json(Method::PUT, &path, Some(input)).await?;
+        policy
+            .validate()
+            .map_err(|_| ProviderAccountError::Storage)?;
+        if !input.matches_public(&policy) {
+            return Err(ProviderAccountError::Storage);
+        }
+        Ok(policy)
+    }
+
     pub async fn list(&self) -> Result<Vec<AccountPublic>, ProviderAccountError> {
         let rows: Vec<AccountPublic> = self.json(Method::GET, "accounts", None::<&()>).await?;
         for row in &rows {

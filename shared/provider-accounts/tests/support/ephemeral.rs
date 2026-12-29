@@ -160,8 +160,9 @@ impl PgTestFixture {
         }
     }
 
-    fn auth_type(owner: ProviderHand) -> &'static str {
+    pub(super) fn auth_type(owner: ProviderHand) -> &'static str {
         match owner {
+            ProviderHand::Waylane => "waylane_api_key",
             ProviderHand::Coolify => "coolify_api_token",
             ProviderHand::Github => "github_token",
             ProviderHand::Gitlab => "private_token",

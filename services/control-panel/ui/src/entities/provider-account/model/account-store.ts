@@ -19,6 +19,7 @@ let sessionActive = false
 let unsubscribe: undefined | (() => void)
 let stopStatus: WatchStopHandle | undefined
 let requestRun = 0
+let activeProvider: AccountRecord["provider"] | undefined
 let eventEpoch = 0
 let mutationEpoch = 0
 let reconcileTimer = 0
@@ -84,16 +85,23 @@ async function reconcile(notifyErrors = false): Promise<void> {
   state.loading = true
   state.error = ""
   try {
-    const response = await accountsApi.accounts({ notifyErrors })
+    const provider = activeProvider
+    const response = await accountsApi.accounts({ notifyErrors }, provider)
     if (run !== requestRun) return
     if (startedAtEpoch !== eventEpoch || startedAtMutationEpoch !== mutationEpoch) {
       // A server-confirmed create/delete or realtime delta outranks an older snapshot.
       scheduleReconcile(0)
       return
     }
-    state.accounts = response.accounts
+    if (provider && response.accounts.some(row => row.provider !== provider)) {
+      throw new Error("Unexpected account owner")
+    }
+    const unavailable = new Set(response.unavailable_providers ?? [])
+    const untouched = state.accounts.filter(row =>
+      provider ? row.provider !== provider : unavailable.has(row.provider))
+    state.accounts = [...untouched, ...response.accounts]
     state.hydrated = true
-    setSynced(true)
+    setSynced(unavailable.size === 0)
   } catch (caught) {
     if (run !== requestRun) return
     if (startedAtEpoch !== eventEpoch || startedAtMutationEpoch !== mutationEpoch) {
@@ -111,6 +119,7 @@ async function reconcile(notifyErrors = false): Promise<void> {
 function setSessionActive(active: boolean): void {
   sessionActive = active
   if (!active) {
+    activeProvider = undefined
     requestRun += 1
     window.clearTimeout(reconcileTimer)
     reconcileTimer = 0
@@ -159,7 +168,19 @@ export const accountStore = {
   start,
   stop,
   setSessionActive,
-  refresh: () => reconcile(true),
+  refresh(provider?: AccountRecord["provider"]) {
+    if (activeProvider !== provider) setSynced(false)
+    activeProvider = provider
+    return reconcile(true)
+  },
+  release(provider?: AccountRecord["provider"]) {
+    if (!provider || provider !== activeProvider) return
+    activeProvider = undefined
+    requestRun += 1
+    state.loading = false
+    state.error = ""
+    setSynced(false)
+  },
   upsert,
   remove,
 }

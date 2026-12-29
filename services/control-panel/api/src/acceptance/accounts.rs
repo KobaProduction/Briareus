@@ -1,5 +1,37 @@
 use super::*;
 
+#[tokio::test]
+async fn waylane_policy_never_falls_back_to_panel_storage() {
+    let fixture = Fixture::start().await;
+    let path = "/accounts/waylane/65e506ed-32ea-4aad-928c-ceba997ab633/policy";
+    let response = fixture
+        .req(reqwest::Method::GET, path)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    fixture
+        .mutate(
+            reqwest::Method::PUT,
+            path,
+            json!({"expected_revision":1,"updated_at":"2026-01-03T00:00:00Z",
+                 "nodes":{},"test":null,"devices":{}}),
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn waylane_policy_rejects_alias_selectors() {
+    let fixture = Fixture::start().await;
+    let invalid = fixture
+        .req(reqwest::Method::GET, "/accounts/waylane/alias/policy")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
 fn known_gitlab_fixture_reply(token: &str) -> Option<(StatusCode, Value)> {
     match token {
         "expired-fixture-token" => Some((

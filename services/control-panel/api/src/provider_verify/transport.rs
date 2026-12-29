@@ -96,6 +96,7 @@ fn verification_path(account: &crate::accounts::AccountPublic) -> &'static str {
         Provider::Gitlab => "/api/v4/user",
         Provider::Grafana => "/api/search?limit=1",
         Provider::Signoz => "/api/v1/service_accounts/me",
+        Provider::Waylane => "/api/admin",
         Provider::Coolify => "/api/v1/teams/current",
     }
 }
@@ -135,6 +136,7 @@ fn authorization(
         }
         AuthType::PrivateToken => request.header("PRIVATE-TOKEN", credential),
         AuthType::JobToken => request.header("JOB-TOKEN", credential),
+        AuthType::WaylaneApiKey => request.header("X-Api-Key", credential),
         AuthType::SignozApiKey => request.header("SIGNOZ-API-KEY", credential),
         _ => request.bearer_auth(credential),
     })

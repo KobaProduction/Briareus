@@ -116,6 +116,11 @@ pub(super) fn provider_verification_result(
             gitlab_job_verification_result(account, response)
         }
         Provider::Gitlab => gitlab_user_verification_result(account, response),
+        Provider::Waylane
+            if response["id"].as_u64().is_some_and(|id| id > 0) && response["role"].is_object() =>
+        {
+            Ok(json!({"ok":true,"provider":"waylane","account":account.alias}))
+        }
         _ => observability_verification_result(account, response),
     }
 }
