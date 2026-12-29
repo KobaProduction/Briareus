@@ -36,7 +36,8 @@ const EDIT_PREFIXES: &[&str] = &[
 fn changes_project(path: &str) -> bool {
     matches!(
         path,
-        "/batch_rename_function_components"
+        crate::bulk::BATCH
+            | "/batch_rename_function_components"
             | "/batch_set_comments"
             | "/configure_analyzer"
             | "/discover_firmware_guids"
@@ -160,6 +161,22 @@ impl ProjectLease<'_> {
                 "session_generation":self.pool.activity.generation(&id)});
         }
     }
+}
+
+pub(super) fn pending_batch_change(value: &Value) -> bool {
+    !confirmed_batch_save(value)
+        && value["items"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                (row["applied"] == true && row["replayed"] != true) || row["committed"] == true
+            })
+        })
+}
+
+fn confirmed_batch_save(value: &Value) -> bool {
+    value["saved"] == true
+        && value["completed"] == true
+        && value["save_attempted"] == true
+        && value["save_error"].is_null()
 }
 
 fn confirmed_change(value: &Value) -> bool {
@@ -326,20 +343,28 @@ impl ProjectLease<'_> {
         selector: Option<&String>,
         result: &Value,
     ) -> Result<(), EngineError> {
-        if !matches!(path, "/save_program" | "/save_all_programs")
-            || !saved(result)
-            || self.pool.saves.generation(&self.project.id()?).is_none()
-        {
+        let batch = path == crate::bulk::BATCH && confirmed_batch_save(result);
+        if !batch && !explicit_save(path, result) {
             return Ok(());
         }
-        if path == "/save_all_programs"
-            || (selector.is_some_and(|s| Some(s.as_str()) == result["program"].as_str())
-                && self.validate_save_target(selector).await?)
-        {
-            self.pool.clear_pending(self.index, &self.project.id()?);
+        let id = self.project.id()?;
+        if self.pool.saves.generation(&id).is_none() {
+            return Ok(());
+        }
+        let matches = matches_saved_program(batch, selector, result);
+        if path == "/save_all_programs" || (matches && self.validate_save_target(selector).await?) {
+            self.pool.clear_pending(self.index, &id);
         }
         Ok(())
     }
+}
+
+fn matches_saved_program(batch: bool, selector: Option<&String>, result: &Value) -> bool {
+    batch || selector.is_some_and(|s| Some(s.as_str()) == result["program"].as_str())
+}
+
+fn explicit_save(path: &str, result: &Value) -> bool {
+    matches!(path, "/save_program" | "/save_all_programs") && saved(result)
 }
 
 pub(super) fn saved(result: &Value) -> bool {
@@ -429,4 +454,21 @@ mod tests {
         call.query = &params;
         assert!(!mutation(&call));
     }
+}
+
+#[test]
+fn partial_batch_schedules_recovery_and_verified_final_save_reconciles() {
+    let mut reply = json!({"items":[{"applied":true,"replayed":false}]});
+    assert!(pending_batch_change(&reply));
+    reply["items"][0]["replayed"] = json!(true);
+    assert!(!pending_batch_change(&reply));
+    reply["items"][0]["replayed"] = json!(false);
+    reply["saved"] = json!(true);
+    reply["save_attempted"] = json!(true);
+    assert!(pending_batch_change(&reply));
+    reply["completed"] = json!(true);
+    assert!(confirmed_batch_save(&reply));
+    assert!(!pending_batch_change(&reply));
+    reply["save_attempted"] = json!(false);
+    assert!(!confirmed_batch_save(&reply));
 }

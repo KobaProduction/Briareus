@@ -2,15 +2,15 @@
 //! symbols/comments. No Analyzer-G, Panel or external confidence database.
 //! Native apply_function_documentation owns the write transaction; returned
 //! success is independently checked against saved readback, not trusted alone.
-use rmcp::{ErrorData, model::Tool};
+use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::vocabulary::VocabularyMode;
+use crate::engine::EngineError;
 
-pub const READ_ROUTE: &str = "internal_read_function_evidence";
-pub const WRITE_ROUTE: &str = "internal_write_function_evidence";
-const MARKER: &str = "BRIAREUS_EVIDENCE_V1:";
+pub const READ_ROUTE: &str = "read_function_evidence";
+pub const WRITE_ROUTE: &str = "annotate_function";
+pub(crate) const MARKER: &str = "BRIAREUS_EVIDENCE_V1:";
 const MAX_DESCRIPTION: usize = 4096;
 const MAX_EVIDENCE: usize = 1024;
 
@@ -84,23 +84,9 @@ pub struct ReadInput {
     pub address: String,
 }
 
-pub fn read_name(mode: VocabularyMode) -> &'static str {
-    match mode {
-        VocabularyMode::Command => "read_action_evidence",
-        VocabularyMode::Standard => "read_function_evidence",
-    }
-}
-
-pub fn write_name(mode: VocabularyMode) -> &'static str {
-    match mode {
-        VocabularyMode::Command => "annotate_action",
-        VocabularyMode::Standard => "annotate_function",
-    }
-}
-
-pub fn read_tool(mode: VocabularyMode) -> Tool {
+pub fn read_tool() -> Tool {
     Tool::new(
-        read_name(mode),
+        READ_ROUTE,
         "Read native function name, description and confidence suffix, with explicit unclassified/invalid evidence.",
         json!({"type":"object","additionalProperties":false,
             "required":["project_id","program","address"],
@@ -112,8 +98,8 @@ pub fn read_tool(mode: VocabularyMode) -> Tool {
     )
 }
 
-pub fn write_tool(mode: VocabularyMode) -> Tool {
-    Tool::new(write_name(mode),"Set the native name and evidence. __GUESS is a hypothesis, __LIKELY a strong hypothesis, __TRACED requires a saved Debugger trace event mapped to an instruction in the function. Never blindly retry.",
+pub fn write_tool() -> Tool {
+    Tool::new(WRITE_ROUTE,"Set the native name and evidence. __GUESS is a hypothesis, __LIKELY a strong hypothesis, __TRACED requires a saved Debugger trace event mapped to an instruction in the function. Never blindly retry.",
         json!({"type":"object","additionalProperties":false,
             "required":["project_id","program","address","expected_native_name",
                 "name","description","confidence","evidence"],
@@ -131,15 +117,15 @@ pub fn write_tool(mode: VocabularyMode) -> Tool {
             }}).as_object().unwrap().clone())
 }
 
-fn reject(reason: &str) -> ErrorData {
-    ErrorData::invalid_params(reason.to_owned(), None)
+fn reject(reason: &str) -> EngineError {
+    EngineError::CallerRejected(reason.to_owned())
 }
 
 fn target_ok(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 512
 }
 
-fn native_selector(input: &ReadInput) -> Result<Map<String, Value>, ErrorData> {
+fn native_selector(input: &ReadInput) -> Result<Map<String, Value>, EngineError> {
     if !target_ok(&input.project_id) || !target_ok(&input.program) || !target_ok(&input.address) {
         return Err(reject("Explicit project/program/address required"));
     }
@@ -150,14 +136,14 @@ fn native_selector(input: &ReadInput) -> Result<Map<String, Value>, ErrorData> {
     ]))
 }
 
-pub fn parse_read(args: Map<String, Value>) -> Result<ReadInput, ErrorData> {
+pub fn parse_read(args: Map<String, Value>) -> Result<ReadInput, EngineError> {
     let input: ReadInput = serde_json::from_value(Value::Object(args))
         .map_err(|_| reject("Invalid evidence read input"))?;
     native_selector(&input)?;
     Ok(input)
 }
 
-pub fn parse_write(args: Map<String, Value>) -> Result<WriteInput, ErrorData> {
+pub fn parse_write(args: Map<String, Value>) -> Result<WriteInput, EngineError> {
     let input: WriteInput = serde_json::from_value(Value::Object(args))
         .map_err(|_| reject("Invalid evidence annotation input"))?;
     native_selector(&ReadInput {
@@ -185,13 +171,17 @@ fn has_confidence_suffix(name: &str) -> bool {
         || name.ends_with(Confidence::Traced.suffix())
 }
 
-fn validate_write(input: &WriteInput) -> Result<(), ErrorData> {
-    if !good_name(&input.name)
+fn valid_content(name: &str, description: &str, evidence: &Evidence) -> bool {
+    good_name(name)
+        && !description.trim().is_empty()
+        && description.len() <= MAX_DESCRIPTION
+        && target_ok(&evidence.reference)
+        && evidence.reference.len() <= MAX_EVIDENCE
+}
+
+fn validate_write(input: &WriteInput) -> Result<(), EngineError> {
+    if !valid_content(&input.name, &input.description, &input.evidence)
         || !target_ok(&input.expected_native_name)
-        || input.description.trim().is_empty()
-        || input.description.len() > MAX_DESCRIPTION
-        || !target_ok(&input.evidence.reference)
-        || input.evidence.reference.len() > MAX_EVIDENCE
     {
         return Err(reject(
             "Invalid name, description, expected native identity or evidence",
@@ -224,7 +214,6 @@ fn trace_reference(reference: &str) -> bool {
 
 fn verified_event<'a>(native: &'a Value, reference: &str) -> Option<&'a Value> {
     let proof = native.get("trace_proof")?;
-    let hash = proof["program_sha256"].as_str()?;
     let (_, snap) = reference.split_once('#')?;
     let entry = native["source_address"].as_str()?;
     (proof["verified"] == true
@@ -232,7 +221,15 @@ fn verified_event<'a>(native: &'a Value, reference: &str) -> Option<&'a Value> {
         && proof["reference"] == reference
         && proof["snap"] == snap
         && proof["entry"] == entry
-        && hash.len() == 64
+        && proof_fields_present(proof))
+    .then_some(proof)
+}
+
+fn proof_fields_present(proof: &Value) -> bool {
+    let Some(hash) = proof["program_sha256"].as_str() else {
+        return false;
+    };
+    hash.len() == 64
         && hash.bytes().all(|b| b.is_ascii_hexdigit())
         && [
             "trace_file_id",
@@ -244,8 +241,7 @@ fn verified_event<'a>(native: &'a Value, reference: &str) -> Option<&'a Value> {
             "event_time_ms",
         ]
         .iter()
-        .all(|k| proof[*k].as_str().is_some_and(target_ok)))
-    .then_some(proof)
+        .all(|k| proof[*k].as_str().is_some_and(target_ok))
 }
 
 pub fn stored_trace_reference(native: &Value) -> Option<String> {
@@ -260,7 +256,7 @@ pub fn stored_trace_reference(native: &Value) -> Option<String> {
     .then_some(data.evidence.reference)
 }
 
-pub fn read_selector(input: &ReadInput) -> Result<Map<String, Value>, ErrorData> {
+pub fn read_selector(input: &ReadInput) -> Result<Map<String, Value>, EngineError> {
     native_selector(input)
 }
 
@@ -298,14 +294,18 @@ fn decoded_comment(raw: &str) -> Option<Markup> {
     let bytes = raw.strip_prefix(MARKER)?;
     let decoded = unhex(bytes.as_bytes())?;
     let value: Markup = serde_json::from_slice(&decoded).ok()?;
-    matches!(value.version, 1 | 2).then_some(value)
+    (matches!(value.version, 1 | 2)
+        && valid_content(&value.name, &value.description, &value.evidence))
+    .then_some(value)
 }
 
 fn valid_raw_name(name: &str, markup: &Markup) -> bool {
     good_name(&markup.name) && name == format!("{}{}", markup.name, markup.confidence.suffix())
 }
 
-fn read_fields(result: &Value) -> Result<(&str, Option<&str>), ErrorData> {
+type PriorComment<'a> = (&'a str, Option<&'a str>);
+
+fn read_fields(result: &Value) -> Result<PriorComment<'_>, EngineError> {
     let name = result
         .get("function_name")
         .and_then(Value::as_str)
@@ -314,7 +314,7 @@ fn read_fields(result: &Value) -> Result<(&str, Option<&str>), ErrorData> {
     Ok((name, comment))
 }
 
-pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
+pub fn interpret(read: &Value) -> Result<Value, EngineError> {
     let (name, comment) = read_fields(read)?;
     let markup = comment
         .and_then(decoded_comment)
@@ -328,14 +328,18 @@ pub fn interpret(read: &Value) -> Result<Value, ErrorData> {
         "invalid_managed_suffix":has_confidence_suffix(name)}))
 }
 
+fn stored_proof<'a>(data: &Markup, read: &'a Value) -> Option<&'a Value> {
+    let proof = verified_event(read, &data.evidence.reference)?;
+    (data.version == 2
+        && data.confidence == Confidence::Traced
+        && data.evidence.kind == EvidenceKind::RuntimeTrace
+        && data.trace_proof.as_ref() == Some(proof))
+    .then_some(proof)
+}
+
 fn managed_comment_view(name: &str, data: Markup, read: &Value) -> Value {
     if data.confidence == Confidence::Traced || data.evidence.kind == EvidenceKind::RuntimeTrace {
-        if data.version == 2
-            && data.confidence == Confidence::Traced
-            && data.evidence.kind == EvidenceKind::RuntimeTrace
-            && let Some(proof) = verified_event(read, &data.evidence.reference)
-            && data.trace_proof.as_ref() == Some(proof)
-        {
+        if let Some(proof) = stored_proof(&data, read) {
             return json!({"raw_name":name,"name":data.name,"description":data.description,
                 "confidence":"traced","evidence":data.evidence,"trace_proof":proof,
                 "original_comment":data.original_comment,"managed":true,"verified_runtime_trace":true,
@@ -353,22 +357,22 @@ fn managed_comment_view(name: &str, data: Markup, read: &Value) -> Value {
         "verified_runtime_trace":false})
 }
 
+fn trace_proof(input: &WriteInput, previous: &Value) -> Result<Option<Value>, EngineError> {
+    if input.confidence != Confidence::Traced {
+        return Ok(None);
+    }
+    verified_event(previous, &input.evidence.reference)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| reject("No verified saved execution event for this program and function"))
+}
+
 pub fn planned_write(
     input: &WriteInput,
     previous: &Value,
-) -> Result<Map<String, Value>, ErrorData> {
+) -> Result<Map<String, Value>, EngineError> {
     let original_comment = original_note(input, previous)?;
-    let trace_proof = if input.confidence == Confidence::Traced {
-        Some(
-            verified_event(previous, &input.evidence.reference)
-                .ok_or_else(|| {
-                    reject("No verified saved execution event for this program and function")
-                })?
-                .clone(),
-        )
-    } else {
-        None
-    };
+    let trace_proof = trace_proof(input, previous)?;
     let markup = Markup {
         version: if trace_proof.is_some() { 2 } else { 1 },
         trace_proof,
@@ -378,13 +382,13 @@ pub fn planned_write(
         evidence: input.evidence.clone(),
         original_comment,
     };
-    annotation_payload(input, &markup)
+    annotation_payload(input, &markup, previous)
 }
 
 fn matching_previous_comment<'a>(
     input: &WriteInput,
     previous: &'a Value,
-) -> Result<(&'a str, Option<&'a str>), ErrorData> {
+) -> Result<PriorComment<'a>, EngineError> {
     let (previous_name, previous_comment) = read_fields(previous)?;
     if previous_name != input.expected_native_name {
         return Err(reject(
@@ -394,7 +398,7 @@ fn matching_previous_comment<'a>(
     Ok((previous_name, previous_comment))
 }
 
-fn original_note(input: &WriteInput, previous: &Value) -> Result<Option<String>, ErrorData> {
+fn original_note(input: &WriteInput, previous: &Value) -> Result<Option<String>, EngineError> {
     let (previous_name, previous_comment) = matching_previous_comment(input, previous)?;
     let prior = previous_comment
         .and_then(decoded_comment)
@@ -416,11 +420,19 @@ fn original_note(input: &WriteInput, previous: &Value) -> Result<Option<String>,
 fn annotation_payload(
     input: &WriteInput,
     markup: &Markup,
-) -> Result<Map<String, Value>, ErrorData> {
+    previous: &Value,
+) -> Result<Map<String, Value>, EngineError> {
     let payload = serde_json::to_vec(markup).map_err(|_| reject("Cannot encode native comment"))?;
     let comment = format!("{MARKER}{}", hex(&payload));
     let name = format!("{}{}", input.name, input.confidence.suffix());
-    let body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment});
+    if payload.len() > 12288 {
+        return Err(reject(
+            "Combined evidence and original comment exceed native limits",
+        ));
+    }
+    let body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment,
+        "expected_native_name":input.expected_native_name,"previous":previous["plate_comment"],
+        "file_id":previous["file_id"],"source_path":previous["source_path"]});
     Ok(Map::from_iter([
         ("project_id".into(), json!(input.project_id)),
         ("program".into(), json!(input.program)),
@@ -428,7 +440,7 @@ fn annotation_payload(
     ]))
 }
 
-pub fn verify_write(input: &WriteInput, native: &Value) -> Result<Value, ErrorData> {
+pub fn verify_write(input: &WriteInput, native: &Value) -> Result<Value, EngineError> {
     let result = interpret(native)?;
     let expected = format!("{}{}", input.name, input.confidence.suffix());
     if result["raw_name"] != expected
@@ -448,174 +460,4 @@ pub fn verify_write(input: &WriteInput, native: &Value) -> Result<Value, ErrorDa
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn function_suffix_and_json_description_round_trip_without_second_database() {
-        let payload = round_trip_fixture();
-        let input = parse_write(payload.as_object().unwrap().clone()).unwrap();
-        let old = json!({"function_name":"FUN_1000","plate_comment":null});
-        let args = planned_write(&input, &old).unwrap();
-        let body: Value = serde_json::from_str(args["json_body"].as_str().unwrap()).unwrap();
-        assert_eq!(body["function_name"], "parse_pe_header__LIKELY");
-        let read = json!({
-            "function_name":body["function_name"],"plate_comment":body["plate_comment"]
-        });
-        assert_eq!(
-            verify_write(&input, &read).unwrap()["readback_verified"],
-            true
-        );
-        assert_eq!(interpret(&read).unwrap()["name"], "parse_pe_header");
-        assert_eq!(interpret(&read).unwrap()["confidence"], "strong_hypothesis");
-    }
-
-    fn round_trip_fixture() -> Value {
-        json!({
-            "project_id":"alpha", "program":"a.elf", "address":"mem:1000",
-            "expected_native_name":"FUN_1000", "name":"parse_pe_header",
-            "description":"Parses a PE header and checks bounds",
-            "confidence":"strong_hypothesis",
-            "evidence":{"kind":"static","reference":"decompile:mem:1000"}
-        })
-    }
-
-    #[test]
-    fn traced_requires_matching_saved_proof_before_write_and_on_every_read() {
-        let mut args = round_trip_fixture();
-        args["confidence"] = json!("traced");
-        assert!(parse_write(args.as_object().unwrap().clone()).is_err());
-        args["evidence"] = json!({"kind":"runtime_trace","reference":"/Traces/boot#42"});
-        let input = parse_write(args.as_object().unwrap().clone()).unwrap();
-        let mut read = json!({"function_name":"FUN_1000","source_address":"1000"});
-        assert!(planned_write(&input, &read).is_err());
-        read["trace_proof"] = json!({"kind":"saved_debugger_event","verified":true,"entry":"1000",
-            "reference":"/Traces/boot#42","snap":"42","trace_file_id":"trace","program_file_id":"file",
-            "program_sha256":"a".repeat(64),"mapped_pc":"1001","runtime_pc":"4001","bytes":"c3","thread_key":"1","event_time_ms":"123"});
-        let plan = planned_write(&input, &read).unwrap();
-        let body: Value = serde_json::from_str(plan["json_body"].as_str().unwrap()).unwrap();
-        read["function_name"] = body["function_name"].clone();
-        read["plate_comment"] = body["plate_comment"].clone();
-        assert_eq!(read["function_name"], "parse_pe_header__TRACED");
-        assert_eq!(
-            stored_trace_reference(&read).as_deref(),
-            Some("/Traces/boot#42")
-        );
-        assert_eq!(
-            verify_write(&input, &read).unwrap()["annotation"]["verified_runtime_trace"],
-            true
-        );
-        for key in [
-            "program_file_id",
-            "trace_file_id",
-            "snap",
-            "mapped_pc",
-            "entry",
-            "bytes",
-            "reference",
-        ] {
-            let mut changed = read.clone();
-            changed["trace_proof"][key] = json!("changed");
-            assert_eq!(interpret(&changed).unwrap()["confidence"], "unclassified");
-        }
-        read["trace_proof"] = Value::Null;
-        assert!(verify_write(&input, &read).is_err());
-    }
-
-    #[test]
-    fn unverified_or_forged_symbols_never_inherit_provenance() {
-        let untrusted = json!({
-            "function_name":"approve_payment__TRACED","plate_comment":"unrelated"
-        });
-        let result = interpret(&untrusted).unwrap();
-        assert_eq!(result["confidence"], "unclassified");
-        assert_eq!(result["invalid_managed_suffix"], true);
-        let forbidden = json!({
-            "project_id":"p","program":"x","address":"0x1000",
-            "expected_native_name":"old","name":"approve_payment","description":"x",
-            "confidence":"proven",
-            "evidence":{"kind":"runtime_trace","reference":"mock"}
-        });
-        assert!(parse_write(forbidden.as_object().unwrap().clone()).is_err());
-    }
-
-    #[test]
-    fn confidence_suffixes_are_explicit_and_never_duplicated() {
-        assert_eq!(Confidence::Hypothesis.suffix(), "__GUESS");
-        assert_eq!(Confidence::StrongHypothesis.suffix(), "__LIKELY");
-        assert_eq!(Confidence::Traced.suffix(), "__TRACED");
-        for name in [
-            "parse_pe_header__GUESS",
-            "parse_pe_header__LIKELY",
-            "parse_pe_header__TRACED",
-        ] {
-            assert!(has_confidence_suffix(name));
-            assert!(!good_name(name));
-        }
-        assert!(good_name("parse_pe_header"));
-        assert_unmanaged_suffix_without_comment();
-    }
-
-    fn assert_unmanaged_suffix_without_comment() {
-        let missing_comment = json!({
-            "function_name":"parse_pe_header__LIKELY",
-            "plate_comment":null
-        });
-        let result = interpret(&missing_comment).unwrap();
-        assert_eq!(result["confidence"], "unclassified");
-        assert_eq!(result["invalid_managed_suffix"], true);
-    }
-
-    #[test]
-    fn confidence_upgrade_replaces_suffix_and_preserves_original_comment() {
-        let first = first_annotation_fixture();
-        let upgraded = upgraded_annotation_fixture(&first);
-        assert_upgrade_preserves_metadata(&upgraded);
-    }
-
-    fn first_annotation_fixture() -> Value {
-        let initial = json!({
-            "project_id":"p","program":"target.elf","address":"mem:1000",
-            "expected_native_name":"FUN_1000","name":"read_config",
-            "description":"Reads configuration","confidence":"hypothesis",
-            "evidence":{"kind":"manual","reference":"review:1"},
-            "replace_existing_comment":true
-        });
-        let first = parse_write(initial.as_object().unwrap().clone()).unwrap();
-        let original = json!({"function_name":"FUN_1000","plate_comment":"existing analyst note"});
-        let first_args = planned_write(&first, &original).unwrap();
-        let first_body: Value =
-            serde_json::from_str(first_args["json_body"].as_str().unwrap()).unwrap();
-        assert_eq!(first_body["function_name"], "read_config__GUESS");
-        first_body
-    }
-
-    fn upgraded_annotation_fixture(first_body: &Value) -> Value {
-        let upgraded = json!({
-            "project_id":"p","program":"target.elf","address":"mem:1000",
-            "expected_native_name":"read_config__GUESS","name":"read_config",
-            "description":"Reads configuration, verified statically",
-            "confidence":"strong_hypothesis",
-            "evidence":{"kind":"static","reference":"disassembly:mem:1000"}
-        });
-        let next = parse_write(upgraded.as_object().unwrap().clone()).unwrap();
-        let before = json!({
-            "function_name":first_body["function_name"],
-            "plate_comment":first_body["plate_comment"]
-        });
-        let args = planned_write(&next, &before).unwrap();
-        let body: Value = serde_json::from_str(args["json_body"].as_str().unwrap()).unwrap();
-        assert_eq!(body["function_name"], "read_config__LIKELY");
-        body
-    }
-
-    fn assert_upgrade_preserves_metadata(body: &Value) {
-        let read = json!({
-            "function_name":body["function_name"],"plate_comment":body["plate_comment"]
-        });
-        let decoded = interpret(&read).unwrap();
-        assert_eq!(decoded["original_comment"], "existing analyst note");
-        assert_eq!(decoded["name"], "read_config");
-        assert_eq!(decoded["confidence"], "strong_hypothesis");
-    }
-}
+mod tests;

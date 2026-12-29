@@ -33,6 +33,94 @@ Report unresolved native analysis; do not invent recovery algorithms.
    client catalog instead of calling an obsolete method. The native Ghidra
    Hand still owns its separate internal catalog.
 
+## Project statistics and batch annotations
+
+Ghidra Hand publishes and executes `project_statistics`, `batch_annotate_functions`,
+`annotate_function` and `read_function_evidence`. Analyzer-G projects those
+schemas onto the selected vocabulary and forwards requests to Ghidra.
+Confidence checks, concurrency control, receipts and coverage share one implementation.
+
+In Control Panel, choose **Ghidra** or **Analyzer-G**, then **Projects**.
+Open a saved session, or choose **Statistics** on an active or busy project. Use
+the project folder browser to narrow the next calculation. Refresh compares
+annotated counts with the last complete snapshot in this view when the
+selected files are unchanged. Search the module table by path and switch
+between coverage, evidence and symbol counts. The separate documentation
+check still applies only to individually opened programs.
+
+The copy summary counts successful incoming and outgoing cross-project
+program copy jobs from the retained Ghidra journal. Counts cover the whole
+project regardless of folder filters. Repeated copies count separately.
+Missing journal data is shown as unavailable. Copy counts do not measure
+ported functions, verified source code or deletion of the original program.
+The read-only panel endpoint is `GET /admin/api/analysis/projects/{id}/statistics`.
+It accepts `tree`, `deduplicate` and newline-separated `exclude` paths.
+
+Call `project_statistics` once for an open project. Programs can remain closed.
+
+```json
+{
+  "project_id": "ghp_example",
+  "tree": "/Firmware",
+  "exclude_paths": ["/Firmware/OlderBuild"],
+  "reference_paths": ["/Firmware/Reference"],
+  "deduplicate": true
+}
+```
+
+By default the tree is `/`. Optional `paths` restricts the selection to exact
+absolute program paths inside the tree. Each list accepts up to 4096 paths.
+Exclusions match whole paths or subtrees. Deduplication keeps the first
+selected readable path in sorted order per known executable SHA-256. Files
+with unknown hashes stay separate. Exclude superseded versions explicitly
+when their bytes differ. Review `excluded`, `unavailable` and `complete`.
+
+`totals` and `modules[].counts` count native functions. `unnamed` includes
+blank, default and `FUN_` names. `entry` counts external entry points and
+functions called entry. `forwarders` counts thunks and external functions.
+These flags can overlap. `eligible` excludes both groups. `semantic_named`
+counts eligible functions with non-default names. Evidence buckets across
+all functions are `hypothesis`, `strong_hypothesis`, `traced`,
+`invalid_evidence` and `unclassified`. A stale trace, malformed marker or
+unsupported confidence suffix with no valid marker gives invalid evidence.
+`coverage_percent` uses eligible functions with valid evidence as the
+numerator. `named_percent` uses semantic names. Both divide by eligible
+functions and return null for an empty denominator. Retain the snapshot
+version and time range alongside reported results.
+
+With permission to edit and save, open one exact program and call
+`batch_annotate_actions` (standard vocabulary `batch_annotate_functions`).
+Use its current `file_id` from `modules` and a fresh lowercase UUID.
+
+```json
+{
+  "project_id": "ghp_example",
+  "program": "/Firmware/Module.elf",
+  "file_id": "replace-from-snapshot",
+  "request_id": "16c89459-e580-4416-bc87-00d9d4cd4a8f",
+  "items": [{
+    "address": "00401000",
+    "expected_native_name": "FUN_00401000",
+    "name": "read_header",
+    "confidence": "hypothesis",
+    "evidence": {"kind": "static", "reference": "review at 00401000"},
+    "description": "Reads the fixed header fields."
+  }]
+}
+```
+
+Each of the 1–128 items follows the single annotation rules. Protect existing
+analyst notes unless replacement was explicitly approved. Traced evidence
+requires a verified saved event. Supply each function once. The result uses
+zero-based indices and distinguishes `applied`, `already_applied`, `conflict`,
+`rejected` and `unknown`. Check the reason, readback and save status. Valid
+edits can succeed alongside rejected items. A single save records the UUID and
+outcome even when every item was rejected. It also saves other changes in
+that program. Each slice checks the previous receipt before writing. After
+timeout or partial completion, reconcile by resending
+the same file identity, UUID and identical items in the same order. Check
+unconfirmed writes and reload stale names before preparing a new request.
+
 ## Compact public API and two vocabularies (#592, source candidate)
 
 The measured published baseline, `v1@ae8dd3e7`, exposed **248 agent-facing
@@ -84,13 +172,10 @@ level and source reference from the same project. Other names remain
 an explicit replacement decision and is retained inside the native envelope;
 no second Analyzer-G/Panel database is created.
 
-**Important limitation:** the native Ghidra catalog currently does not prove a
-real execution-trace facility. The proposed `proven` stage is therefore
-unavailable for agent writes; static decompilation or executing a script is
-not enough to mark a function traced. A native mutation is checked by explicit
-readback, and an ambiguous or partial result must not be automatically replayed.
-This function-suffix contract itself still requires final real Java/Ghidra
-save/reopen acceptance on disposable projects.
+The native write compares the expected function name and original comment
+inside the transaction. An unrelated update produces a conflict. Inspect
+an ambiguous single write before deciding on another edit. Never infer a
+traced result from static analysis or script execution alone.
 
 ## Ghidra-owned project transfer (unreleased WIP)
 

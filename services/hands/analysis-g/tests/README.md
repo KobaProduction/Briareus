@@ -41,7 +41,7 @@ GHIDRA_TEST_MCP_URL=http://127.0.0.1:8001/mcp \
 ANALYZER_G_TEST_PROJECT=analyzer_g_acceptance_example \
 ANALYZER_G_TEST_PROGRAM=fixture.elf \
 cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
-  --test java_acceptance -- --ignored --nocapture
+  --test java_acceptance real_java_ -- --ignored --nocapture
 ```
 
 This test deliberately changes and saves one annotation in the disposable
@@ -60,6 +60,59 @@ Stop the test processes and remove the disposable test roots afterward.
 The opt-in test is distinct from CI fixture coverage and is not
 production acceptance.
 
+
+### Coverage and batch acceptance
+
+Use the loopback stack above with the updated Java adapter, command
+vocabulary and a separate empty project named `coverage_native_fixture`.
+The tests edit and save synthetic programs. Keep the fixture entirely
+outside analyst storage. Disable scheduled autosave for the timing comparison
+so both paths perform a synchronous save. Generate inputs in a new empty
+artifact directory on x86-64 Linux with GCC.
+
+```sh
+for i in $(seq 1 36); do
+  echo "__attribute__((noinline)) int demo_$i(int n){return n+$i;}"
+done > sample.c
+echo 'int entry(int n){return demo_1(n);}' >> sample.c
+gcc -nostdlib -no-pie -Wl,-e,entry -g0 -O0 -o main.elf sample.c
+cp main.elf reference.elf
+sed -i 's/^__attribute__/static __attribute__/' sample.c
+for i in $(seq 1 6); do
+  echo "static int extra_$i(int n){return n-$i;}" >> sample.c
+  gcc -nostdlib -no-pie -Wl,-e,entry -g0 -O0 -o "module$i.elf" sample.c
+done
+for n in $(seq 1 200); do
+  cp main.elf "scale$n.elf"
+  printf '%04d' "$n" >> "scale$n.elf"
+done
+```
+
+Import `main.elf` and the six modules under `/Boot`, the identical
+`reference.elf` under `/References`, and the scale files under `/Scale`.
+Use automatic analysis for Boot and References. Scale uses imported ELF
+symbols and can skip automatic analysis. Save and close all programs.
+Reopen the project to start with an empty snapshot cache. Run with
+the project ID of this disposable fixture.
+
+```sh
+ANALYZER_G_TEST_MCP_URL=http://127.0.0.1:8000/mcp \
+GHIDRA_TEST_MCP_URL=http://127.0.0.1:8001/mcp \
+ANALYZER_G_STATS_FIXTURE_ID="$fixture_id" \
+cargo test --locked --manifest-path services/hands/analysis-g/Cargo.toml \
+  --test java_acceptance bulk:: -- --ignored --nocapture --test-threads=1
+```
+
+The eight-file test compares each module against open/count/close and
+times two disjoint sets of 16 writes with one save each. The timeout test
+drops the caller, immediately retries via the other vocabulary and reopens
+the program to verify all names and receipt state. The concurrent identical
+request test verifies a single reported save. The concurrency
+test races two clients against the same name and reads another module while
+36 edits are in progress. The scale test checks 200 modules across native
+pages and times the first scan, old path and repeated scan. Timings are
+observations and have no pass threshold. Shut down the fixture and remove
+its temporary roots after the run.
 
 ## Managed job checks
 

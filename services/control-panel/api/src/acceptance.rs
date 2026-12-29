@@ -54,7 +54,6 @@ type ProviderCalls = Arc<Mutex<Vec<(String, Value)>>>;
 struct ProviderFixture {
     calls: ProviderCalls,
     idle: Arc<Mutex<f64>>,
-    analysis_mode: Arc<Mutex<String>>,
 }
 
 async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -244,6 +243,8 @@ mod server_wire;
 mod sessions;
 mod settings;
 mod skills;
+mod statistics;
+mod workbench;
 
 async fn assert_external_appium_route_rejected(
     fixture: &Fixture,

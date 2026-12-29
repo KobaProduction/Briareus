@@ -22,13 +22,15 @@ impl ProviderFixture {
 
     fn analysis_projects(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
-            "list_projects" => json!({"projects":[{
-                "project_id":"ghp_fixture","name":"Fixture","path":"/projects/team/Fixture",
-                "session":"active"}],"workers":[{"worker_index":0,"project_id":"ghp_fixture",
-                "running":false,"assignment_token":"current"}]}),
-            "project_session_info" => json!({"session":"active","project_id":args["project_id"]}),
+            "list_projects" => fixture_projects(),
+            "project_session_info" => {
+                json!({"session":"active","project_id":args["project_id"],"session_generation":"confirmed"})
+            }
             "list_project_files" => json!({"files":[]}),
-            "list_active_programs" => json!({"programs":[{"name":"fixture.elf"}]}),
+            "list_open_programs" => {
+                json!({"programs":[{"name":"fixture.elf","path":"/Boot/fixture.elf"}]})
+            }
+            "open_program" => json!({"success":true}),
             "create_project" => json!({"project_id":"ghp_created","name":args["name"]}),
             "open_project" | "release_project_session" | "delete_project" => {
                 json!({"project_id":args["project_id"],"ok":true})
@@ -40,10 +42,11 @@ impl ProviderFixture {
     fn analysis_workers(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
             "job_list" if args["compact"] == true => {
-                json!({"jobs":[],"count":0,"journal_healthy":true,"project_id":args["project_id"]})
+                json!({"jobs":[],"count":0,"journal_healthy":true,"project_id":args["project_id"],
+                    "completed_copies":{"incoming":4,"outgoing":2,"incomplete":false}})
             }
-            "job_cancel" if args["operation"] == "job_cancel" => {
-                json!({"cancel_requested":true,"state":"accepted"})
+            "job_cancel" if args["job_id"] == "ffbb8855-aefa-45c1-8c4b-5ba304c4d93b" => {
+                json!({"cancel_requested":true,"state":"accepted","job_id":args["job_id"]})
             }
             "worker_heap_settings" | "set_worker_max_heap_mb" => {
                 json!({"worker_index":args["worker_index"],"max_heap_mb":4096})
@@ -57,15 +60,9 @@ impl ProviderFixture {
 
     fn analysis_coverage(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
-            "query_actions" | "query_functions" => {
-                let standard = name == "query_functions";
-                match args["kind"].as_str()? {
-                    "count" => Self::analysis_coverage_count(standard),
-                    "list" => Self::analysis_coverage_listing(standard, args),
-                    _ => return None,
-                }
-            }
-            "measure_action_documentation" | "analyze_function_completeness" => {
+            "project_statistics" => Self::statistics(args),
+            "list_functions_enhanced" => Self::analysis_coverage_listing(args),
+            "analyze_function_completeness" => {
                 json!({"results":args["addresses"].as_str()?.split(',').map(|_|json!({
                     "effective_score":80,"completeness_score":50,"has_custom_name":true
                 })).collect::<Vec<_>>()})
@@ -74,25 +71,24 @@ impl ProviderFixture {
         })
     }
 
-    fn analysis_coverage_listing(standard: bool, args: &Value) -> Value {
-        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-        let limit = args["limit"].as_u64().unwrap_or(100) as usize;
-        let values: Vec<_> = (offset..100.min(offset.saturating_add(limit)))
-            .map(|index| json!({"address":format!("{index:04x}")}))
-            .collect();
-        if standard {
-            json!({"functions":values})
-        } else {
-            json!({"actions":values})
-        }
+    fn statistics(args: &Value) -> Value {
+        let mut snapshot: Value = serde_json::from_str(include_str!("statistics.json")).unwrap();
+        snapshot["project_id"] = args["project_id"].clone();
+        snapshot
     }
 
-    fn analysis_coverage_count(standard: bool) -> Value {
-        if standard {
-            json!({"function_count":100})
+    fn analysis_coverage_listing(args: &Value) -> Value {
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(100) as usize;
+        let total = if args["program"] == "/Boot/large" {
+            1001
         } else {
-            json!({"action_count":100})
-        }
+            100
+        };
+        let values: Vec<_> = (offset..total.min(offset.saturating_add(limit)))
+            .map(|index| json!({"address":format!("{index:04x}"),"address_full":format!("mem:{index:04x}")}))
+            .collect();
+        json!({"functions":values,"offset":offset,"count":values.len(),"limit":limit})
     }
 
     fn server_status(name: &str) -> Option<Value> {
@@ -148,14 +144,12 @@ impl ProviderFixture {
     }
 
     async fn tool_result(&self, name: &str, args: &Value) -> Option<Value> {
-        if name == "diagnostics" && args["topic"] == "mode" {
-            let mode = self.analysis_mode.lock().await.clone();
-            return Some(json!({"mode":if mode=="standard"{"standard"}else{"command"}}));
-        }
         if let Some(value) = self.project_policy(name, args).await {
             return Some(value);
         }
         Self::analysis_projects(name, args)
+            .or_else(|| super::workbench::reply(name, args))
+            .or_else(|| super::workbench::write_reply(name, args))
             .or_else(|| Self::analysis_workers(name, args))
             .or_else(|| Self::analysis_coverage(name, args))
             .or_else(|| Self::server_status(name))
@@ -176,9 +170,8 @@ impl ServerHandler for ProviderFixture {
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
         self.calls.lock().await.push((name.clone(), args.clone()));
-        let native = fixture_operation(&name, &args)?;
         let result = self
-            .tool_result(native, &args)
+            .tool_result(&name, &args)
             .await
             .ok_or_else(|| ErrorData::invalid_params("unexpected fixture call", None))?;
         Ok(CallToolResponse::Complete(CallToolResult::structured(
@@ -187,21 +180,8 @@ impl ServerHandler for ProviderFixture {
     }
 }
 
-fn fixture_operation<'a>(name: &'a str, args: &'a Value) -> Result<&'a str, ErrorData> {
-    Ok(match name {
-        "project_read"
-        | "job_query"
-        | "job_control"
-        | "project_session"
-        | "project_create"
-        | "project_delete"
-        | "program_read"
-        | "worker_control"
-        | "worker_read"
-        | "action_quality_read"
-        | "function_quality_read" => args["operation"]
-            .as_str()
-            .ok_or_else(|| ErrorData::invalid_params("Closed fixture operation required", None))?,
-        _ => name,
-    })
+fn fixture_projects() -> Value {
+    json!({"projects":[{"project_id":"ghp_fixture","name":"Fixture","path":"/projects/team/Fixture",
+        "session":"active"}],"workers":[{"worker_index":0,"project_id":"ghp_fixture",
+        "running":false,"assignment_token":"current"}]})
 }

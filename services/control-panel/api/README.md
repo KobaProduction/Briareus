@@ -224,11 +224,11 @@ explicitly unknown rather than being presumed successful.
 (metadata, regions, functions, imports, exports, bookmarks, globals,
 pseudo-C, signature, variables) and writes (label, function rename,
 prototype, variable rename/type, save, open). Each call selects an exact
-project and program and delegates to Analyzer-G; vocabulary-dependent
-family/operation names are selected using its owner diagnostics mode.
-No native project data is persisted by the Panel. The integration fixture
-covers successful routing in both vocabulary modes and invalid input; it
-is not evidence of live Ghidra write/readback or authorization acceptance.
+project and program through the Ghidra Hand. The project browser, editor, worker
+settings, journal and coverage reports use Ghidra tools directly in both views.
+Only the dictionary settings use the private Analyzer-G vocabulary API. Program
+documentation uses exact native addresses, including address-space qualifiers.
+The integration fixture checks these contracts with isolated synthetic inputs.
 
 ### Hand guidance administration
 

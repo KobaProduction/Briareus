@@ -17,7 +17,7 @@ const sections = computed(() => {
     { id: "parameters", label: t("git.parameters") },
   ]
   if (["grafana", "signoz", "coolify"].includes(id)) return [{ id: "accounts", label: t("git.accounts") }]
-  if (id === "ghidra") return [
+  if (id === "ghidra" || id === "analysis-g") return [
     { id: "projects", label: t("analysis.projects") },
     { id: "settings", label: t("nav.settings") },
   ]

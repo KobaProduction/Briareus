@@ -6,6 +6,49 @@ supervision, native job evidence and telemetry. Java remains the only writer of 
 analysis databases. Analyzer-G is an independent semantic MCP decorator over
 Ghidra Hand, with no engine credentials or project/control/workspace mounts.
 
+## Semantic annotations and coverage
+
+Ghidra Hand owns the schema, evidence checks, retry handling and coverage
+calculation. Analyzer-G maps the same operations to its selected vocabulary.
+
+- Call `project_statistics` for one open project. Scope with `tree` or exact
+  `paths`, omit superseded builds with `exclude_paths`, supply known
+  `reference_paths` and use `deduplicate` for identical executables. Check
+  `complete` and `unavailable`. Coverage counts eligible functions with
+  valid managed annotations. `named_percent` includes other semantic names.
+- Use `read_function_evidence` to inspect the existing name and evidence.
+  For an authorized edit use `annotate_function`. Supply `project_id`,
+  `program`, `address`, `expected_native_name`, unsuffixed semantic
+  `name`, `description`, `confidence` and `evidence` with `kind` and
+  `reference`. Replacing an unmanaged comment requires explicit opt-in.
+  A traced annotation requires a matching event in a saved Debugger trace.
+- Use `batch_annotate_functions` for 1–128 edits on one exact open program
+  path with the matching `file_id` from the snapshot. Put the common
+  `project_id` and `program` on the envelope. Supply a fresh lowercase UUID
+  as `request_id`. Each item carries the remaining single-edit fields.
+  Obtain permission for the save, including other changes in this program.
+  Inspect every result and `saved`. After a timeout reconcile only with
+  the same UUID and input. Even a fully rejected batch records its UUID.
+  Use a fresh UUID for any revised decision.
+
+The Java provider exposes three private transport descriptors. Only the
+Ghidra Hand calls them. The public catalog requires support for paged
+snapshots and conditionally applied slices before enabling batch writes.
+Each slice compares prior receipts before changing anything. Native
+transactions verify both name and comment. A final save records the UUID,
+request digest and applied indices in the program's Briareus options.
+Between slices of up to 16 edits the worker is available to other calls.
+Autosave can recover pending edits between slices when enabled.
+
+A scan fixes the selected paths and file identities at its start.
+`started_ms` and `observed_ms` bound a rolling observation in Unix
+milliseconds. Changes to different modules can appear at different times.
+The Hand accumulates partial counters until the module's final page.
+A change during a scan discards the incomplete prefix. The bounded cache
+checks the file identity, timestamp, version and length. Active programs
+and saved-trace dependencies are rechecked. `snapshot_version` hashes the
+scope and results independently of cache hits and page boundaries.
+
 ## Native runtime
 
 The former Python Hand and deployed Python Bridge are retired from this

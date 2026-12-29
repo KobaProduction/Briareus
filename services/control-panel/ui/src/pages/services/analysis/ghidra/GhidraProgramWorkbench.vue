@@ -5,9 +5,10 @@ import { useI18n } from "vue-i18n"
 import { analysisApi } from "@/shared/api/analysis"
 import { notifications } from "@/shared/notifications/bus"
 import { useProgramSaves } from "./program-saves"
+import { programPaths } from "./program-paths"
 import Button from "@/shared/ui/Button.vue"
 
-const props = defineProps<{ projectId: string; programs: unknown[] }>()
+const props = defineProps<{ projectId: string; programs: unknown[]; locked?: boolean }>()
 const { t } = useI18n()
 const selected = ref("")
 const view = ref("metadata")
@@ -19,7 +20,15 @@ const { dirtyPrograms, pending, edited } = useProgramSaves(
   () => props.projectId, () => notifications.warning(t("ghPolicy.unconfirmed")),
 )
 const unsaved = computed(() => dirtyPrograms.value.has(selected.value))
-defineExpose({ hasUnsavedChanges: () => dirtyPrograms.value.size > 0 })
+defineExpose({
+  hasUnsavedChanges: () => dirtyPrograms.value.size > 0 || writing.value,
+  isWriting: () => writing.value,
+  selectProgram(path: string) {
+    if (writing.value || !names.value.includes(path)) return false
+    selected.value = path
+    return true
+  },
+})
 const error = ref("")
 const address = ref("")
 const label = ref("")
@@ -37,7 +46,7 @@ const variableName = ref("")
 const variableType = ref("")
 const newVariableName = ref("")
 const views = ["metadata", "regions", "functions", "imports", "exports", "globals", "bookmarks", "pseudocode"] as const
-const names = computed(() => props.programs.map(p => typeof p === "string" ? p : String((p as Record<string, unknown>)?.name ?? (p as Record<string, unknown>)?.program ?? "")).filter(Boolean))
+const names = computed(() => programPaths(props.programs))
 const entries = computed(() => {
   const value = result.value
   if (Array.isArray(value)) return value
@@ -196,12 +205,22 @@ async function inspect() {
     if (current === generation) { result.value = null; error.value = caught instanceof Error ? caught.message : String(caught) }
   } finally { if (current === generation) busy.value = false }
 }
+watch(selected, () => {
+  resetFunctions()
+  ++variableGeneration
+  ++signatureGeneration
+  variableBusy.value = signatureBusy.value = false
+  variableResult.value = signature.value = null
+  address.value = label.value = newFunctionName.value = ""
+  variableName.value = variableType.value = newVariableName.value = ""
+  functionAddress.value = prototypeAddress.value = prototypeText.value = ""
+  variableError.value = signatureError.value = ""
+})
 watch([selected, view], () => { ++generation; busy.value = false; offset.value = 0; result.value = null; if (view.value !== "pseudocode" || functionAddress.value.trim()) void inspect() })
-watch(selected, () => { resetFunctions(); ++variableGeneration; variableBusy.value = false; signatureBusy.value = false; variableResult.value = null; ++signatureGeneration; functionAddress.value = ""; prototypeAddress.value = ""; prototypeText.value = ""; signature.value = null })
 watch(names, value => { if (!value.includes(selected.value)) selected.value = value[0] ?? "" }, { immediate: true })
 watch(() => props.projectId, () => { resetFunctions(); ++variableGeneration; variableBusy.value = false; signatureBusy.value = false; variableResult.value = null; ++signatureGeneration; signature.value = null; prototypeText.value = ""; ++generation; offset.value = 0; result.value = null; error.value = ""; void inspect() })
 async function write(operation: "label" | "save" | "rename" | "prototype" | "variable" | "variableRename") {
-  if (!selected.value || writing.value || busy.value) return
+  if (!selected.value || writing.value || busy.value || props.locked) return
   const projectId = props.projectId
   const program = selected.value
   writing.value = true
@@ -256,7 +275,7 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
 }
 </script>
 <template>
-  <section class="space-y-4 rounded-lg border border-border p-4" :aria-label="t('analysis.workbench')">
+  <section class="space-y-4 rounded-lg border border-border p-4" :inert="locked" :aria-label="t('analysis.workbench')">
     <div class="flex flex-wrap items-end gap-3">
       <label class="min-w-52 flex-1 space-y-1 text-xs font-medium"><span>{{ t('analysis.programs') }}</span>
         <select v-model="selected" class="min-h-10 w-full rounded-md border border-input bg-background px-2 text-sm" :disabled="writing">

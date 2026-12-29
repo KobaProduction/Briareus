@@ -1,5 +1,22 @@
 use super::*;
 
+impl ProjectLease<'_> {
+    pub(crate) fn repository_identity(&self) -> Option<String> {
+        self.pool
+            .storage
+            .as_ref()?
+            .repository_identity(&self.project)
+    }
+}
+
+impl ProjectPool {
+    pub(crate) async fn repository_identity(&self, id: &str) -> Option<String> {
+        let storage = self.storage.as_ref()?;
+        let project = self.routes.lock().await.records.get(id)?.clone();
+        storage.repository_identity(&project)
+    }
+}
+
 struct RenameEvidence<'a> {
     destination: &'a Project,
     old: (bool, bool),

@@ -30,12 +30,33 @@ fn ordered_jobs<'a>(journal: &'a Journal, project: &str, compact: bool) -> Vec<&
     });
     records
 }
+fn completed_copies(journal: &Journal, repository: &str) -> Value {
+    let mut incoming = 0;
+    let mut outgoing = 0;
+    let mut incomplete = false;
+    for r in journal.records.values() {
+        if r.operation != "cross_project_copy" || r.state != State::Succeeded {
+            continue;
+        }
+        let stages = r.transfer_progress.as_ref().unwrap_or(&Value::Null);
+        let source = stages["worker_source"]["repository_identity"].as_str();
+        let destination = stages["worker_destination"]["repository_identity"].as_str();
+        incomplete |= source.is_none() || destination.is_none();
+        if destination == Some(repository) {
+            incoming += 1;
+        } else if source == Some(repository) {
+            outgoing += 1;
+        }
+    }
+    json!({"incoming":incoming,"outgoing":outgoing,"incomplete":incomplete})
+}
+
 fn listed_job_window(
     journal: &Journal,
     project: &str,
-    offset: usize,
-    limit: usize,
+    (offset, limit): (usize, usize),
     compact: bool,
+    repository: Option<&str>,
 ) -> Value {
     let records = ordered_jobs(journal, project, compact);
     let count = records.len();
@@ -45,11 +66,18 @@ fn listed_job_window(
         .take(limit)
         .map(|r| if compact { r.summary() } else { r.public() })
         .collect();
-    json!({"project_id":project,"count":count,"offset":offset,
+    let mut result = json!({"project_id":project,"count":count,"offset":offset,
         "returned":jobs.len(),"next_offset":if offset.saturating_add(jobs.len())<count{
             Some(offset+jobs.len())
-        }else{None},"jobs":jobs})
+        }else{None},"jobs":jobs});
+    if let Some(repository) = repository.filter(|_| compact) {
+        result["completed_copies"] = completed_copies(journal, repository);
+    }
+    result
 }
+
+#[cfg(test)]
+mod copy_tests;
 
 fn job_chunk_end(record: &Record, cursor: usize, max_bytes: usize) -> Result<usize, EngineError> {
     if cursor > record.output.len() || !record.output.is_char_boundary(cursor) {
@@ -278,20 +306,20 @@ impl Jobs {
     }
 
     pub fn list(&self, project: &str, offset: usize, limit: usize) -> Result<Value, EngineError> {
-        self.list_view(project, offset, limit, false)
+        self.list_view(project, (offset, limit), false, None)
     }
     pub(crate) fn list_view(
         &self,
         project: &str,
-        offset: usize,
-        limit: usize,
+        (offset, limit): (usize, usize),
         compact: bool,
+        repository: Option<&str>,
     ) -> Result<Value, EngineError> {
         if limit == 0 || limit > 100 {
             return Err(EngineError::Invalid("limit must be 1..100"));
         }
         let journal = self.journal.lock().map_err(|_| storage())?;
-        let mut result = listed_job_window(&journal, project, offset, limit, compact);
+        let mut result = listed_job_window(&journal, project, (offset, limit), compact, repository);
         result["journal_healthy"] = json!(!journal.failed);
         result["queue_limit"] = json!(queue::PER_PROJECT);
         let usage = journal_usage(&journal);

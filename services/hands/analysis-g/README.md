@@ -99,9 +99,9 @@ hypothesis use readable **suffixes** `__GUESS` and
 (e.g. `parse_pe_header__LIKELY`), plus a versioned hex-serialized envelope in
 that function's native comment. Reads through `read_action_evidence`
 (`read_function_evidence`) decode those fields without another database;
-unknown or conflicting suffixes remain unclassified. Before writing, the
-adapter checks the exact prior native name; the native owner performs one
-transaction for name/comment, followed by exact readback. A failure or
+unknown or conflicting suffixes remain unclassified. Before writing, Ghidra
+checks the exact prior native name and comment inside the native transaction
+and verifies both fields by readback. A failure or
 ambiguous result is **never replayed**. Existing external comments require
 explicit opt-in before replacement.
 
@@ -109,7 +109,7 @@ The highest level `traced` uses `__TRACED` and requires
 `"evidence":{"kind":"runtime_trace","reference":"/Traces/boot#42"}`.
 Use an existing, closed Ghidra Debugger recording from a trusted source in
 the same project. The engine verifies the event thread, snapshot, program
-mapping, function and instruction bytes. Analyzer-G stores the proof in
+mapping, function and instruction bytes. Ghidra stores the proof in
 the native comment and checks again on readback and later reads. Missing or
 changed evidence leaves the name unclassified. A saved event establishes
 one observed point. Recorder authenticity and the whole description remain
@@ -122,6 +122,18 @@ the changed full paths in `scope.refresh_link_paths`. Enable
 `stages.link_guid_candidates` and, for service links, `stages.link_service_evidence`.
 Use a new job ID. Leave import, recovery, reanalysis and export disabled.
 Only incoming and outgoing pairs touching the changed modules are updated.
+
+### Project statistics and batch annotations
+
+Ghidra Hand publishes `project_statistics`, `batch_annotate_functions`,
+`read_function_evidence` and `annotate_function`. Analyzer-G forwards
+their input and output unchanged. Command vocabulary renames the last three
+to `batch_annotate_actions`, `read_action_evidence` and `annotate_action`.
+Capabilities are available after the worker and Hand catalogs refresh.
+
+See the [Ghidra implementation notes](../ghidra/README.md#semantic-annotations-and-coverage)
+and [public field guide](../../../docs/hands/analysis/analyzer-g.md#project-statistics-and-batch-annotations)
+for scope, counts and retry semantics.
 
 ### High-value native analysis without tool proliferation
 

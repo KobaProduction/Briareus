@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue"
+import { computed, ref, watch } from "vue"
+import { navigation } from "@/shared/navigation/router"
 import { useI18n } from "vue-i18n"
 import { settingsApi, type AnalysisVocabulary, type AnalysisVocabularySnapshot } from "@/shared/api/settings"
 import { panelFailure, type PanelFailure } from "@/shared/auth/errors"
 import { notifications } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
+import GhidraProjects from "./GhidraProjects.vue"
 
 const { t } = useI18n()
 const owner = ref<AnalysisVocabularySnapshot | null>(null)
@@ -60,13 +62,15 @@ async function save(): Promise<void> {
   }
 }
 
-onMounted(() => { void load() })
+const settings = computed(() => navigation.path.value.split("/")[2] === "settings")
+watch(settings, active => { if (active && !owner.value) void load() }, { immediate: true })
 </script>
 
 <template>
   <div class="space-y-5">
     <PageHeader :title="t('analyzerG.title')" :description="t('analyzerG.description')" />
-    <section class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold max-w-3xl" aria-labelledby="analyzer-vocabulary-heading">
+    <GhidraProjects v-if="!settings" analyzer />
+    <section v-else class="rounded-xl border border-border bg-card p-5 shadow-sm [&>h2]:mb-3 [&>h2]:text-sm [&>h2]:font-semibold max-w-3xl" aria-labelledby="analyzer-vocabulary-heading">
       <h2 id="analyzer-vocabulary-heading">{{ t("analyzerG.vocabulary") }}</h2>
       <p class="mt-1 text-sm text-muted-foreground">{{ t("analyzerG.vocabularyHint") }}</p>
       <p v-if="loading" role="status" class="mt-4 text-sm">{{ t("analyzerG.loading") }}</p>

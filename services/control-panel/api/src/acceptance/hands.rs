@@ -353,46 +353,42 @@ async fn verify_gateway_realtime_reconciliation(f: &Fixture) {
 }
 
 #[tokio::test]
-async fn reverse_coverage_uses_selected_analyzer_vocabulary_without_legacy_calls() {
+async fn reverse_coverage_uses_native_pages_and_qualified_addresses() {
     let fixture = Fixture::start().await;
     let params = crate::snapshots::CoverageParameters {
         project_id: "ghp_fixture".into(),
-        program: "fixture.elf".into(),
+        program: "/Boot/large".into(),
         full: false,
     };
-    let command = crate::snapshots::coverage(&fixture.admin.hands, &params)
+    let report = crate::snapshots::coverage(&fixture.admin.hands, &params)
         .await
         .unwrap();
-    assert_eq!(command["evaluated_functions"], 50);
-    *fixture.provider.analysis_mode.lock().await = "standard".into();
-    let standard = crate::snapshots::coverage(&fixture.admin.hands, &params)
-        .await
-        .unwrap();
-    assert_same_coverage_count(&command, &standard);
+    assert_eq!(report["total_functions"], 1001);
+    assert_eq!(report["evaluated_functions"], 50);
     let calls = fixture.provider.calls.lock().await.clone();
     assert_coverage_fixture_calls(&calls);
     fixture.db.close().await;
 }
 
 fn assert_coverage_fixture_calls(calls: &[(String, Value)]) {
-    assert!(calls.iter().any(|(name, _)| name == "query_actions"));
-    assert!(calls.iter().any(|(name, _)| name == "query_functions"));
-    assert!(
-        calls
-            .iter()
-            .any(|(name, _)| name == "function_quality_read")
-    );
-    assert!(calls.iter().all(|(name, _)| !matches!(
-        name.as_str(),
-        "get_action_count" | "list_actions_enhanced" | "measure_action_documentation"
-    )));
-}
-
-fn assert_same_coverage_count(command: &Value, standard: &Value) {
-    assert_eq!(
-        standard["evaluated_functions"],
-        command["evaluated_functions"]
-    );
+    let mut measurements = Vec::new();
+    let mut offsets = Vec::new();
+    for (name, args) in calls {
+        assert!(args.get("operation").is_none());
+        assert!(args.get("kind").is_none());
+        match name.as_str() {
+            "list_functions_enhanced" => offsets.push(args["offset"].as_u64().unwrap()),
+            "analyze_function_completeness" => {
+                measurements.push(args["addresses"].as_str().unwrap())
+            }
+            "diagnostics" | "query_actions" | "query_functions" => panic!("Vocabulary dependency"),
+            _ => {}
+        }
+    }
+    assert_eq!(offsets, [0, 1000]);
+    assert_eq!(measurements.len(), 3);
+    assert!(measurements[0].starts_with("mem:0000,"));
+    assert!(measurements[2].ends_with("mem:03e8"));
 }
 
 pub(super) async fn verify_administration() {

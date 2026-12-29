@@ -151,6 +151,29 @@ impl ProjectStorage {
         ))
     }
 
+    /// Project IDs are path hashes. A repository directory survives a Ghidra rename,
+    /// but a new project at the same path must not inherit its copy receipts.
+    pub(crate) fn repository_identity(&self, project: &Project) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        if self.presence(project).ok()? != (true, true) {
+            return None;
+        }
+        let relative = Path::new(&project.path).strip_prefix(&self.root).ok()?;
+        let directory = self.dir.open_dir(relative.with_extension("rep")).ok()?;
+        let metadata = directory.dir_metadata().ok()?;
+        let mut digest = Sha256::new();
+        digest.update(created_nanos(&metadata)?.to_le_bytes());
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            digest.update(metadata.dev().to_le_bytes());
+            digest.update(metadata.ino().to_le_bytes());
+        }
+        #[cfg(windows)]
+        digest.update(created_nanos(&self.dir.symlink_metadata(relative).ok()?)?.to_le_bytes());
+        Some(format!("{:x}", digest.finalize()))
+    }
+
     fn exists_expected(&self, path: &Path, kind: ProjectEntry) -> Result<bool, EngineError> {
         match self.dir.symlink_metadata(path) {
             Ok(meta) if !meta.file_type().is_symlink() && kind.accepts(&meta) => Ok(true),
@@ -170,9 +193,54 @@ impl ProjectStorage {
     }
 }
 
+fn created_nanos(metadata: &cap_std::fs::Metadata) -> Option<u128> {
+    metadata
+        .created()
+        .ok()?
+        .into_std()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|time| time.as_nanos())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn create_storage(root: &Path) {
+        std::fs::create_dir(root.join("original.rep")).unwrap();
+        std::fs::write(root.join("original.gpr"), b"").unwrap();
+    }
+
+    fn rename_storage(root: &Path) {
+        for ext in ["gpr", "rep"] {
+            std::fs::rename(
+                root.join(format!("original.{ext}")),
+                root.join(format!("renamed.{ext}")),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn repository_identity_survives_rename_and_distinguishes_reused_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let storage = ProjectStorage::new(&root).unwrap();
+        let original = storage.destination("original", "").unwrap();
+        let renamed = storage.destination("renamed", "").unwrap();
+        assert!(storage.repository_identity(&original).is_none());
+        create_storage(&root);
+        let identity = storage.repository_identity(&original).unwrap();
+        rename_storage(&root);
+        assert_eq!(
+            storage.repository_identity(&renamed),
+            Some(identity.clone())
+        );
+        assert!(storage.repository_identity(&original).is_none());
+        create_storage(&root);
+        assert_ne!(storage.repository_identity(&original).unwrap(), identity);
+    }
 
     #[test]
     fn project_name_rejects_native_storage_extensions_and_path_escape() {

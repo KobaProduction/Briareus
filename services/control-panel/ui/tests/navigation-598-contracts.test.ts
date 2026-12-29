@@ -29,6 +29,7 @@ describe("Control Panel route and preview contracts (#598)", () => {
 
   for (const [hand, sections] of [
     ["ghidra", ["projects", "settings"]],
+    ["analysis-g", ["projects", "settings"]],
     ["server", ["files", "terminal", "cache"]],
     ["github", ["accounts", "parameters"]],
     ["gitlab", ["accounts", "parameters"]],

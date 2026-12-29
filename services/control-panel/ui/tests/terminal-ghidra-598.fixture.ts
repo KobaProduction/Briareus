@@ -17,6 +17,7 @@ const { i18n } = await import("@/shared/i18n")
 const { default: ServerTerminalPage } = await import("@/pages/services/infrastructure/server/ServerTerminalPage.vue")
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const { default: GhidraProjects } = await import("@/pages/services/analysis/ghidra/GhidraProjects.vue")
+const { default: AnalyzerGPage } = await import("@/pages/services/analysis/ghidra/AnalyzerGPage.vue")
 const { default: GhidraSettings } = await import("@/pages/services/analysis/ghidra/GhidraSettings.vue")
 const { default: GhidraProgramWorkbench } = await import("@/pages/services/analysis/ghidra/GhidraProgramWorkbench.vue")
 const { analysisApi } = await import("@/shared/api/analysis")
@@ -36,6 +37,7 @@ const terminal: TerminalState = {
 }
 const analysis: AnalysisState = { overview: { projects: [{ project_id: "fixture-project", name: "Fixture project", group: "fixture", session: "active", worker_index: 0, path: "/test" }], workers: [{ worker_index: 0, enabled: true, running: false, queued: 0, project_id: "fixture-project" }] }, meta: {} }
 const fixture = {
+  invalidSnapshot: false, programReads: 0, selectedSave: "", partialPrograms: false,
   restarts: [] as number[],
   session: "test-session", pending: true, checks: 0,
   saves: 0, creates: 0, settingsLoads: 0, failSave: false, deferSave: false, releaseSave: () => undefined,
@@ -78,7 +80,21 @@ controlPanelApi.createAnalysisProject = async (name) => {
   ;(analysis.overview.projects as Array<typeof result>).push(result)
   return { ...result }
 }
-controlPanelApi.analysisProject = async () => ({ session: { session: "active" }, files: {}, programs: [], folder: "/" })
+controlPanelApi.analysisProject = async (_,folder="/") => ({ session: { session: "active" }, files: { folders: folder === "/" ? ["Boot"] : [] }, programs: [], folder })
+controlPanelApi.openAnalysisProject = async id => ({project_id:id})
+let scans = 0
+controlPanelApi.projectStatistics = async (id, scope) => {
+  if (fixture.invalidSnapshot) return {project_id:id, modules:[], totals:{}} as never
+  const covered = 2 + (++scans % 3)
+  const counts = {functions:12, eligible:10, covered, coverage_percent:covered*10, semantic_named:6, named_percent:60, unnamed:4,
+    hypothesis:covered-1, strong_hypothesis:1, traced:0, invalid_evidence:0, unclassified:12-covered, entry:1, forwarders:1}
+  const n = scope.deduplicate ? 10 : 12
+  const modules = Array.from({length:n}, (_,i) => ({path:"/Boot/program_"+i+".elf",file_id:String(i),counts}))
+  const totals = { ...counts, programs:n }
+  for (const key of Object.keys(counts) as Array<keyof typeof counts>) if (!key.endsWith("percent")) totals[key] *= n
+  return {project_id:id, complete:true, snapshot_version:"fixture_version_"+scans,started_ms:Date.now(),observed_ms:Date.now(),totals,
+    modules, selected_programs:n, excluded:[], unavailable:[], completed_copies:{incoming:7, outgoing:2, incomplete:false}}
+}
 controlPanelApi.analysisCoverage = async () => ({})
 controlPanelApi.setAnalysisWorker = async () => { throw new Error("Worker mutation not allowed by fixture") }
 controlPanelApi.deleteAnalysisProject = async () => { throw new Error("Delete not allowed by fixture") }
@@ -87,10 +103,33 @@ controlPanelApi.deleteTerminalJob = async () => { throw new Error("Delete not al
 controlPanelApi.cleanupTerminalJobs = async () => { throw new Error("Cleanup not allowed by fixture") }
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
-if (!view || !["terminal", "ghidra", "settings", "workbench"].includes(view)) throw new Error("Explicit view required")
-if (view === "workbench") {
+if (!view || !["terminal", "ghidra", "analyzer", "settings", "workbench"].includes(view)) throw new Error("Explicit view required")
+const testPrograms = new URLSearchParams(location.search).has("programs")
+if (testPrograms) {
+  const active = { name:"same.elf", path:"/A/same.elf" }
+  const target = { name:"same.elf", path:"/B/same.elf" }
+  const programs = [active]
+  ;(analysis.overview.projects as Array<Record<string, unknown>>).push({
+    project_id:"busy",name:"Busy project",session:"busy",path:"/busy",worker_index:1,
+  })
+  controlPanelApi.analysisProject = async (_,folder="/") => {
+    fixture.programReads++
+    return { session:{session:"active",session_generation:"test-session"},
+      files:{folders:["Boot"],files:[target]}, folder, programs:fixture.partialPrograms?[]:clone(programs),
+      warnings:fixture.partialPrograms?["programs_unavailable"]:[] }
+  }
+  controlPanelApi.openAnalysisProgram = async (_, path) => {
+    if (path !== target.path) throw Error("Unexpected open path")
+    programs.push(target)
+    return {}
+  }
+}
+if (view === "workbench" || testPrograms) {
   analysisApi.inspectAnalysisProgram = async () => ({ functions: [] })
-  analysisApi.saveAnalysisProgram = async () => ({ queued: true, delay_seconds: 1, session_generation: "test-session" })
+  analysisApi.saveAnalysisProgram = async (_, program) => {
+    fixture.selectedSave = program
+    return { queued: true, delay_seconds: 1, session_generation: "test-session" }
+  }
   analysisApi.analysisSaveStatus = async () => {
     fixture.checks++
     return { session: "active", session_generation: fixture.session, autosave_pending: fixture.pending }
@@ -119,7 +158,7 @@ if (view === "settings") {
   }
 }
 const workbench = () => h(GhidraProgramWorkbench, { projectId: "fixture-project", programs: ["test.elf"] })
-const component = view === "workbench" ? workbench : view === "terminal" ? ServerTerminalPage : view === "settings" ? GhidraSettings : GhidraProjects
+const component = view === "workbench" ? workbench : view === "terminal" ? ServerTerminalPage : view === "settings" ? GhidraSettings : view === "analyzer" ? AnalyzerGPage : GhidraProjects
 const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, [h(component), h(ConfirmationHost)]) }) })
 app.use(i18n)
 app.mount("#app")

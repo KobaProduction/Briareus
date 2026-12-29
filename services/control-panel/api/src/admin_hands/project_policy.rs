@@ -76,8 +76,8 @@ async fn save_status(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     super::valid_id(&id)?;
-    let args = serde_json::json!({"operation":"project_session_info","project_id":id});
-    let result = super::object(s.hands.call("analysis-g", "project_read", args).await?)?;
+    let args = serde_json::json!({"project_id":id});
+    let result = super::object(s.hands.call("ghidra", "project_session_info", args).await?)?;
     Ok(Json(serde_json::json!({
         "session":result["session"],"session_generation":result["session_generation"],
         "autosave_pending":result["autosave_pending"],"autosave_status":result["autosave_status"]

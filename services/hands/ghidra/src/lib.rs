@@ -1,4 +1,6 @@
+mod bulk;
 pub mod catalog;
+mod confidence;
 pub mod dispatch;
 pub mod engine;
 mod job_capacity;

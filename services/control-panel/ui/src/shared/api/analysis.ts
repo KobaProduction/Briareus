@@ -11,6 +11,37 @@ export interface ProjectPolicy {
 }
 export type ProjectPolicyState = ProjectPolicy & { worker_count: number; autosave_available: boolean }
 
+export interface FunctionCounts {
+  functions: number
+  semantic_named: number
+  eligible: number
+  covered: number
+  coverage_percent: number | null
+  named_percent: number | null
+  unnamed: number
+  hypothesis: number
+  strong_hypothesis: number
+  traced: number
+  invalid_evidence: number
+  unclassified: number
+  entry: number
+  forwarders: number
+}
+export interface ProjectStatistics {
+  project_id: string
+  totals: FunctionCounts & { programs: number }
+  selected_programs: number
+  complete: boolean
+  snapshot_version: string
+  observed_ms: number
+  started_ms: number
+  modules: Array<{ path: string; file_id: string; counts: FunctionCounts }>
+  unavailable: Array<{ path: string; unavailable: string }>
+  excluded: Array<{ path: string; duplicate_of?: string }>
+  completed_copies: { incoming: number; outgoing: number; incomplete: boolean } | null
+}
+export interface StatisticsScope { tree: string; deduplicate: boolean; exclude: string }
+
 export interface AnalysisState { overview: Record<string, unknown>; meta: Record<string, unknown> }
 export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[] }
 
@@ -40,6 +71,10 @@ export const analysisApi = {
   analysisJobs: (project: string, offset = 0): Promise<{jobs: QueueJob[]; next_offset: number | null; count: number; journal_healthy: boolean}> => request(`/api/analysis/projects/${encodeURIComponent(project)}/jobs?offset=${offset}`),
   cancelAnalysisJob: (id: string): Promise<unknown> => request(`/api/analysis/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   analysis: (): Promise<AnalysisState> => request("/api/analysis"),
+  projectStatistics: (id: string, scope: StatisticsScope, signal: AbortSignal): Promise<ProjectStatistics> => {
+    const query = new URLSearchParams({ ...scope, deduplicate: String(scope.deduplicate) })
+    return request(`/api/analysis/projects/${encodeURIComponent(id)}/statistics?${query}`, { signal }, { notifyErrors: false })
+  },
   analysisProject: (id: string, folder = "/"): Promise<AnalysisProjectState> => request(`/api/analysis/projects/${encodeURIComponent(id)}?folder=${encodeURIComponent(folder)}`),
   createAnalysisProject: (name: string, parentDir = ""): Promise<Record<string, unknown>> => request("/api/analysis/projects", { method: "POST", body: jsonBody({ name, parent_dir: parentDir }) }),
   openAnalysisProject: (id: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/open`, { method: "POST", body: "{}" }),

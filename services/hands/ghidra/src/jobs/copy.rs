@@ -264,7 +264,8 @@ impl Jobs {
             work_id,
             stage,
             json!({
-                "project_id":project,"worker_index":index,"worker_pid":pid
+                "project_id":project,"worker_index":index,"worker_pid":pid,
+                "repository_identity":lease.repository_identity()
             }),
         )
     }

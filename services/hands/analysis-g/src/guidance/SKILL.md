@@ -15,6 +15,14 @@ description: Discover Analyzer-G operations and work with Ghidra projects and pr
 - Check the operation effect and permissions before making changes. After an interrupted write, verify the result before retrying. Help never opens or changes a project.
 - Distinguish static analysis and emulation from recorded execution. Only mark an observation as traced when supported by a matching trace.
 
+## Coverage and multi-agent edits
+
+Ghidra owns these operations. The two vocabularies use the same schema and project data.
+
+- Use `project_statistics` with the open `project_id` for one native inventory. Limit to `tree` or exact `paths`, omit obsolete folders with `exclude_paths`, supply known `reference_paths` and enable `deduplicate` for identical executables. Check `unavailable` and `complete` before reporting totals. Coverage measures eligible functions with verified managed annotations. `named_percent` also includes pre-existing semantic names.
+- For an authorized group of edits use `batch_annotate_actions` (standard `batch_annotate_functions`). Use the exact open program path, its `file_id` from the snapshot, a fresh lowercase `request_id` UUID and 1–128 `items`. Each item uses the single annotation fields including the current `expected_native_name`, unsuffixed `name`, `address`, `description`, `confidence` and `evidence` with `kind` and `reference`. The batch saves the program once. Obtain authorization for saving before calling.
+- Check each status, reason and `saved`. Re-read conflicts before making a new decision. On timeout reconcile with the identical batch and UUID. Even a completely rejected batch records its UUID. Use a fresh UUID for a revised decision. Never change the payload on retry. Inspect `unknown` or unsaved results before further changes.
+
 ## Personal guidance
 
 Start with get_help({}) for the guide. Read get_help with a tool and optional operation for the exact contract and enabled personal preferences. Legacy diagnostics with topic help and subject provides the same detail.

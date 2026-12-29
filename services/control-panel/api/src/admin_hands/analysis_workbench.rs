@@ -83,47 +83,44 @@ async fn inspect(
     Ok(Json(value))
 }
 
-async fn inspect_program(s: &AdminState, id: &str, q: &Inspect) -> Result<Value, ApiError> {
-    let (tool, operation) = match q.view {
-        View::Metadata => ("program_read", "get_current_program_info"),
-        View::Regions => ("program_read", "list_data_regions"),
-        View::Functions => ("query_functions", "list"),
-        View::Imports => ("program_read", "list_imports"),
-        View::Exports => ("program_read", "list_exports"),
-        View::Bookmarks => ("annotation_bookmark_read", "list_bookmarks"),
-        View::Globals => ("program_memory_read", "list_globals"),
+fn program_operation(q: &Inspect) -> Result<&'static str, ApiError> {
+    Ok(match q.view {
+        View::Metadata => "get_current_program_info",
+        View::Regions => "list_segments",
+        View::Functions => "list_functions_enhanced",
+        View::Imports => "list_imports",
+        View::Exports => "list_exports",
+        View::Bookmarks => "list_bookmarks",
+        View::Globals => "list_globals",
         _ => return Err(ApiError::provider()),
-    };
-    let mut args = json!({"operation":operation,"project_id":id,"program":q.program,"offset":q.offset,"limit":100});
-    let selected_tool = if matches!(q.view, View::Functions) {
-        query_family(s, &mut args).await?
-    } else {
-        tool
-    };
-    Ok(s.hands.call("analysis-g", selected_tool, args).await?)
-}
-
-async fn query_family(s: &AdminState, args: &mut Value) -> Result<&'static str, ApiError> {
-    let mode = vocabulary(s).await?;
-    args.as_object_mut().unwrap().remove("operation");
-    args["kind"] = json!("list");
-    Ok(if mode == "command" {
-        "query_actions"
-    } else {
-        "query_functions"
     })
 }
 
-async fn vocabulary(s: &AdminState) -> Result<String, ApiError> {
-    let mode = s
-        .hands
-        .call("analysis-g", "diagnostics", json!({"topic":"mode"}))
-        .await?;
-    match mode["mode"].as_str() {
-        Some("command") => Ok("command".into()),
-        Some("standard") => Ok("standard".into()),
-        _ => Err(ApiError::provider()),
+async fn inspect_program(s: &AdminState, id: &str, q: &Inspect) -> Result<Value, ApiError> {
+    let tool = program_operation(q)?;
+    let mut args = json!({"project_id":id,"program":q.program});
+    if !matches!(q.view, View::Metadata | View::Bookmarks) {
+        args["offset"] = json!(q.offset);
+        args["limit"] = json!(100);
     }
+    let mut response = s.hands.call("ghidra", tool, args).await?;
+    if matches!(q.view, View::Functions) {
+        qualify_addresses(&mut response)?;
+    }
+    Ok(response)
+}
+
+// Preserve the address space for every subsequent edit and inspection.
+fn qualify_addresses(response: &mut Value) -> Result<(), ApiError> {
+    for row in response["functions"]
+        .as_array_mut()
+        .ok_or_else(ApiError::provider)?
+    {
+        if let Some(full) = row["address_full"].as_str() {
+            row["address"] = json!(full);
+        }
+    }
+    Ok(())
 }
 
 async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value, ApiError> {
@@ -132,70 +129,18 @@ async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value
         .as_deref()
         .ok_or_else(|| ApiError::validation("function required"))?;
     valid_id(address)?;
-    let command = vocabulary(s).await? == "command";
-    match q.view {
-        View::Variables => inspect_variables(s, id, &q.program, address, command).await,
-        View::Signature => inspect_signature(s, id, &q.program, address, command).await,
-        View::Pseudocode => inspect_pseudocode(s, id, &q.program, address, command).await,
-        _ => Err(ApiError::provider()),
-    }
-}
-
-async fn inspect_variables(
-    s: &AdminState,
-    id: &str,
-    program: &str,
-    address: &str,
-    command: bool,
-) -> Result<Value, ApiError> {
-    let (tool, operation) = if command {
-        ("action_read", "get_action_variables")
-    } else {
-        ("function_read", "get_function_variables")
+    let mut args = json!({"project_id":id,"program":q.program,"address":address});
+    let tool = match q.view {
+        View::Variables => {
+            args["limit"] = json!(200);
+            "get_function_variables"
+        }
+        // get_function_signature is a similarity fingerprint, not a C prototype.
+        View::Signature => "get_function_by_address",
+        View::Pseudocode => "decompile_function",
+        _ => return Err(ApiError::provider()),
     };
-    Ok(s.hands.call("analysis-g", tool, json!({
-        "operation":operation,"project_id":id,"program":program,"address":address,"limit":200
-    })).await?)
-}
-
-async fn inspect_signature(
-    s: &AdminState,
-    id: &str,
-    program: &str,
-    address: &str,
-    command: bool,
-) -> Result<Value, ApiError> {
-    let (tool, operation) = if command {
-        ("action_read", "get_action_signature")
-    } else {
-        ("function_read", "get_function_signature")
-    };
-    Ok(s.hands
-        .call(
-            "analysis-g",
-            tool,
-            json!({
-                "operation":operation,"project_id":id,"program":program,"address":address
-            }),
-        )
-        .await?)
-}
-
-async fn inspect_pseudocode(
-    s: &AdminState,
-    id: &str,
-    program: &str,
-    address: &str,
-    command: bool,
-) -> Result<Value, ApiError> {
-    let (tool, operation, selector) = if command {
-        ("action_behavior", "get_high_level_behavior_view", "action")
-    } else {
-        ("function_behavior", "decompile_function", "address")
-    };
-    let mut args = json!({"operation":operation,"project_id":id,"program":program});
-    args[selector] = json!(address);
-    Ok(s.hands.call("analysis-g", tool, args).await?)
+    Ok(s.hands.call("ghidra", tool, args).await?)
 }
 
 #[derive(Deserialize)]
@@ -218,10 +163,10 @@ async fn label(
     }
     change(
         &s,
-        "analysis-g",
-        "annotation_bookmark_write",
+        "ghidra",
+        "create_label",
         json!({
-            "operation":"create_label","project_id":id,"program":p.program,
+            "project_id":id,"program":p.program,
             "address":p.address,"name":p.name
         }),
         PublishedMutation::new("management.events", "analysis.program.label_changed"),
@@ -243,10 +188,10 @@ async fn save(
     valid_id(&p.program)?;
     change(
         &s,
-        "analysis-g",
-        "program_save",
+        "ghidra",
+        "save_program",
         json!({
-            "operation":"save_program","project_id":id,"program":p.program
+            "project_id":id,"program":p.program
         }),
         PublishedMutation::new("management.events", "analysis.program.saved"),
     )
@@ -267,10 +212,10 @@ async fn open(
     valid_id(&p.path)?;
     change(
         &s,
-        "analysis-g",
-        "program_session",
+        "ghidra",
+        "open_program",
         json!({
-            "operation":"open_project_program","project_id":id,"path":p.path,"auto_analyze":false
+            "project_id":id,"path":p.path,"auto_analyze":false
         }),
         PublishedMutation::new("management.events", "analysis.program.opened"),
     )
@@ -293,25 +238,15 @@ async fn rename_function(
     valid_id(&p.program)?;
     valid_id(&p.old_name)?;
     check_text(&p.new_name, 255, "invalid function name")?;
-    let (tool, operation) = rename_family(&s).await?;
     mutate_function(
         &s,
         &id,
-        tool,
-        json!({
-            "operation":operation,"program":p.program,"old_name":p.old_name,"new_name":p.new_name
+        "rename_function",
+        json!({"program":p.program,"old_name":p.old_name,"new_name":p.new_name
         }),
         "analysis.program.function_renamed",
     )
     .await
-}
-
-async fn rename_family(s: &AdminState) -> Result<(&'static str, &'static str), ApiError> {
-    Ok(if vocabulary(s).await? == "command" {
-        ("action_edit", "set_action_name")
-    } else {
-        ("function_edit", "rename_function")
-    })
 }
 
 fn check_text(value: &str, max: usize, message: &'static str) -> Result<(), ApiError> {
@@ -335,7 +270,7 @@ async fn mutate_function(
     args["project_id"] = json!(id);
     change(
         s,
-        "analysis-g",
+        "ghidra",
         tool,
         args,
         PublishedMutation::new("management.events", event),
@@ -362,48 +297,14 @@ async fn set_prototype(
         return Err(ApiError::validation("invalid function prototype"));
     }
     check_text(&p.prototype, 4096, "invalid function prototype")?;
-    let (tool, operation) = prototype_family(&s).await?;
-    let args = json!({"operation":operation,"program":p.program,"prototype":p.prototype});
-    mutate_at(
+    mutate_function(
         &s,
         &id,
-        tool,
-        args,
-        (&p.address, "analysis.program.prototype_changed"),
+        "set_function_prototype",
+        json!({"program":p.program,"function_address":p.address,"prototype":p.prototype}),
+        "analysis.program.prototype_changed",
     )
     .await
-}
-
-async fn prototype_family(s: &AdminState) -> Result<(&'static str, &'static str), ApiError> {
-    Ok(if vocabulary(s).await? == "command" {
-        ("action_edit", "set_action_prototype")
-    } else {
-        ("function_edit", "set_function_prototype")
-    })
-}
-
-async fn edit_family(s: &AdminState) -> Result<&'static str, ApiError> {
-    Ok(if vocabulary(s).await? == "command" {
-        "action_edit"
-    } else {
-        "function_edit"
-    })
-}
-
-async fn mutate_at(
-    s: &AdminState,
-    id: &str,
-    tool: &str,
-    mut args: Value,
-    metadata: (&str, &'static str),
-) -> Result<Json<Value>, ApiError> {
-    let command = tool == "action_edit";
-    args[if command {
-        "action_address"
-    } else {
-        "function_address"
-    }] = json!(metadata.0);
-    mutate_function(s, id, tool, args, metadata.1).await
 }
 
 #[derive(Deserialize)]
@@ -424,15 +325,13 @@ async fn set_variable_type(
     valid_id(&p.address)?;
     valid_id(&p.variable_name)?;
     check_text(&p.new_type, 1024, "invalid variable type")?;
-    let tool = edit_family(&s).await?;
-    let args = json!({"operation":"set_variable_type","program":p.program,
-        "variable_name":p.variable_name,"new_type":p.new_type});
-    mutate_at(
+    mutate_function(
         &s,
         &id,
-        tool,
-        args,
-        (&p.address, "analysis.program.variable_type_changed"),
+        "set_variable_type",
+        json!({"program":p.program,"function_address":p.address,
+            "variable_name":p.variable_name,"new_type":p.new_type}),
+        "analysis.program.variable_type_changed",
     )
     .await
 }
@@ -455,17 +354,13 @@ async fn rename_variable(
     valid_id(&p.address)?;
     valid_id(&p.old_name)?;
     check_text(&p.new_name, 255, "invalid variable name")?;
-    let tool = edit_family(&s).await?;
-    let mut renames = serde_json::Map::new();
-    renames.insert(p.old_name, json!(p.new_name));
-    let args =
-        json!({"operation":"rename_variables","program":p.program,"variable_renames":renames});
-    mutate_at(
+    mutate_function(
         &s,
         &id,
-        tool,
-        args,
-        (&p.address, "analysis.program.variable_renamed"),
+        "rename_variables",
+        json!({"program":p.program,"function_address":p.address,
+            "variable_renames":{(p.old_name):p.new_name}}),
+        "analysis.program.variable_renamed",
     )
     .await
 }

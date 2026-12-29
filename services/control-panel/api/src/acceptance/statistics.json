@@ -1,0 +1,25 @@
+{
+  "project_id": "ghp_fixture",
+  "snapshot_version": "911054a40365f0cf18aa1c9ea0f3f674b1d06d4d85eb37b952a712957d5aa819",
+  "started_ms": 1730000000000,
+  "observed_ms": 1730000001000,
+  "complete": false,
+  "selected_programs": 2,
+  "totals": {
+    "programs": 1, "functions": 10, "eligible": 8, "covered": 4,
+    "coverage_percent": 50, "semantic_named": 6, "named_percent": 75, "unnamed": 2,
+    "hypothesis": 2, "strong_hypothesis": 1, "traced": 1, "invalid_evidence": 1,
+    "unclassified": 5, "entry": 1, "forwarders": 1
+  },
+  "modules": [{
+    "path": "/Boot/a.elf", "file_id": "fixture-file",
+    "counts": {
+      "functions": 10, "eligible": 8, "covered": 4,
+      "coverage_percent": 50, "semantic_named": 6, "named_percent": 75, "unnamed": 2,
+      "hypothesis": 2, "strong_hypothesis": 1, "traced": 1, "invalid_evidence": 1,
+      "unclassified": 5, "entry": 1, "forwarders": 1
+    }
+  }],
+  "excluded": [],
+  "unavailable": [{"path": "/Boot/missing", "unavailable": "busy"}]
+}

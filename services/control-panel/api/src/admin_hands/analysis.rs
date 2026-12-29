@@ -1,4 +1,4 @@
-//! Analysis-G project, worker and coverage administration.
+//! Ghidra project, worker and coverage administration.
 use super::{PublishedMutation, array, change, object, valid_id};
 use crate::{
     admin::{AdminState, ApiError},
@@ -113,9 +113,9 @@ async fn read_project_files(
     let result = s
         .hands
         .call(
-            "analysis-g",
-            "project_read",
-            json!({"operation":"list_project_files","project_id":id,"folder":folder}),
+            "ghidra",
+            "list_project_files",
+            json!({"project_id":id,"folder":folder}),
         )
         .await;
     match result.ok().and_then(|v| object(v).ok()) {
@@ -130,11 +130,7 @@ async fn read_project_files(
 async fn read_active_programs(s: &AdminState, id: &str) -> (Value, Option<&'static str>) {
     let result = s
         .hands
-        .call(
-            "analysis-g",
-            "program_read",
-            json!({"operation":"list_active_programs","project_id":id}),
-        )
+        .call("ghidra", "list_open_programs", json!({"project_id":id}))
         .await;
     match result.ok().and_then(|v| project_programs(v).ok()) {
         Some(value) => (value, None),
@@ -145,11 +141,7 @@ async fn read_active_programs(s: &AdminState, id: &str) -> (Value, Option<&'stat
 async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
     object(
         s.hands
-            .call(
-                "analysis-g",
-                "project_read",
-                json!({"operation":"project_session_info","project_id":id}),
-            )
+            .call("ghidra", "project_session_info", json!({"project_id":id}))
             .await?,
     )
 }
@@ -187,9 +179,9 @@ async fn create_project(
     }
     change(
         &s,
-        "analysis-g",
-        "project_create",
-        json!({"operation":"create_project","name":p.name,"parent_dir":p.parent_dir}),
+        "ghidra",
+        "create_project",
+        json!({"name":p.name,"parent_dir":p.parent_dir}),
         PublishedMutation::new("management.events", "analysis.project.created"),
     )
     .await
@@ -201,9 +193,9 @@ async fn open_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis-g",
-        "project_session",
-        json!({"operation":"open_project","project_id":id}),
+        "ghidra",
+        "open_project",
+        json!({"project_id":id}),
         PublishedMutation::new("management.events", "analysis.project.opened"),
     )
     .await
@@ -215,9 +207,9 @@ async fn release_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis-g",
-        "project_session",
-        json!({"operation":"release_project_session","project_id":id,"close_project":true}),
+        "ghidra",
+        "release_project_session",
+        json!({"project_id":id,"close_project":true}),
         PublishedMutation::new("management.events", "analysis.project.released"),
     )
     .await
@@ -229,9 +221,9 @@ async fn delete_project(
     valid_id(&id)?;
     change(
         &s,
-        "analysis-g",
-        "project_delete",
-        json!({"operation":"delete_project","project_id":id}),
+        "ghidra",
+        "delete_project",
+        json!({"project_id":id}),
         PublishedMutation::new("management.events", "analysis.project.deleted"),
     )
     .await
@@ -239,11 +231,7 @@ async fn delete_project(
 async fn job_capacity(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(object(
         s.hands
-            .call(
-                "analysis-g",
-                "job_query",
-                json!({"operation":"job_capacity_settings"}),
-            )
+            .call("ghidra", "job_capacity_settings", json!({}))
             .await?,
     )?))
 }
@@ -266,9 +254,9 @@ async fn set_job_capacity(
     }
     change(
         &s,
-        "analysis-g",
-        "job_control",
-        json!({"operation":"set_job_capacity",
+        "ghidra",
+        "set_job_capacity",
+        json!({
         "retained_record_limit":p.retained_record_limit,
         "identity_limit":p.identity_limit,
         "retained_output_budget_limit_bytes":p.retained_output_budget_limit_bytes}),
@@ -313,9 +301,9 @@ async fn set_worker(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis-g",
-        "worker_control",
-        json!({"operation":"set_worker_enabled","worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
+        "ghidra",
+        "set_worker_enabled",
+        json!({"worker_index":index,"enabled":p.enabled,"close_project":!p.enabled}),
         PublishedMutation::new("management.events", "analysis.worker.routing_changed"),
     )
     .await
@@ -327,9 +315,9 @@ async fn heap(
     Ok(Json(object(
         s.hands
             .call(
-                "analysis-g",
-                "worker_read",
-                json!({"operation":"worker_heap_settings","worker_index":index}),
+                "ghidra",
+                "worker_heap_settings",
+                json!({"worker_index":index}),
             )
             .await?,
     )?))
@@ -349,9 +337,9 @@ async fn set_heap(
     }
     change(
         &s,
-        "analysis-g",
-        "worker_control",
-        json!({"operation":"set_worker_max_heap_mb","worker_index":index,"max_heap_mb":p.max_heap_mb}),
+        "ghidra",
+        "set_worker_max_heap_mb",
+        json!({"worker_index":index,"max_heap_mb":p.max_heap_mb}),
         PublishedMutation::new("management.events", "analysis.worker.heap_updated"),
     )
     .await
@@ -362,9 +350,9 @@ async fn hard_stop(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis-g",
-        "worker_control",
-        json!({"operation":"hard_stop_worker","worker_index":index}),
+        "ghidra",
+        "hard_stop_worker",
+        json!({"worker_index":index}),
         PublishedMutation::new("management.events", "analysis.worker.hard_stopped"),
     )
     .await
@@ -375,9 +363,9 @@ async fn start_worker(
 ) -> Result<Json<Value>, ApiError> {
     change(
         &s,
-        "analysis-g",
-        "worker_control",
-        json!({"operation":"start_worker","worker_index":index}),
+        "ghidra",
+        "start_worker",
+        json!({"worker_index":index}),
         PublishedMutation::new("management.events", "analysis.worker.started"),
     )
     .await
@@ -389,9 +377,7 @@ async fn worker_operation(
     tool: &str,
     args: Value,
 ) -> Result<Json<Value>, ApiError> {
-    let mut args = args;
-    args["operation"] = json!(tool);
-    let result = object(s.hands.call("analysis-g", "worker_control", args).await?)?;
+    let result = object(s.hands.call("ghidra", tool, args).await?)?;
     let worker = worker_state(s, index).await?;
     let response = json!({"operation":op,"result":result,"worker":worker});
     s.publish(
@@ -464,10 +450,15 @@ async fn project_jobs(
     Query(page): Query<JobPage>,
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
-    let args = json!({"operation":"job_list","project_id":id,"limit":100,"offset":page.offset,"compact":true});
-    Ok(Json(object(
-        s.hands.call("analysis-g", "job_query", args).await?,
-    )?))
+    let args = json!({"project_id":id,"limit":100,"offset":page.offset,"compact":true});
+    let result = object(s.hands.call("ghidra", "job_list", args).await?)?;
+    if result["project_id"] != id
+        || !result["jobs"].is_array()
+        || !result["journal_healthy"].is_boolean()
+    {
+        return Err(ApiError::provider());
+    }
+    Ok(Json(result))
 }
 
 async fn cancel_job(
@@ -477,8 +468,9 @@ async fn cancel_job(
     let id = uuid::Uuid::parse_str(&id)
         .map_err(|_| ApiError::bad("invalid job_id"))?
         .to_string();
-    let args = json!({"operation":"job_cancel","job_id":id});
-    let result = object(s.hands.call("analysis-g", "job_control", args).await?)?;
+    let args = json!({"job_id":id});
+    let result = object(s.hands.call("ghidra", "job_cancel", args).await?)?;
+    validate_cancel(&id, &result)?;
     s.publish(
         "management.events",
         "analysis.jobs.changed",
@@ -488,4 +480,14 @@ async fn cancel_job(
     Ok(Json(
         json!({"job_id":id,"state":result["state"],"cancel_requested":result["cancel_requested"]}),
     ))
+}
+
+fn validate_cancel(id: &str, result: &Value) -> Result<(), ApiError> {
+    if result["job_id"] != id
+        || !result["state"].is_string()
+        || !result["cancel_requested"].is_boolean()
+    {
+        return Err(ApiError::provider());
+    }
+    Ok(())
 }

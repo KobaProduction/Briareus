@@ -3,7 +3,6 @@ mod analysis_job;
 mod annotations;
 mod backend;
 mod catalog;
-mod confidence;
 mod config;
 mod families;
 mod guidance;

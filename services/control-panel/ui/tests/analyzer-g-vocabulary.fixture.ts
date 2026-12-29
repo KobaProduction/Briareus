@@ -55,6 +55,6 @@ settingsApi.saveAnalysisGuidance = async (selection, entries) => {
 }
 
 const { i18n, setLocale } = await import("@/shared/i18n")
-const { default: AnalyzerGPage } = await import("@/pages/services/analysis/analyzer-g/AnalyzerGPage.vue")
+const { default: AnalyzerGPage } = await import("@/pages/services/analysis/ghidra/AnalyzerGPage.vue")
 setLocale(locale)
 createApp(AnalyzerGPage).use(i18n).mount("#app")

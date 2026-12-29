@@ -8,5 +8,6 @@ export default defineConfig({
     rollupOptions: { input: [
       fileURLToPath(new URL("./terminal-ghidra-598.fixture.html", import.meta.url)),
       fileURLToPath(new URL("./check-terminal-ghidra-598.html", import.meta.url)),
+      fileURLToPath(new URL("./check-project-statistics.html", import.meta.url)),
     ] } },
 })

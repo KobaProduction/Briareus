@@ -166,7 +166,9 @@ impl ProjectLease<'_> {
         let changed = autosave::mutation(&call);
         let (path, selector) = (call.path, call.query.get("program"));
         let mut result = self.dispatch_call(call).await;
-        if changed {
+        let pending =
+            path != crate::bulk::BATCH || result.as_ref().is_ok_and(autosave::pending_batch_change);
+        if changed && pending {
             self.record_change(&mut result, false).await;
         }
         if let Ok(value) = &result {

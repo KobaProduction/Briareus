@@ -331,7 +331,7 @@ impl Backend {
 pub struct Hands {
     directory: Directory,
     server: Backend,
-    analysis_g: Backend,
+    ghidra: Backend,
     pub(crate) ghidra_admin: reqwest::Url,
     browser: Backend,
 }
@@ -340,7 +340,7 @@ impl Hands {
         Ok(Self {
             directory,
             server: Backend::new("http://server-mcp-hand:8000/mcp", 30)?,
-            analysis_g: Backend::new("http://analysis-g-mcp-hand:8000/mcp", 180)?,
+            ghidra: Backend::new("http://ghidra-mcp-hand:8000/mcp", 180)?,
             ghidra_admin: reqwest::Url::parse("http://ghidra-mcp-hand:8000/internal/ghidra/v1/")?,
             browser: Backend::new("http://playwright-mcp-hand:8000/mcp", 30)?,
         })
@@ -350,7 +350,7 @@ impl Hands {
         Self {
             directory,
             server: Backend::new(url, 5).unwrap(),
-            analysis_g: Backend::new(url, 5).unwrap(),
+            ghidra: Backend::new(url, 5).unwrap(),
             ghidra_admin: reqwest::Url::parse(url)
                 .unwrap()
                 .join("/internal/ghidra/v1/")
@@ -371,10 +371,11 @@ impl Hands {
     pub async fn connected(&self, id: &str) -> bool {
         self.directory.connected(id).await
     }
+    /// Terminal and Ghidra job tools share names but use different wire contracts.
     pub async fn call(&self, id: &str, tool: &str, args: Value) -> Result<Value, ProviderError> {
         let (backend, guard) = match id {
             "server" => (&self.server, "server"),
-            "analysis-g" => (&self.analysis_g, "ghidra"),
+            "ghidra" => (&self.ghidra, "ghidra"),
             "browser" => (&self.browser, "playwright"),
             _ => return Err(ProviderError::Unavailable),
         };
@@ -382,7 +383,8 @@ impl Hands {
             return Err(ProviderError::Unavailable);
         }
         let result = backend.call(tool, args).await?;
-        if let Some(contract) = crate::wire::tool_contract(tool)
+        if !matches!((id, tool), ("ghidra", "job_list" | "job_cancel"))
+            && let Some(contract) = crate::wire::tool_contract(tool)
             && !crate::wire::valid(contract, &result)
         {
             return Err(ProviderError::Failed);

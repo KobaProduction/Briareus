@@ -13,6 +13,8 @@ use rmcp::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "java_acceptance/bulk.rs"]
+mod bulk;
 #[path = "java_acceptance/contract.rs"]
 mod contract;
 #[path = "java_acceptance/workspace.rs"]
@@ -33,13 +35,11 @@ impl JavaEndpoint {
             Self::NativeGhidra => "GHIDRA_TEST_MCP_URL",
         };
         let url = std::env::var(variable).expect("Java test MCP endpoint is required");
-        if self == Self::AnalyzerG {
-            let parsed = reqwest::Url::parse(&url).unwrap();
-            assert!(matches!(
-                parsed.host_str(),
-                Some("127.0.0.1" | "localhost" | "[::1]")
-            ));
-        }
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert!(matches!(
+            parsed.host_str(),
+            Some("127.0.0.1" | "localhost" | "[::1]")
+        ));
         url
     }
 }
@@ -105,6 +105,12 @@ async fn real_java_project_rename() {
         )
         .await;
     let id = created["project_id"].as_str().unwrap();
+    let next = rename_after_close(&client, id, &new_name).await;
+    verify_renamed_project(&client, &next, &new_name).await;
+    client.close().await;
+}
+
+async fn rename_after_close(client: &JavaMcpClient, id: &str, new_name: &str) -> String {
     let request = json!({"operation":"rename_project","project_id":id,"new_name":new_name});
     client.expect_error("project_rename", request.clone()).await;
     client
@@ -119,6 +125,15 @@ async fn real_java_project_rename() {
             json!({"operation":"rename_project","project_id":id,"new_name":"../invalid"}),
         )
         .await;
+    check_rename_result(client, request, id, new_name).await
+}
+
+async fn check_rename_result(
+    client: &JavaMcpClient,
+    request: Value,
+    id: &str,
+    new_name: &str,
+) -> String {
     let renamed = client.call("project_rename", request).await;
     assert_eq!(renamed["previous_project_id"], id);
     assert_eq!(renamed["name"], new_name);
@@ -130,6 +145,10 @@ async fn real_java_project_rename() {
             json!({"operation":"open_project","project_id":id}),
         )
         .await;
+    next.to_owned()
+}
+
+async fn verify_renamed_project(client: &JavaMcpClient, next: &str, new_name: &str) {
     client
         .call(
             "project_session",
@@ -143,13 +162,8 @@ async fn real_java_project_rename() {
         )
         .await;
     assert_eq!(info["project_name"], new_name);
-    client
-        .call(
-            "project_delete",
-            json!({"operation":"delete_project","project_id":next}),
-        )
-        .await;
-    client.close().await;
+    let delete = json!({"operation":"delete_project","project_id":next});
+    client.call("project_delete", delete).await;
 }
 
 struct JavaFixture {
