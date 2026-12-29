@@ -53,6 +53,7 @@ impl ProjectPool {
 
     async fn reserve_open(&self, candidate: &OpenCandidate<'_>) {
         let mut routes = self.routes.lock().await;
+        candidate.worker.rebind();
         routes
             .assignments
             .insert(candidate.id.into(), candidate.index);
@@ -182,6 +183,7 @@ impl ProjectPool {
         if let Some(index) = existing {
             return self.existing_project(id, index).await;
         }
+        self.check_project_limit().await?;
         for (index, worker) in self.workers.iter().enumerate() {
             if let Some(result) = self.open_on_worker(id, index, worker).await {
                 return result;

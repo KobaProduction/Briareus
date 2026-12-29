@@ -99,7 +99,7 @@ async fn scheduler_pg_policy_reservation_and_release() {
     server.abort();
 }
 
-fn assert_test_database() {
+pub(super) fn assert_test_database() {
     assert_eq!(std::env::var("POSTGRES_HOST").unwrap(), "127.0.0.1");
     assert_eq!(
         std::env::var("POSTGRES_DATABASE").unwrap(),

@@ -160,11 +160,19 @@ impl Jobs {
         &self,
         project: &str,
     ) -> Result<Option<CloseReservation>, EngineError> {
+        self.reserve_close(project, false)
+    }
+
+    pub(crate) fn reserve_close(
+        &self,
+        project: &str,
+        recover: bool,
+    ) -> Result<Option<CloseReservation>, EngineError> {
         let mut journal = self.journal.lock().map_err(|_| storage())?;
         if journal.failed {
             return Err(storage());
         }
-        if Self::busy(&journal, project) || !journal.closing.insert(project.to_owned()) {
+        if Self::busy(&journal, project, recover) || !journal.closing.insert(project.to_owned()) {
             return Ok(None);
         }
         Ok(Some(CloseReservation {
@@ -178,14 +186,15 @@ impl Jobs {
         if journal.failed {
             return Err(storage());
         }
-        Ok(Self::busy(&journal, project))
+        Ok(Self::busy(&journal, project, false))
     }
 
-    fn busy(journal: &Journal, project: &str) -> bool {
+    fn busy(journal: &Journal, project: &str, recover: bool) -> bool {
         journal.records.values().any(|record| {
             (record.project_id == project
                 || record.destination_project_id.as_deref() == Some(project))
                 && active_job(record)
+                && !(recover && unresolved_record(record))
         })
     }
     pub fn status(&self, id: &str) -> Result<Value, EngineError> {

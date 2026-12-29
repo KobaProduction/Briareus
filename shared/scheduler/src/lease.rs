@@ -13,6 +13,11 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn suspend(job: &mut Job) {
+        job.status = "suspended".into();
+        job.execution.last_error = Some("owner_gone".into());
+        job.execution.locked_until = None;
+    }
     fn resume_local(&mut self, ts: i64) {
         let job = &mut self.job;
         // Only the original process can resume its local work after a pause.
@@ -20,6 +25,7 @@ impl Candidate {
             job.complete(&Outcome::Retry("lost_lease"), ts);
         } else {
             job.status = "pending".into();
+            job.execution.last_error = None;
         }
     }
     // Never replay an unconfirmed external mutation after a crash. The login may have changed.
@@ -37,8 +43,7 @@ impl Candidate {
         }
         if !self.scope.is_empty() && self.scope != instance {
             Self::end_previous(tx, old, ts, "expired", "owner_gone").await?;
-            job.status = "suspended".into();
-            job.execution.locked_until = None;
+            Self::suspend(job);
             return Ok(true);
         }
         self.expire(tx, ts).await

@@ -14,9 +14,31 @@ impl<'a> RenameEvidence<'a> {
             new: source.storage.presence(destination)?,
         })
     }
+
+    fn require_unchanged_paths(&self) -> Result<(), EngineError> {
+        if self.old != (true, true) || self.new != (false, false) {
+            return Err(EngineError::CallerRejected(
+                "Project storage changed during rename preparation".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl ProjectPool {
+    fn check_nested_assignments(routes: &Routes, record: &Project) -> Result<(), EngineError> {
+        let folder = std::path::Path::new(&record.path).with_extension("rep");
+        for id in routes.assignments.keys() {
+            let active = routes.records.get(id).ok_or(EngineError::OutcomeUnknown)?;
+            if std::path::Path::new(&active.path).starts_with(&folder) {
+                return Err(EngineError::CallerRejected(
+                    "An active project uses this directory".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn storage_target<'a>(
         &self,
         id: &'a str,
@@ -27,6 +49,7 @@ impl ProjectPool {
             "Unknown project_id; call list_projects first",
         ))?;
         let assigned = routes.assignments.get(id).copied();
+        Self::check_nested_assignments(&routes, &record)?;
         if storage.presence(&record)? != (true, true) {
             return Err(EngineError::Rejected(
                 "Project storage is incomplete; manual inspection required".into(),
@@ -142,8 +165,6 @@ impl ProjectPool {
             "read-only project storage not configured",
         ))?;
         let _allocation = self.lifecycle()?;
-        self.reconcile_idle_slots().await?;
-        self.require_quiescent()?;
         let source = self.storage_target(id, storage).await?;
         if source.assigned.is_some() {
             return Err(EngineError::CallerRejected(
@@ -151,6 +172,8 @@ impl ProjectPool {
             ));
         }
         let dest = self.rename_destination(&source, storage, name).await?;
+        self.prepare_storage(management::StorageAccess::Rename)
+            .await?;
         self.rename_closed(&source, &dest, dest.id()?).await
     }
 
@@ -166,13 +189,9 @@ impl ProjectPool {
             .ok_or(EngineError::InvalidResponse)?;
         let dest = storage.destination(name, parent)?;
         storage.require_absent(&dest)?;
-        if self
-            .routes
-            .lock()
-            .await
-            .assignments
-            .contains_key(&dest.id()?)
-        {
+        let routes = self.routes.lock().await;
+        Self::check_nested_assignments(&routes, &dest)?;
+        if routes.assignments.contains_key(&dest.id()?) {
             return Err(EngineError::CallerRejected("Destination is in use".into()));
         }
         Ok(dest)
@@ -192,6 +211,8 @@ impl ProjectPool {
             .map_err(|_| EngineError::CallerRejected("Worker is busy".into()))?;
         self.checked_storage_worker(source, index, &mut state)
             .await?;
+        // Idle probes can take time. Recheck both file pairs before dispatch.
+        RenameEvidence::read(source, dest)?.require_unchanged_paths()?;
         self.dispatch_rename(&mut state, (worker, source, dest, new_id))
             .await
     }
@@ -307,8 +328,8 @@ impl ProjectPool {
             "read-only project storage not configured",
         ))?;
         let _allocation = self.lifecycle()?;
-        self.reconcile_idle_slots().await?;
-        self.require_quiescent()?;
+        self.prepare_storage(management::StorageAccess::Exclusive)
+            .await?;
         let target = self.storage_target(id, storage).await?;
         let index = match target.assigned {
             Some(index) => index,

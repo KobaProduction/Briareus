@@ -17,6 +17,9 @@ const { i18n } = await import("@/shared/i18n")
 const { default: ServerTerminalPage } = await import("@/pages/services/infrastructure/server/ServerTerminalPage.vue")
 const { default: ConfirmationHost } = await import("@/shared/ui/ConfirmationHost.vue")
 const { default: GhidraProjects } = await import("@/pages/services/analysis/ghidra/GhidraProjects.vue")
+const { default: GhidraSettings } = await import("@/pages/services/analysis/ghidra/GhidraSettings.vue")
+const { default: GhidraProgramWorkbench } = await import("@/pages/services/analysis/ghidra/GhidraProgramWorkbench.vue")
+const { analysisApi } = await import("@/shared/api/analysis")
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 let policy: SettingsState = {
   revision: "1",
@@ -33,6 +36,8 @@ const terminal: TerminalState = {
 }
 const analysis: AnalysisState = { overview: { projects: [{ project_id: "fixture-project", name: "Fixture project", group: "fixture", session: "active", worker_index: 0, path: "/test" }], workers: [{ worker_index: 0, enabled: true, running: false, queued: 0, project_id: "fixture-project" }] }, meta: {} }
 const fixture = {
+  restarts: [] as number[],
+  session: "test-session", pending: true, checks: 0,
   saves: 0, creates: 0, settingsLoads: 0, failSave: false, deferSave: false, releaseSave: () => undefined,
   failCreate: false, deferCreate: false, releaseCreate: () => undefined,
   lastCreated: "", lastSaved: {} as Record<string, unknown>,
@@ -82,8 +87,39 @@ controlPanelApi.deleteTerminalJob = async () => { throw new Error("Delete not al
 controlPanelApi.cleanupTerminalJobs = async () => { throw new Error("Cleanup not allowed by fixture") }
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
-if (view !== "terminal" && view !== "ghidra") throw new Error("Explicit view required")
-const component = view === "terminal" ? ServerTerminalPage : GhidraProjects
+if (!view || !["terminal", "ghidra", "settings", "workbench"].includes(view)) throw new Error("Explicit view required")
+if (view === "workbench") {
+  analysisApi.inspectAnalysisProgram = async () => ({ functions: [] })
+  analysisApi.saveAnalysisProgram = async () => ({ queued: true, delay_seconds: 1, session_generation: "test-session" })
+  analysisApi.analysisSaveStatus = async () => {
+    fixture.checks++
+    return { session: "active", session_generation: fixture.session, autosave_pending: fixture.pending }
+  }
+}
+if (view === "settings") {
+  analysis.overview.workers = [
+    { worker_index: 0, assignment_token: "first", project_id: "fixture-project", project_name: "Fixture project", state: "active", running: false },
+    { worker_index: 1, assignment_token: "second", project_id: "second", project_name: "Analysis", state: "busy", running: true },
+  ]
+  const autosave_available = !new URLSearchParams(location.search).has("offline")
+  let state = { revision: 1, worker_count: 2, autosave_available, idle_timeout_seconds: 900,
+    policy: { max_open_projects: 0, autosave_enabled: false, autosave_delay_seconds: 5 } }
+  controlPanelApi.analysisPolicy = async () => clone(state)
+  controlPanelApi.setAnalysisPolicy = async payload => {
+    fixture.saves++
+    if (fixture.failSave) throw Object.assign(new Error("Stale settings"), { status: 409 })
+    fixture.lastSaved = clone({ ...payload })
+    state = { ...clone(payload), revision: state.revision + 1, worker_count: 2, autosave_available }
+    return clone(state)
+  }
+  controlPanelApi.recoverAnalysisWorker = async (index, token, project) => {
+    if (token !== "first" || project !== "fixture-project") throw new Error("Unexpected assignment")
+    fixture.restarts.push(index)
+    return {}
+  }
+}
+const workbench = () => h(GhidraProgramWorkbench, { projectId: "fixture-project", programs: ["test.elf"] })
+const component = view === "workbench" ? workbench : view === "terminal" ? ServerTerminalPage : view === "settings" ? GhidraSettings : GhidraProjects
 const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, [h(component), h(ConfirmationHost)]) }) })
 app.use(i18n)
 app.mount("#app")

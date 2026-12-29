@@ -76,11 +76,18 @@ async fn resume_scope(a: &Queue, b: &Queue, id: &str) -> Result<()> {
         .execute(a.pool())
         .await?;
     assert!(b.claim(1).await?.is_none());
-    assert_eq!(read(a, id).await.status, "suspended");
+    let suspended = read(a, id).await;
+    assert_eq!(suspended.status, "suspended");
+    assert_eq!(suspended.last_error(), Some("owner_gone"));
+    check_resumed(a, id, replacement.run_at).await
+}
+async fn check_resumed(a: &Queue, id: &str, run_at: i64) -> Result<()> {
     assert_eq!(a.next(1).await?, Some(0));
     assert!(a.claim(1).await?.is_none());
-    assert_eq!(read(a, id).await.status, "pending");
-    assert_eq!(read(a, id).await.run_at, replacement.run_at);
+    let resumed = read(a, id).await;
+    assert_eq!(resumed.status, "pending");
+    assert_eq!(resumed.last_error(), None);
+    assert_eq!(resumed.run_at, run_at);
     Ok(())
 }
 pub(super) async fn race(a: &Queue, b: &Queue, key: &str) -> Result<()> {

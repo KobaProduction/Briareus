@@ -18,6 +18,17 @@ pub struct ProjectStorage {
 fn invalid() -> EngineError {
     EngineError::Invalid("invalid project storage path")
 }
+pub(crate) fn check_parent(path: &Path) -> Result<(), EngineError> {
+    if path.components().any(|part| {
+        part.as_os_str()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".rep")
+    }) {
+        return Err(invalid());
+    }
+    Ok(())
+}
 fn io_error(_: std::io::Error) -> EngineError {
     EngineError::Rejected("Project storage verification failed".into())
 }
@@ -81,6 +92,7 @@ impl ProjectStorage {
         valid_project_name(name)?;
         let parent = self.parent_path(parent);
         let relative = parent.strip_prefix(&self.root).map_err(|_| invalid())?;
+        check_parent(relative)?;
         if relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))

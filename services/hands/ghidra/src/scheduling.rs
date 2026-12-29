@@ -11,6 +11,7 @@ pub struct Schedule {
     pub queue: Queue,
     worker: Worker,
     feed: JoinHandle<()>,
+    saves: JoinHandle<()>,
     policy: JoinHandle<()>,
 }
 
@@ -18,8 +19,21 @@ impl Schedule {
     pub async fn shutdown(self) {
         self.policy.abort();
         self.feed.abort();
+        self.saves.abort();
+        let _ = tokio::join!(self.feed, self.saves, self.policy);
         self.worker.shutdown(Duration::from_secs(5)).await;
     }
+}
+
+pub async fn settle(projects: &ProjectPool) -> anyhow::Result<()> {
+    if let Some(queue) = projects.schedule.get() {
+        projects.saves.retire_forgotten(queue, "autosave").await?;
+        projects
+            .activity
+            .retire_forgotten(queue, "save_and_close")
+            .await?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -42,12 +56,20 @@ impl IdleRuntime {
     }
 
     async fn expire(self, job: Job) -> Outcome {
-        let timeout = self.settings.timeout();
+        if !matches!(job.kind.as_str(), "autosave" | "save_and_close") {
+            return Outcome::Blocked("unknown_job");
+        }
         let _reservation = match self.reserve(&job.resource_id) {
             Ok(guard) => guard,
             Err(outcome) => return outcome,
         };
-        match timeout {
+        if job.kind == "autosave" {
+            return self
+                .projects
+                .autosave(&job, Duration::from_secs(save_delay(&self.settings)))
+                .await;
+        }
+        match self.settings.timeout() {
             Ok(duration) => self.projects.expire_project(&job, duration).await,
             Err(_) => Outcome::Retry("settings"),
         }
@@ -59,7 +81,36 @@ fn watch_policy(owner: ProjectPool, settings: &SessionSettings) -> JoinHandle<()
     tokio::spawn(async move {
         while changes.changed().await.is_ok() {
             owner.update_deadlines().await;
+            let disabled = owner
+                .settings
+                .get()
+                .and_then(|s| s.policy().ok())
+                .is_some_and(|p| !p.autosave_enabled);
+            owner.saves.refresh_deadlines(disabled);
         }
+    })
+}
+
+// Drain already accepted requests when autosave is switched off.
+fn save_delay(settings: &SessionSettings) -> u64 {
+    settings
+        .policy()
+        .ok()
+        .filter(|p| p.autosave_enabled)
+        .map_or(1, |p| p.autosave_delay_seconds)
+}
+
+fn save_feed(
+    projects: &ProjectPool,
+    settings: SessionSettings,
+    queue: Queue,
+    report: Reporter,
+) -> JoinHandle<()> {
+    let changes = projects.saves.clone();
+    tokio::spawn(async move {
+        changes
+            .run(queue, "autosave", || save_delay(&settings), report)
+            .await;
     })
 }
 
@@ -110,16 +161,35 @@ pub async fn start(
     let Some(settings) = settings.cloned() else {
         return Ok(None);
     };
-    let Some(queue) = Queue::open("ghidra", idle_guard).await? else {
-        return Ok(None);
-    };
+    let queue = Queue::open("ghidra", idle_guard).await?;
+    projects
+        .settings
+        .set(settings.clone())
+        .map_err(|_| anyhow::anyhow!("scheduler already attached"))?;
+    let Some(queue) = queue else { return Ok(None) };
+    projects
+        .schedule
+        .set(queue.clone())
+        .map_err(|_| anyhow::anyhow!("scheduler already attached"))?;
+    Ok(Some(attach(projects, settings, queue, report, jobs)))
+}
+
+fn attach(
+    projects: &ProjectPool,
+    settings: SessionSettings,
+    queue: Queue,
+    report: Reporter,
+    jobs: Option<Jobs>,
+) -> Schedule {
     let worker = start_worker(projects, &settings, jobs, &queue, report.clone());
     let policy = watch_policy(projects.clone(), &settings);
+    let saves = save_feed(projects, settings.clone(), queue.clone(), report.clone());
     let feed = activity_feed(projects, settings, queue.clone(), report);
-    Ok(Some(Schedule {
+    Schedule {
         queue,
         worker,
         feed,
         policy,
-    }))
+        saves,
+    }
 }

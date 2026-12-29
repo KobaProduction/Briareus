@@ -1,10 +1,36 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum StorageAccess {
+    Exclusive,
+    Rename,
+}
+
+impl Worker {
+    fn storage_slot(
+        &self,
+        access: StorageAccess,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, Slot>>, EngineError> {
+        match self.state.try_lock() {
+            Ok(slot) => Ok(Some(slot)),
+            // Rename has already excluded both paths from active assignments.
+            // The lifecycle gate excludes restore and all other path changes.
+            Err(_)
+                if matches!(access, StorageAccess::Rename)
+                    && self.project_leased.load(Ordering::Acquire) =>
+            {
+                Ok(None)
+            }
+            Err(_) => Err(EngineError::CallerRejected("Worker pool is busy".into())),
+        }
+    }
+}
+
 impl ProjectPool {
-    pub(super) async fn reconcile_idle_slots(&self) -> Result<(), EngineError> {
+    pub(super) async fn prepare_storage(&self, access: StorageAccess) -> Result<(), EngineError> {
         for (index, worker) in self.workers.iter().enumerate() {
-            let Ok(mut state) = worker.state.try_lock() else {
-                return Err(EngineError::CallerRejected("Worker pool is busy".into()));
+            let Some(mut state) = worker.storage_slot(access)? else {
+                continue;
             };
             if worker.engine.has_worker_fence()
                 && matches!(*state, Slot::Idle | Slot::IdleUnavailable)
@@ -13,17 +39,16 @@ impl ProjectPool {
                 self.inventory(index, &mut state, "").await?;
             }
         }
-        Ok(())
+        self.require_quiescent(access)
     }
 
-    pub(super) fn require_quiescent(&self) -> Result<(), EngineError> {
+    fn require_quiescent(&self, access: StorageAccess) -> Result<(), EngineError> {
         // A cancelled create/restore may still change storage. Never execute
         // another destructive lifecycle operation while any slot is uncertain.
         for worker in self.workers.iter() {
-            let slot = worker
-                .state
-                .try_lock()
-                .map_err(|_| EngineError::CallerRejected("Worker pool is busy".into()))?;
+            let Some(slot) = worker.storage_slot(access)? else {
+                continue;
+            };
             if matches!(*slot, Slot::Uncertain | Slot::IdleUnavailable) {
                 return Err(EngineError::Rejected(
                     "Recover uncertain worker before changing project storage".into(),
@@ -75,9 +100,11 @@ impl ProjectPool {
                 "Project worker outcome is uncertain; recover explicitly".into(),
             ));
         }
+        self.flush_pending(index, state, id).await?;
         Self::confirmed_native_close(&self.workers[index], state).await?;
         self.routes.lock().await.assignments.remove(id);
-        self.activity.forget(id);
+        self.workers[index].rebind();
+        self.forget_project(id);
         *state = Slot::Idle;
         Ok(json!({"project_id":id,"released":true,"closed":true}))
     }
@@ -171,6 +198,7 @@ impl ProjectPool {
         before: Option<u32>,
     ) -> Result<PendingControl, EngineError> {
         let was_enabled = worker.enabled.swap(false, Ordering::AcqRel);
+        worker.rebind();
         *state = Slot::Uncertain;
         let pending = PendingControl {
             action: spec.action.into(),
@@ -260,7 +288,7 @@ impl ProjectPool {
             .find_map(|(id, slot)| (*slot == index).then_some(id.clone()));
         if let Some(id) = &previous {
             routes.assignments.remove(id);
-            self.activity.forget(id);
+            self.forget_project(id);
         }
         previous
     }
@@ -298,6 +326,7 @@ impl ProjectPool {
         let enabled = outcome.spec.action == "start"
             || (outcome.spec.action != "stop" && outcome.pending.was_enabled);
         worker.enabled.store(enabled, Ordering::Release);
+        worker.rebind();
         Self::worker_control_receipt(&outcome, previous, enabled)
     }
 
@@ -326,16 +355,25 @@ impl ProjectPool {
     /// Reconcile the existing supervisor's observed process generation.
     /// A busy worker is not forcibly interrupted by an ordinary control call.
     pub async fn control_worker(&self, spec: WorkerControl<'_>) -> Result<Value, EngineError> {
+        self.control_checked(spec, None).await
+    }
+
+    pub(super) async fn control_checked(
+        &self,
+        spec: WorkerControl<'_>,
+        expected: Option<(&restart::Restart, Option<&crate::jobs::Jobs>)>,
+    ) -> Result<Value, EngineError> {
         let _allocation = self.lifecycle()?;
         let worker = self
             .workers
             .get(spec.index)
             .ok_or(EngineError::Invalid("worker_index"))?;
-        let mut state = worker.state.try_lock().map_err(|_| {
-            EngineError::CallerRejected(
-                "Worker is busy; cancel or finish the active operation first".into(),
-            )
-        })?;
+        let mut state = worker.state.try_lock().map_err(|_| restart::busy())?;
+        let _reservation = self.reserve_restart(expected, worker, &state).await?;
+        if let Slot::Active(project) = &*state {
+            let id = project.id()?;
+            self.flush_pending(spec.index, &mut state, &id).await?;
+        }
         let pending = self.choose_control(worker, &mut state, &spec)?;
         self.wait_control(worker, &mut state, &spec, &pending).await
     }

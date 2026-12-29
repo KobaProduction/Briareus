@@ -4,6 +4,7 @@ mod analysis_workbench;
 mod appium;
 mod browser;
 mod browser_sessions;
+mod project_policy;
 mod scheduler;
 mod server;
 pub use browser::browser_value;
@@ -15,6 +16,7 @@ use serde_json::Value;
 pub fn routes() -> Router<AdminState> {
     server::routes()
         .merge(analysis::routes())
+        .merge(project_policy::routes())
         .merge(analysis_workbench::routes())
         .merge(browser::routes())
         .merge(browser_sessions::routes())
@@ -66,7 +68,10 @@ async fn change(
     {
         crate::runtime_reconciliation::OVERVIEW_CHANGED.notify_one();
     }
-    s.publish(notification.topic, notification.event, result.clone())
-        .await;
+    let event = match notification.event {
+        "analysis.program.saved" if result["queued"] == true => "analysis.program.save_queued",
+        other => other,
+    };
+    s.publish(notification.topic, event, result.clone()).await;
     Ok(Json(result))
 }

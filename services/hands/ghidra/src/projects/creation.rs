@@ -79,6 +79,7 @@ impl ProjectPool {
 
     async fn reserve_create(&self, index: usize, target: &CreateTarget<'_>) {
         let mut routes = self.routes.lock().await;
+        self.workers[index].rebind();
         routes.assignments.insert(target.id.clone(), index);
         routes
             .records
@@ -105,8 +106,9 @@ impl ProjectPool {
             "read-only project storage not configured",
         ))?;
         let _allocation = self.lifecycle()?;
-        self.reconcile_idle_slots().await?;
-        self.require_quiescent()?;
+        self.check_project_limit().await?;
+        self.prepare_storage(management::StorageAccess::Exclusive)
+            .await?;
         let record = storage.destination(name, parent)?;
         storage.require_absent(&record)?;
         let id = record.id()?;

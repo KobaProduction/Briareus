@@ -41,19 +41,8 @@ fn allowed_header(name: &HeaderName) -> bool {
     !FILTER_HEADERS.contains(&name.as_str())
 }
 
-// Real W3C device verification can include startup, UI acquisition and
-// confirmed cleanup. Extend only its authenticated, fixed administration
-// route: normal Panel/API traffic retains the 30-second ceiling.
-fn upstream_header_timeout(kind: ProxyKind, method: &axum::http::Method, path: &str) -> Duration {
-    if matches!(kind, ProxyKind::Api)
-        && *method == axum::http::Method::POST
-        && path == "/api/appium/profiles/verify"
-    {
-        Duration::from_secs(300)
-    } else {
-        Duration::from_secs(30)
-    }
-}
+mod deadline;
+use deadline::upstream_header_timeout;
 
 fn forward_request_header(name: &HeaderName) -> bool {
     allowed_header(name)
@@ -412,38 +401,6 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::Method;
-    fn assert_default_timeout(kind: ProxyKind, method: Method, path: &str) {
-        assert_eq!(
-            upstream_header_timeout(kind, &method, path),
-            Duration::from_secs(30)
-        );
-    }
-
-    fn assert_non_verification_timeouts() {
-        for (kind, method, path) in [
-            (ProxyKind::Api, Method::GET, "/api/appium/profiles/verify"),
-            (
-                ProxyKind::Api,
-                Method::POST,
-                "/api/appium/profiles/verify-other",
-            ),
-            (ProxyKind::Api, Method::POST, "/api/appium/profiles"),
-            (ProxyKind::Ui, Method::POST, "/api/appium/profiles/verify"),
-        ] {
-            assert_default_timeout(kind, method, path);
-        }
-    }
-
-    #[test]
-    fn appium_verification_gets_a_bounded_private_timeout_only_on_the_exact_route() {
-        assert_eq!(
-            upstream_header_timeout(ProxyKind::Api, &Method::POST, "/api/appium/profiles/verify"),
-            Duration::from_secs(300),
-        );
-        assert_non_verification_timeouts();
-    }
-
     #[test]
     fn forwarded_headers_preserve_public_origin_and_drop_hop_headers() {
         let mut incoming = HeaderMap::new();

@@ -332,6 +332,7 @@ pub struct Hands {
     directory: Directory,
     server: Backend,
     analysis_g: Backend,
+    pub(crate) ghidra_admin: reqwest::Url,
     browser: Backend,
 }
 impl Hands {
@@ -340,6 +341,7 @@ impl Hands {
             directory,
             server: Backend::new("http://server-mcp-hand:8000/mcp", 30)?,
             analysis_g: Backend::new("http://analysis-g-mcp-hand:8000/mcp", 180)?,
+            ghidra_admin: reqwest::Url::parse("http://ghidra-mcp-hand:8000/internal/ghidra/v1/")?,
             browser: Backend::new("http://playwright-mcp-hand:8000/mcp", 30)?,
         })
     }
@@ -349,6 +351,10 @@ impl Hands {
             directory,
             server: Backend::new(url, 5).unwrap(),
             analysis_g: Backend::new(url, 5).unwrap(),
+            ghidra_admin: reqwest::Url::parse(url)
+                .unwrap()
+                .join("/internal/ghidra/v1/")
+                .unwrap(),
             browser: Backend::new(url, 5).unwrap(),
         }
     }

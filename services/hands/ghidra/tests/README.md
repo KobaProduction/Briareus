@@ -7,6 +7,12 @@ The full two-Hand Java acceptance lives in
 endpoints must be separate, and Ghidra alone owns the disposable engine
 and storage. Never use live project roots for the fixture.
 
+The `native_lifecycle` integration tests for autosave and idle close use
+the isolated PostgreSQL and Valkey fixture in `rust-analyzer.yaml`.
+Run them serially with `--test native_lifecycle -- --ignored --test-threads=1`
+because they share the scheduler owner. They exercise real deadlines
+against simulated native worker responses.
+
 The project-sweep fixtures (`native_project_jobs.rs`) cover recursive
 inventory, program limits, preservation of existing handles, skip/failure
 accounting, verified save/reopen, cursor checkpoints, UUID deduplication,

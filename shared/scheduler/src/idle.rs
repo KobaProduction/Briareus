@@ -14,23 +14,68 @@ pub struct Activity(Arc<Pending>);
 struct Pending {
     resources: Mutex<Resources>,
     wake: Notify,
+    flushed: tokio::sync::watch::Sender<()>,
 }
 
 pub(crate) type Batch = BTreeMap<String, (i64, String)>;
 
 #[derive(Default)]
 struct Resources {
-    live: BTreeMap<String, String>,
+    live: Batch,
     entries: Batch,
 }
 
 impl Activity {
+    /// Once the owner has stopped accepting work, reconcile removals that may
+    /// still be inside a batch. Keep unconfirmed resources for operator review.
+    pub async fn retire_forgotten(&self, queue: &Queue, kind: &str) -> anyhow::Result<()> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT resource_id FROM scheduled_jobs WHERE scope=$1 AND kind=$2 AND due IS NOT NULL",
+        )
+        .bind(queue.instance())
+        .bind(kind)
+        .fetch_all(queue.pool())
+        .await?;
+        let forgotten = rows
+            .into_iter()
+            .filter(|id| self.generation(id).is_none())
+            .map(|id| (id, (0, String::new())))
+            .collect::<Batch>();
+        if !forgotten.is_empty() {
+            let waiting = queue.flush_idle(kind, 0, forgotten).await?;
+            anyhow::ensure!(waiting.is_empty(), "idle jobs still running");
+        }
+        Ok(())
+    }
+
     fn resources(&self) -> std::sync::MutexGuard<'_, Resources> {
         self.0.resources.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn generation(&self, id: &str) -> Option<String> {
-        self.resources().live.get(id).cloned()
+        self.resources()
+            .live
+            .get(id)
+            .map(|(_, generation)| generation.clone())
+    }
+
+    /// Includes touches not yet flushed by the batching task.
+    pub fn last_activity(&self, job: &Job) -> Option<i64> {
+        let resources = self.resources();
+        let (at, generation) = resources.live.get(&job.resource_id)?;
+        (generation == &job.generation).then_some(*at)
+    }
+
+    pub fn refresh_deadlines(&self, replace: bool) {
+        let mut resources = self.resources();
+        let Resources { live, entries } = &mut *resources;
+        if replace {
+            for (_, generation) in live.values_mut() {
+                *generation = uuid::Uuid::new_v4().to_string();
+            }
+        }
+        entries.extend(live.clone());
+        self.0.wake.notify_one();
     }
 
     /// Check while holding the same resource lock used by open/close.
@@ -44,6 +89,27 @@ impl Activity {
     pub fn touch(&self, id: &str) {
         self.touch_at(id, now())
     }
+
+    /// Wait for this activity to be committed, including a busy job that must
+    /// first release its lease. Do not acknowledge a cancelled or failed write.
+    pub async fn persist(&self, q: &Queue, kind: &str, id: &str) -> anyhow::Result<Job> {
+        let mut flushed = self.0.flushed.subscribe();
+        let at = now();
+        self.touch_at(id, at);
+        let wait = async {
+            loop {
+                flushed.changed().await?;
+                if let Some(job) = q.scoped_job(kind, id).await?
+                    && self.current(&job)
+                    && job.active()
+                    && (job.last_activity >= at || job.manual)
+                {
+                    return Ok(job);
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait).await?
+    }
     pub fn touch_at(&self, id: &str, at: i64) {
         self.record(id, at, false);
     }
@@ -53,12 +119,13 @@ impl Activity {
         if replace {
             resources.live.remove(id);
         }
-        let generation = resources
+        let entry = resources
             .live
             .entry(id.into())
-            .or_insert_with(|| uuid::Uuid::new_v4().to_string())
-            .clone();
-        resources.entries.insert(id.into(), (at, generation));
+            .or_insert_with(|| (at, uuid::Uuid::new_v4().to_string()));
+        entry.0 = at;
+        let latest = entry.clone();
+        resources.entries.insert(id.into(), latest);
         self.0.wake.notify_one();
     }
 
@@ -88,6 +155,9 @@ impl Activity {
                 continue;
             }
             let result = q.flush_idle(kind, period(), entries.clone()).await;
+            if result.is_ok() {
+                self.0.flushed.send_replace(());
+            }
             self.finish_batch(entries, result, &report).await;
         }
     }

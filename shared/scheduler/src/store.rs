@@ -133,6 +133,36 @@ impl Queue {
     pub async fn history(&self, id: &str) -> Result<Vec<Run>> {
         db::history(self.pool(), id).await
     }
+    pub async fn scoped_job(&self, kind: &str, key: &str) -> Result<Option<Job>> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT body FROM scheduled_jobs WHERE kind=$1 AND resource_id=$2 AND scope=$3",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(self.instance())
+        .fetch_optional(self.pool())
+        .await?;
+        row.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
+    }
+    /// Fetch only the requested local resources for one owner snapshot.
+    pub async fn scoped_jobs(&self, kind: &str, keys: &[String]) -> Result<BTreeMap<String, Job>> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT resource_id,body FROM scheduled_jobs
+             WHERE scope=$1 AND kind=$2 AND resource_id=ANY($3)",
+        )
+        .bind(self.instance())
+        .bind(kind)
+        .bind(keys)
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(|(key, body)| Ok((key, serde_json::from_str(&body)?)))
+            .collect()
+    }
+
     pub async fn active(&self, kind: &str) -> Result<BTreeMap<String, i64>> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT resource_id,body FROM scheduled_jobs WHERE kind=$1 AND due IS NOT NULL",

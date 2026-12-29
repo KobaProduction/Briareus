@@ -37,6 +37,8 @@ impl ProjectPool {
         let recovery_required = !running && pending.as_ref().is_ok_and(Option::is_some);
         let diagnostic = Self::worker_diagnostic((recovery_required, pending.is_err()), session);
         json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
+            "assignment_token":worker.assignment_token(session),
+            "save_revision":worker.save_revision.load(Ordering::Acquire),
             "state":session,"enabled":worker.enabled.load(Ordering::Acquire),"healthy":if session=="uncertain"{Some(false)}else{None},
             "recovery_required":recovery_required,"error_code":diagnostic,
             "pending_operation":pending.ok().flatten(),
@@ -186,7 +188,8 @@ impl ProjectPool {
         ) {
             *state = previous;
         }
-        if result?["success"] != true {
+        let receipt = result?;
+        if !autosave::saved(&receipt) {
             return Err(EngineError::Rejected(
                 "Native save did not succeed; project remains open".into(),
             ));
@@ -194,7 +197,10 @@ impl ProjectPool {
         Ok(())
     }
 
-    async fn save_verified_project(worker: &Worker, state: &mut Slot) -> Result<(), EngineError> {
+    pub(super) async fn save_verified_project(
+        worker: &Worker,
+        state: &mut Slot,
+    ) -> Result<(), EngineError> {
         let previous = std::mem::replace(state, Slot::Uncertain);
         let result = worker
             .engine
@@ -216,6 +222,7 @@ impl ProjectPool {
         id: &str,
     ) -> Result<(), EngineError> {
         Self::save_verified_project(&self.workers[index], state).await?;
+        self.clear_pending(index, id);
         self.close_locked(index, state, id).await?;
         Ok(())
     }

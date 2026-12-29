@@ -27,6 +27,8 @@ struct Fixture {
     deletes: AtomicUsize,
     fail_delete: bool,
     fail_save: AtomicBool,
+    saves: AtomicUsize,
+    paused_save: Mutex<Option<Arc<SaveBarrier>>>,
     lose_save_reply: AtomicBool,
 }
 
@@ -54,9 +56,20 @@ async fn fixture_create_project(
     Json(json!({"success":true,"name":name,"project_path":path}))
 }
 
+#[derive(Default)]
+struct SaveBarrier {
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
 async fn fixture_save_all_programs(
     State(s): State<Arc<Fixture>>,
 ) -> Result<Json<Value>, axum::http::StatusCode> {
+    s.saves.fetch_add(1, Ordering::SeqCst);
+    if let Some(gate) = s.paused_save.lock().await.take() {
+        gate.started.notify_one();
+        gate.resume.notified().await;
+    }
     if s.lose_save_reply.load(Ordering::SeqCst) {
         return Err(axum::http::StatusCode::BAD_GATEWAY);
     }
@@ -104,6 +117,14 @@ fn lifecycle_fixture_router(state: Arc<Fixture>) -> Router {
         .route("/get_storage_info", get(fixture_get_storage_info))
         .route("/create_project", post(fixture_create_project))
         .route("/save_all_programs", get(fixture_save_all_programs))
+        .route("/save_program", get(fixture_save_all_programs))
+        .route("/list_open_programs",get(||async{Json(json!({"programs":[
+            {"name":"demo","path":"/demo"},{"name":"same","path":"/a/same"},{"name":"same","path":"/b/same"}
+        ]}))}))
+        .route(
+            "/set_comment",
+            post(|| async { Json(json!({"success":true})) }),
+        )
         .route("/close_project", post(fixture_close_project))
         .route("/rename_project", post(fixture_rename_project))
         .route("/delete_project", post(fixture_delete_project))
@@ -118,14 +139,13 @@ fn lifecycle_fixture_state(root: PathBuf, fail_delete: bool) -> Arc<Fixture> {
         deletes: AtomicUsize::new(0),
         fail_delete,
         fail_save: AtomicBool::new(false),
+        saves: AtomicUsize::new(0),
+        paused_save: Mutex::new(None),
         lose_save_reply: AtomicBool::new(false),
     })
 }
 
-async fn lifecycle_fixture_pool(
-    router: Router,
-    root: &std::path::Path,
-) -> (ProjectPool, tokio::task::JoinHandle<()>) {
+async fn fixture_engine(router: Router) -> (Engine, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let engine = Engine::new(
         &format!("http://{}", listener.local_addr().unwrap()),
@@ -134,6 +154,14 @@ async fn lifecycle_fixture_pool(
     )
     .unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (engine, server)
+}
+
+async fn lifecycle_fixture_pool(
+    router: Router,
+    root: &std::path::Path,
+) -> (ProjectPool, tokio::task::JoinHandle<()>) {
+    let (engine, server) = fixture_engine(router).await;
     let storage = ProjectStorage::new(root).unwrap();
     let pool = ProjectPool::connect_with_storage(vec![engine], Some(storage))
         .await
@@ -153,8 +181,9 @@ async fn setup(
     let root = directory.path().join("projects");
     std::fs::create_dir(&root).unwrap();
     let state = lifecycle_fixture_state(root.clone(), fail_delete);
-    let (pool, server) =
-        lifecycle_fixture_pool(lifecycle_fixture_router(state.clone()), &root).await;
+    let app = lifecycle_fixture_router(state.clone())
+        .route("/list_projects", get(|| async { Json(json!([])) }));
+    let (pool, server) = lifecycle_fixture_pool(app, &root).await;
     (directory, state, pool, server)
 }
 
@@ -432,6 +461,10 @@ async fn queue_rejections_allow_lifecycle_retry_without_recovery() {
     server.abort();
 }
 
+#[path = "native_lifecycle/autosave.rs"]
+mod autosave;
+#[path = "native_lifecycle/rename.rs"]
+mod rename;
 #[path = "native_lifecycle/scheduler.rs"]
 mod scheduler;
 #[path = "native_lifecycle/supervision.rs"]

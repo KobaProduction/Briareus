@@ -111,4 +111,4 @@ jobs:
           VALKEY_URL: redis://127.0.0.1:56484/0
           VALKEY_NAMESPACE: briareus:test
           DEPLOYMENT_ENVIRONMENT: fixture
-        run: cargo test --locked --manifest-path services/hands/ghidra/Cargo.toml --test native_lifecycle scheduler::scheduler_pg_policy_reservation_and_release -- --exact --ignored
+        run: cargo test --locked --manifest-path services/hands/ghidra/Cargo.toml --test native_lifecycle -- --ignored --test-threads=1

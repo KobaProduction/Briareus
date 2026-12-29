@@ -15,6 +15,16 @@ const ghidraSettings = component("analysis/ghidra/GhidraSettings.vue")
 const ghidraWorkers = component("analysis/ghidra/GhidraWorkers.vue")
 
 describe("Terminal/Ghidra administration live locale and write states (#598)", () => {
+  test("Ghidra exposes the project policy and distinguishes queued saves", () => {
+    expect(Object.keys(en.ghPolicy).sort()).toEqual(Object.keys(ru.ghPolicy).sort())
+    expect(ghidraSettings).toContain("setAnalysisPolicy(")
+    expect(ghidraSettings).toContain('aria-describedby="gh-auto-help"')
+    expect(ghidraSettings).toContain(':max="settings.worker_count"')
+    expect(ghidraWorkers).toContain("confirmAction(")
+    expect(ghidraWorkers).toContain("recoverAnalysisWorker(index, token,")
+    expect(component("analysis/ghidra/GhidraProgramWorkbench.vue")).toContain("ghPolicy.queued")
+  })
+
   test("terminal and Ghidra project table columns track locale changes", () => {
     for (const [source, names] of [[terminal, ["workspaceColumns", "jobColumns"]], [ghidra, ["projectColumns"]]] as const) {
       for (const name of names) {

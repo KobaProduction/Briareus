@@ -18,6 +18,37 @@ const FILE: &str = "project_session_settings.json";
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Settings {
     idle_timeout_seconds: f64,
+    #[serde(default)]
+    policy: ProjectPolicy,
+    #[serde(default)]
+    revision: u64,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPolicy {
+    pub autosave_enabled: bool,
+    pub autosave_delay_seconds: u64,
+    pub max_open_projects: usize,
+}
+
+impl Default for ProjectPolicy {
+    fn default() -> Self {
+        Self {
+            autosave_enabled: false,
+            autosave_delay_seconds: 5,
+            max_open_projects: 0,
+        }
+    }
+}
+
+impl ProjectPolicy {
+    fn validate(self) -> Result<(), EngineError> {
+        if !(1..=3600).contains(&self.autosave_delay_seconds) || self.max_open_projects > 64 {
+            return Err(EngineError::Invalid("invalid project policy"));
+        }
+        Ok(())
+    }
 }
 #[derive(Clone)]
 pub struct SessionSettings {
@@ -65,6 +96,7 @@ fn read_persisted_settings(dir: &Dir) -> Result<Settings, EngineError> {
     }
     let value: Settings = serde_json::from_slice(&bytes).map_err(|_| storage())?;
     validate(value.idle_timeout_seconds)?;
+    value.policy.validate()?;
     Ok(value)
 }
 
@@ -76,6 +108,8 @@ fn load_settings(dir: &Dir, default: f64) -> Result<(Settings, bool), EngineErro
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((
             Settings {
                 idle_timeout_seconds: default,
+                policy: ProjectPolicy::default(),
+                revision: 0,
             },
             false,
         )),
@@ -139,27 +173,70 @@ impl SessionSettings {
     }
     pub fn get(&self) -> Result<Value, EngineError> {
         let guard = self.value.lock().map_err(|_| storage())?;
-        Ok(json!({"idle_timeout_seconds":guard.0.idle_timeout_seconds,
+        Ok(Self::snapshot(*guard))
+    }
+    fn snapshot(guard: (Settings, bool)) -> Value {
+        json!({"idle_timeout_seconds":guard.0.idle_timeout_seconds,
+            "revision":guard.0.revision,"policy":guard.0.policy,
             "auto_release_enabled":guard.0.idle_timeout_seconds>0.0,
-            "source":if guard.1{"persistent"}else{"environment_default"}}))
+            "source":if guard.1{"persistent"}else{"environment_default"}})
     }
     pub fn set(&self, value: f64) -> Result<Value, EngineError> {
+        self.update(value, None)
+    }
+
+    pub fn policy(&self) -> Result<ProjectPolicy, EngineError> {
+        Ok(self.value.lock().map_err(|_| storage())?.0.policy)
+    }
+
+    pub fn update(
+        &self,
+        value: f64,
+        change: Option<(u64, ProjectPolicy)>,
+    ) -> Result<Value, EngineError> {
         validate(value)?;
         let mut guard = self.value.lock().map_err(|_| storage())?;
-        let next = Settings {
-            idle_timeout_seconds: value,
-        };
+        let mut next = guard.0;
+        if let Some((revision, policy)) = change {
+            if revision != next.revision {
+                return Err(EngineError::CallerRejected("Project policy changed".into()));
+            }
+            policy.validate()?;
+            next.policy = policy;
+        }
+        next.revision = next.revision.checked_add(1).ok_or_else(storage)?;
+        next.idle_timeout_seconds = value;
         persist_settings(&self.dir, &next)?;
         *guard = (next, true);
-        drop(guard);
         self.changed.send_replace(());
-        self.get()
+        Ok(Self::snapshot(*guard))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_policy_is_upgraded_and_stale_writes_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join(FILE), r#"{"idle_timeout_seconds":30}"#).unwrap();
+        let settings = SessionSettings::open(root, 0.0).unwrap();
+        assert_eq!(settings.policy().unwrap(), ProjectPolicy::default());
+        let mut policy = ProjectPolicy {
+            autosave_enabled: true,
+            ..Default::default()
+        };
+        settings.update(30., Some((0, policy))).unwrap();
+        settings.set(20.).unwrap();
+        assert!(settings.update(30., Some((1, policy))).is_err());
+        let reopened = SessionSettings::open(root, 0.).unwrap();
+        assert_eq!(reopened.policy().unwrap(), policy);
+        assert_eq!(reopened.get().unwrap()["revision"], 2);
+        policy.autosave_delay_seconds = 0;
+        assert!(reopened.update(30., Some((2, policy))).is_err());
+    }
 
     #[test]
     fn settings_are_persisted_without_changing_default_semantics() {

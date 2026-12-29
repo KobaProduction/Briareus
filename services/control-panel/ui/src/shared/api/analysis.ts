@@ -1,5 +1,16 @@
 import { request, jsonBody } from "./transport"
 
+export interface ProjectPolicy {
+  revision: number
+  idle_timeout_seconds: number
+  policy: {
+    max_open_projects: number
+    autosave_enabled: boolean
+    autosave_delay_seconds: number
+  }
+}
+export type ProjectPolicyState = ProjectPolicy & { worker_count: number; autosave_available: boolean }
+
 export interface AnalysisState { overview: Record<string, unknown>; meta: Record<string, unknown> }
 export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[] }
 
@@ -21,6 +32,11 @@ export interface QueueJob {
 }
 
 export const analysisApi = {
+  analysisSaveStatus: (id: string): Promise<Record<string, unknown>> =>
+    request(`/api/analysis/projects/${encodeURIComponent(id)}/save-status`),
+  analysisPolicy: (): Promise<ProjectPolicyState> => request("/api/analysis/project-policy"),
+  setAnalysisPolicy: (policy: ProjectPolicy): Promise<ProjectPolicyState> =>
+    request("/api/analysis/project-policy", { method: "PUT", body: jsonBody(policy) }),
   analysisJobs: (project: string, offset = 0): Promise<{jobs: QueueJob[]; next_offset: number | null; count: number; journal_healthy: boolean}> => request(`/api/analysis/projects/${encodeURIComponent(project)}/jobs?offset=${offset}`),
   cancelAnalysisJob: (id: string): Promise<unknown> => request(`/api/analysis/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   analysis: (): Promise<AnalysisState> => request("/api/analysis"),
@@ -38,7 +54,8 @@ export const analysisApi = {
   hardStopWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/hard-stop`, { method: "POST", body: "{}" }),
   startWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/start`, { method: "POST", body: "{}" }),
   clearAnalysisWorkerQueue: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/clear-queue`, { method: "POST", body: "{}" }),
-  recoverAnalysisWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/recover`, { method: "POST", body: "{}" }),
+  recoverAnalysisWorker: (index: number, token: string, project: string | null): Promise<Record<string, unknown>> =>
+    request(`/api/analysis/workers/${index}/recover`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project }) }),
   inspectAnalysisProgram: (id: string, program: string, view: string, offset = 0, functionAddress = ""): Promise<unknown> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program?program=${encodeURIComponent(program)}&view=${encodeURIComponent(view)}&offset=${offset}&function=${encodeURIComponent(functionAddress)}`),
   createAnalysisLabel: (id: string, program: string, address: string, name: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/label`, { method: "POST", body: jsonBody({ program, address, name }) }),
   openAnalysisProgram: (id: string, path: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/open`, { method: "POST", body: jsonBody({ path }) }),

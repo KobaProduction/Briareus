@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { analysisApi } from "@/shared/api/analysis"
 import { notifications } from "@/shared/notifications/bus"
+import { useProgramSaves } from "./program-saves"
 import Button from "@/shared/ui/Button.vue"
 
 const props = defineProps<{ projectId: string; programs: unknown[] }>()
@@ -14,7 +15,9 @@ const offset = ref(0)
 const result = ref<unknown>(null)
 const busy = ref(false)
 const writing = ref(false)
-const dirtyPrograms = ref(new Set<string>())
+const { dirtyPrograms, pending, edited } = useProgramSaves(
+  () => props.projectId, () => notifications.warning(t("ghPolicy.unconfirmed")),
+)
 const unsaved = computed(() => dirtyPrograms.value.has(selected.value))
 defineExpose({ hasUnsavedChanges: () => dirtyPrograms.value.size > 0 })
 const error = ref("")
@@ -196,7 +199,7 @@ async function inspect() {
 watch([selected, view], () => { ++generation; busy.value = false; offset.value = 0; result.value = null; if (view.value !== "pseudocode" || functionAddress.value.trim()) void inspect() })
 watch(selected, () => { resetFunctions(); ++variableGeneration; variableBusy.value = false; signatureBusy.value = false; variableResult.value = null; ++signatureGeneration; functionAddress.value = ""; prototypeAddress.value = ""; prototypeText.value = ""; signature.value = null })
 watch(names, value => { if (!value.includes(selected.value)) selected.value = value[0] ?? "" }, { immediate: true })
-watch(() => props.projectId, () => { resetFunctions(); ++variableGeneration; variableBusy.value = false; signatureBusy.value = false; variableResult.value = null; ++signatureGeneration; signature.value = null; prototypeText.value = ""; ++generation; offset.value = 0; result.value = null; error.value = ""; dirtyPrograms.value = new Set(); void inspect() })
+watch(() => props.projectId, () => { resetFunctions(); ++variableGeneration; variableBusy.value = false; signatureBusy.value = false; variableResult.value = null; ++signatureGeneration; signature.value = null; prototypeText.value = ""; ++generation; offset.value = 0; result.value = null; error.value = ""; void inspect() })
 async function write(operation: "label" | "save" | "rename" | "prototype" | "variable" | "variableRename") {
   if (!selected.value || writing.value || busy.value) return
   const projectId = props.projectId
@@ -206,40 +209,45 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
   try {
     if (operation === "label") {
       if (!address.value.trim() || !label.value.trim()) return
-      await analysisApi.createAnalysisLabel(projectId, program, address.value.trim(), label.value.trim())
-      dirtyPrograms.value = new Set([...dirtyPrograms.value, program])
+      const response = await analysisApi.createAnalysisLabel(projectId, program, address.value.trim(), label.value.trim())
+      edited(program, response.autosave)
       label.value = ""
-      notifications.success(String(t("notifications.saved")))
+      notifications.success(t("ghPolicy.edited"))
       await inspect()
     } else if (operation === "variableRename") {
       if (!prototypeAddress.value.trim() || !variableName.value.trim() || !newVariableName.value.trim()) return
-      await analysisApi.renameAnalysisVariable(projectId, program, prototypeAddress.value.trim(), variableName.value.trim(), newVariableName.value.trim())
-      dirtyPrograms.value = new Set([...dirtyPrograms.value, program])
+      const response = await analysisApi.renameAnalysisVariable(projectId, program, prototypeAddress.value.trim(), variableName.value.trim(), newVariableName.value.trim())
+      edited(program, response.autosave)
       variableName.value = newVariableName.value.trim()
       newVariableName.value = ""
-      notifications.success(String(t("notifications.saved")))
+      notifications.success(t("ghPolicy.edited"))
       await Promise.all([loadVariables(), inspect()])
     } else if (operation === "variable") {
       if (!prototypeAddress.value.trim() || !variableName.value.trim() || !variableType.value.trim()) return
-      await analysisApi.setAnalysisVariableType(projectId, program, prototypeAddress.value.trim(), variableName.value.trim(), variableType.value.trim())
-      dirtyPrograms.value = new Set([...dirtyPrograms.value, program])
-      notifications.success(String(t("notifications.saved")))
+      const response = await analysisApi.setAnalysisVariableType(projectId, program, prototypeAddress.value.trim(), variableName.value.trim(), variableType.value.trim())
+      edited(program, response.autosave)
+      notifications.success(t("ghPolicy.edited"))
       await Promise.all([loadVariables(), inspect()])
     } else if (operation === "prototype") {
       if (!prototypeAddress.value.trim() || !prototypeText.value.trim()) return
-      await analysisApi.setAnalysisPrototype(projectId, program, prototypeAddress.value.trim(), prototypeText.value.trim())
-      dirtyPrograms.value = new Set([...dirtyPrograms.value, program])
-      notifications.success(String(t("notifications.saved")))
+      const response = await analysisApi.setAnalysisPrototype(projectId, program, prototypeAddress.value.trim(), prototypeText.value.trim())
+      edited(program, response.autosave)
+      notifications.success(t("ghPolicy.edited"))
       await inspect()
     } else if (operation === "rename") {
       if (!functionAddress.value.trim() || !newFunctionName.value.trim()) return
-      await analysisApi.renameAnalysisFunction(projectId, program, functionAddress.value.trim(), newFunctionName.value.trim())
-      dirtyPrograms.value = new Set([...dirtyPrograms.value, program])
+      const response = await analysisApi.renameAnalysisFunction(projectId, program, functionAddress.value.trim(), newFunctionName.value.trim())
+      edited(program, response.autosave)
       newFunctionName.value = ""
-      notifications.success(String(t("notifications.saved")))
+      notifications.success(t("ghPolicy.edited"))
       await inspect()
     } else {
-      await analysisApi.saveAnalysisProgram(projectId, program)
+      const response = await analysisApi.saveAnalysisProgram(projectId, program)
+      if (response.queued === true) {
+        edited(program, response)
+        notifications.info(String(t("ghPolicy.queued", { seconds: response.delay_seconds })))
+        return
+      }
       dirtyPrograms.value = new Set([...dirtyPrograms.value].filter(name => name !== program))
       notifications.success(String(t("notifications.saved")))
     }
@@ -255,7 +263,7 @@ async function write(operation: "label" | "save" | "rename" | "prototype" | "var
           <option v-for="name in names" :key="name" :value="name">{{ name }}</option>
         </select>
       </label>
-      <span v-if="unsaved" role="status" class="text-xs font-medium text-amber-600 dark:text-amber-400">{{ t('analysis.unsavedProgram') }}</span>
+      <span v-if="unsaved" role="status" class="text-xs font-medium text-amber-600 dark:text-amber-400">{{ t(pending.has(selected) ? 'ghPolicy.pending' : 'analysis.unsavedProgram') }}</span>
       <Button variant="outline" size="sm" :disabled="!selected || busy || writing" @click="write('save')">{{ t('analysis.saveProgram') }}</Button>
     </div>
     <div class="flex flex-wrap gap-1" role="group" :aria-label="t('analysis.programViews')">

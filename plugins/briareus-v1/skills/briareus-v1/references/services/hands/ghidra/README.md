@@ -97,7 +97,7 @@ schemas and structured result keys. Gateway keeps both existing public
 service identities. The external Java engine owns execution within each JVM.
 The deployment reuses existing project and control volumes.
 
-Session timeout settings use the existing
+Session timeout, autosave and the open project limit share
 `project_session_settings.json` in the mounted supervisor directory.
 During a legacy cutover, inspect that exact regular JSON file before startup.
 The retired bridge could create it as root with mode 0600; the native Hand
@@ -107,6 +107,32 @@ contents and restrictive mode; never recursively change volume ownership.
 Idle release saves all open programs first and closes only a confirmed
 idle, successfully saved project. A failed save or ambiguous operation
 does not release worker ownership.
+
+With the supervisor volume configured, Ghidra Settings can change the open
+project limit and idle timeout without restarting Java. Autosave also needs
+the PostgreSQL scheduler. Older settings
+files default to the full configured pool and disabled autosave. A lower
+limit affects new opens and creates only. Each open project still requires
+one Java process from `GHIDRA_MCP_WORKER_URLS`. The panel offers a confirmed
+restart tied to the displayed project and worker state. If either changes,
+refresh the list and confirm again. Active and queued work must finish first.
+
+Autosave groups successful edits and explicit save requests by project.
+The default quiet period is 5 seconds and can be set from 1 to 3600 seconds.
+The Hand batches activity into the PostgreSQL scheduler and uses Valkey for
+wakeups. A single-program request must identify exactly one open program by
+name or path. The worker saves all open programs together when free.
+`queued: true` confirms that PostgreSQL recorded the request. Wait for the
+save to finish before assuming the edits are on disk. Repeated requests
+extend the quiet period. Check `autosave_status`, `autosave_pending` and
+`session_generation` in project session info. A failed or cancelled save
+can leave unsaved changes. An old timer cannot restore in-memory edits after
+a Java process exits. Disabling autosave drains pending changes and restores
+immediate manual saves. Managed save and reopen checks remain synchronous.
+
+A closed project can be renamed while a different project is processing a
+command. Rename still needs an idle worker and rejects conflicting paths
+and unresolved worker states.
 
 ## Managed jobs
 
@@ -141,8 +167,7 @@ replayed. Check the worker and confirm recovery after an unknown outcome.
 A journal write failure closes admission to protect durable state. Restore
 storage health and restart the router before admitting additional work.
 
-The project queue in the Control Panel uses compact job_list pages. The worker
-clear action cancels waiting calls and accepted jobs only. Individual job_cancel
+The project queue in the Control Panel uses compact job_list pages. Individual job_cancel
 requests are persisted before notification. A retryable pre-dispatch failure
 permits a new request with a fresh UUID. Reuse an existing UUID to look up
 the original receipt. SigNoz receives job_queue_wait and

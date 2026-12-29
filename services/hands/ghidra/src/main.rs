@@ -137,10 +137,23 @@ struct IdleLifecycle {
 
 use briareus_ghidra::scheduling;
 impl IdleLifecycle {
-    fn with_scheduler(&self, app: axum::Router, token: &str) -> axum::Router {
+    fn with_scheduler(
+        &self,
+        app: axum::Router,
+        token: &str,
+        supervisor: Option<Supervisor>,
+    ) -> axum::Router {
+        let owner = self
+            .projects
+            .policy_router()
+            .merge(self.projects.restart_router(supervisor, self.jobs.clone()));
         match &self.scheduler {
-            Some(s) => app.merge(briareus_scheduler::router(s.queue.clone(), token)),
-            None => app,
+            Some(s) => app.merge(briareus_scheduler::router_with_owner_routes(
+                s.queue.clone(),
+                token,
+                owner,
+            )),
+            None => app.merge(briareus_scheduler::protected_routes(token, owner)),
         }
     }
     fn scheduler_reporter(telemetry: Telemetry) -> briareus_scheduler::Reporter {
@@ -191,6 +204,10 @@ impl IdleLifecycle {
         let shutdown = self.projects.shutdown_sessions_until(deadline).await;
         if shutdown["complete"] != true {
             eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
+        }
+        let settle = scheduling::settle(&self.projects);
+        if !matches!(tokio::time::timeout_at(deadline, settle).await, Ok(Ok(()))) {
+            eprintln!("Ghidra scheduler cleanup incomplete");
         }
         let _ = tokio::task::spawn_blocking(move || self.telemetry.shutdown()).await;
     }
@@ -245,13 +262,14 @@ struct ReadyService {
 
 impl ReadyService {
     fn new(config: config::Config, handler: Ghidra, lifecycle: IdleLifecycle) -> Self {
+        let supervisor = handler.supervisor.clone();
         let app = private_mcp_router(
             handler,
             config.identity.clone(),
             config.discovery.environment.clone(),
             config.private_http,
         );
-        let app = lifecycle.with_scheduler(app, &config.service_token);
+        let app = lifecycle.with_scheduler(app, &config.service_token, supervisor);
         let enabled = lifecycle.telemetry.enabled();
         Self {
             identity: config.identity,

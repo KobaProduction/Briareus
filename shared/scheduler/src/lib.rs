@@ -10,7 +10,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod worker;
-pub use http::router;
+pub use http::{protected_routes, router, router_with_owner_routes};
 pub use model::{Action, Job, Outcome, Plan, Run, now};
 pub use store::{PreparedReset, Queue};
 pub use worker::{Reporter, Worker};

@@ -1,10 +1,15 @@
 //! Stable project identities and exclusive, fail-closed worker ownership.
+mod autosave;
+#[cfg(test)]
+mod autosave_tests;
 mod creation;
 mod idle;
 mod inventory;
 mod lease;
 mod management;
 mod open;
+mod policy;
+mod restart;
 mod storage;
 use std::{
     collections::BTreeMap,
@@ -81,6 +86,10 @@ type RenameInputs<'a, 'b, 'c, 'd> = (&'a Worker, &'b StorageTarget<'d>, &'c Proj
 struct Worker {
     engine: Engine,
     state: Mutex<Slot>,
+    // Set only during operations scoped to a verified open project.
+    project_leased: AtomicBool,
+    assignment: std::sync::Mutex<uuid::Uuid>,
+    save_revision: AtomicUsize,
     queued: AtomicUsize,
     clear: tokio::sync::watch::Sender<()>,
     enabled: AtomicBool,
@@ -123,6 +132,9 @@ struct Routes {
 #[derive(Clone)]
 pub struct ProjectPool {
     pub activity: briareus_scheduler::Activity,
+    pub(crate) saves: briareus_scheduler::Activity,
+    pub(crate) schedule: Arc<std::sync::OnceLock<briareus_scheduler::Queue>>,
+    pub(crate) settings: Arc<std::sync::OnceLock<crate::session_settings::SessionSettings>>,
     workers: Arc<Vec<Worker>>,
     routes: Arc<Mutex<Routes>>,
     allocation: Arc<Mutex<()>>,
@@ -131,14 +143,13 @@ pub struct ProjectPool {
 
 // Keep the same worker reserved for an entire multi-request operation.
 pub(crate) struct ProjectLease<'a> {
-    activity: &'a briareus_scheduler::Activity,
-    engine: &'a Engine,
+    pool: &'a ProjectPool,
+    worker: &'a Worker,
+    _operation: ProjectOperation<'a>,
     features: Option<WorkerFeatures>,
     state: tokio::sync::MutexGuard<'a, Slot>,
     project: Project,
-    routes: &'a Mutex<Routes>,
     index: usize,
-    last_used: &'a std::sync::Mutex<std::time::Instant>,
 }
 
 impl Drop for ProjectLease<'_> {
@@ -146,11 +157,22 @@ impl Drop for ProjectLease<'_> {
         if matches!(&*self.state, Slot::Active(_))
             && let Ok(id) = self.project.id()
         {
-            self.activity.touch(&id);
+            self.pool.activity.touch(&id);
         }
-        if let Ok(mut last) = self.last_used.lock() {
-            *last = std::time::Instant::now();
-        }
+        touch_worker(self.worker);
+    }
+}
+
+struct ProjectOperation<'a>(&'a Worker);
+impl<'a> ProjectOperation<'a> {
+    fn new(worker: &'a Worker) -> Self {
+        worker.project_leased.store(true, Ordering::Release);
+        Self(worker)
+    }
+}
+impl Drop for ProjectOperation<'_> {
+    fn drop(&mut self) {
+        self.0.project_leased.store(false, Ordering::Release);
     }
 }
 
@@ -361,6 +383,9 @@ fn idle_worker(engine: Engine) -> Worker {
     Worker {
         engine,
         state: Mutex::new(Slot::Idle),
+        project_leased: AtomicBool::new(false),
+        assignment: std::sync::Mutex::new(uuid::Uuid::new_v4()),
+        save_revision: AtomicUsize::new(0),
         queued: AtomicUsize::new(0),
         clear: tokio::sync::watch::channel(()).0,
         enabled: AtomicBool::new(true),

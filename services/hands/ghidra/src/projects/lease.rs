@@ -73,7 +73,8 @@ impl ProjectLease<'_> {
 }
 impl ProjectLease<'_> {
     async fn restore_info(&self) -> Result<Value, EngineError> {
-        self.engine
+        self.worker
+            .engine
             .request(NativeCall {
                 method: Method::GET,
                 path: "/get_project_info",
@@ -90,12 +91,13 @@ impl ProjectLease<'_> {
         body: &Arguments,
         result: Result<Value, EngineError>,
     ) -> Result<Value, EngineError> {
-        let mut routes = self.routes.lock().await;
+        let mut routes = self.pool.routes.lock().await;
         if routes.assignments.get(old_id) != Some(&self.index) {
             return Err(EngineError::OutcomeUnknown);
         }
         routes.assignments.remove(old_id);
-        self.activity.forget(old_id);
+        self.worker.rebind();
+        self.pool.forget_project(old_id);
         *self.state = Slot::Idle;
         let mut value = result?;
         let record = restore_record(&value)?;
@@ -124,7 +126,7 @@ impl ProjectLease<'_> {
             return features;
         }
         let mut flags = WorkerFeatures::default();
-        if let Ok(schema) = self.engine.probe_schema().await {
+        if let Ok(schema) = self.worker.engine.probe_schema().await {
             for tool in schema.tools.iter().filter(|t| t.method == "GET") {
                 Self::update_features(&mut flags, tool);
             }
@@ -158,8 +160,27 @@ impl ProjectLease<'_> {
         if !self.confirmed() {
             return Err(EngineError::OutcomeUnknown);
         }
+        if let Some(queued) = self.prepare_call(&call).await? {
+            return Ok(queued);
+        }
+        let changed = autosave::mutation(&call);
+        let (path, selector) = (call.path, call.query.get("program"));
+        let mut result = self.dispatch_call(call).await;
+        if changed {
+            self.record_change(&mut result, false).await;
+        }
+        if let Ok(value) = &result {
+            self.reconcile_save(path, selector, value).await?;
+        }
+        result
+    }
+
+    pub(super) async fn dispatch_call(
+        &mut self,
+        call: ProjectCall<'_>,
+    ) -> Result<Value, EngineError> {
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
-        let result = self.engine.request(call).await;
+        let result = self.worker.engine.request(call).await;
         if result.is_ok()
             || matches!(
                 &result,
@@ -199,16 +220,20 @@ impl ProjectLease<'_> {
         if !matches!(*self.state, Slot::Active(_)) {
             return Err(EngineError::OutcomeUnknown);
         }
+        let call = autosave::job_call(request);
+        self.before_job(&call).await?;
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
-        let call = NativeCall {
-            method: request.method.clone(),
-            path: &request.path,
-            query: &request.query,
-            body: request.body.as_ref(),
-            timeout: request.timeout,
-        };
-        let result = self.engine.tracked_request(call, id, cancel).await;
-        self.finalize_job_request(result, previous)
+        let changed = autosave::mutation(&call);
+        let result = self.worker.engine.tracked_request(call, id, cancel).await;
+        let mut result = self.finalize_job_request(result, previous);
+        if changed {
+            self.record_change(&mut result, true).await;
+        }
+        if let Ok(value) = &result {
+            self.reconcile_save(&request.path, request.query.get("program"), value)
+                .await?;
+        }
+        result
     }
     pub(crate) async fn post(
         &mut self,
@@ -240,7 +265,8 @@ impl ProjectLease<'_> {
         timeout: Duration,
     ) -> Result<Value, EngineError> {
         *self.state = Slot::Uncertain;
-        self.engine
+        self.worker
+            .engine
             .request(NativeCall {
                 method: Method::POST,
                 path: "/restore_project",
@@ -258,6 +284,10 @@ impl ProjectLease<'_> {
         timeout: Duration,
     ) -> Result<Value, EngineError> {
         self.require_active_restore()?;
+        if let Some(parent) = body.get("parent_dir").and_then(Value::as_str) {
+            crate::project_storage::check_parent(std::path::Path::new(parent))?;
+        }
+        self.flush_changes().await?;
         let old_id = self.project.id()?;
         let result = self.dispatch_restore(&body, timeout).await;
         if restore_failure_is_uncertain(&result) {
@@ -381,14 +411,13 @@ impl ProjectPool {
         let mut state = Self::wait_worker(worker, managed).await?;
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
-            engine: &worker.engine,
+            _operation: ProjectOperation::new(worker),
+            pool: self,
+            worker,
             features: None,
             state,
             project,
-            routes: &self.routes,
             index,
-            activity: &self.activity,
-            last_used: &worker.last_used,
         })
     }
 
@@ -413,6 +442,7 @@ impl ProjectPool {
     }
 
     pub async fn session_info(&self, id: &str) -> Result<Value, EngineError> {
+        let save_status = self.save_status(id).await;
         let routes = self.routes.lock().await;
         let project = routes
             .records
@@ -423,6 +453,8 @@ impl ProjectPool {
         Ok(
             json!({"project_id":id,"name":project.name,"path":project.path,
             "session":session,"worker_index":index,"running":running,
+            "autosave_pending":save_status=="pending","autosave_status":save_status,
+            "session_generation":self.activity.generation(id),
             "in_flight":usize::from(running),"queued":index.map(|i| self.workers[i].queued.load(Ordering::Acquire)).unwrap_or(0)}),
         )
     }

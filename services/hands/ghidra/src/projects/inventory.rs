@@ -37,6 +37,9 @@ impl ProjectPool {
         validate_engines(&engines)?;
         let pool = Self {
             activity: Default::default(),
+            saves: Default::default(),
+            schedule: Default::default(),
+            settings: Default::default(),
             workers: Arc::new(engines.into_iter().map(idle_worker).collect()),
             allocation: Arc::new(Mutex::new(())),
             storage,
@@ -224,6 +227,7 @@ impl ProjectPool {
         if matches!(state, Slot::Idle | Slot::IdleUnavailable) && worker.engine.has_worker_fence() {
             return self.fenced_inventory(index, state, &query).await;
         }
+        let _operation = matches!(*state, Slot::Active(_)).then(|| ProjectOperation::new(worker));
         let value = Self::checked_read(worker, state, "/list_projects", &query).await?;
         native_projects(value)
     }
@@ -285,6 +289,9 @@ impl ProjectPool {
         let mut listing = self.gather_projects(search_dir).await?;
         let mut routes = self.routes.lock().await;
         listing.reconcile(&mut routes, search_dir)?;
-        Ok(self.project_listing_items(&routes, listing, query))
+        let mut result = self.project_listing_items(&routes, listing, query);
+        drop(routes);
+        self.add_save_statuses(&mut result).await;
+        Ok(result)
     }
 }

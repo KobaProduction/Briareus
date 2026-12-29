@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(unix)]
-fn fixture_control_directory(dir: &TempDir) -> std::path::PathBuf {
+pub(super) fn fixture_control_directory(dir: &TempDir) -> std::path::PathBuf {
     let control = dir.path().join("control");
     std::fs::create_dir_all(control.join("workers")).unwrap();
     assert!(
@@ -131,5 +131,68 @@ async fn supervisor_requires_new_pid_before_releasing_project() {
     assert!(reader.buffer().is_empty());
     assert_supervisor_fifo_did_not_replay(&fifo);
     assert_eq!(pool.session_info(id).await.unwrap()["session"], "available");
+    server.abort();
+}
+
+#[cfg(unix)]
+async fn stale_restart(app: Router, worker: &Value) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}/internal/ghidra/v1/restart");
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let body = json!({"worker_index":0,"project_id":worker["project_id"],"assignment_token":worker["assignment_token"]});
+    let client = reqwest::Client::new();
+    let request = client.post(url).json(&body).bearer_auth("test");
+    let result = tokio::time::timeout(Duration::from_secs(2), request.send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status(), 409);
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_restart_does_not_touch_the_new_assignment() {
+    let (dir, state, pool, server) = setup(false).await;
+    let (supervisor, _pid, fifo, _reader) = fixture_supervisor(&dir);
+    let app =
+        briareus_scheduler::protected_routes("test", pool.restart_router(Some(supervisor), None));
+    let idle = pool.workers().await["workers"][0].clone();
+    let a = pool.create_project("first", "").await.unwrap();
+    let mut previous = pool.workers().await["workers"][0].clone();
+    let first = a["project_id"].as_str().unwrap();
+    pool.close_project(first).await.unwrap();
+    let b = pool.create_project("second", "").await.unwrap();
+    stale_restart(app.clone(), &idle).await;
+    stale_restart(app.clone(), &previous).await;
+    previous["project_id"] = b["project_id"].clone();
+    stale_restart(app, &previous).await;
+    assert_supervisor_fifo_did_not_replay(&fifo);
+    assert_eq!(state.saves.load(Ordering::SeqCst), 0);
+    assert_eq!(state.project.lock().await.as_deref(), Some("second"));
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_rejects_a_new_reservation_and_a_lost_save_reply() {
+    use briareus_ghidra::jobs::Jobs;
+    let (dir, state, pool, server) = setup(false).await;
+    let (supervisor, _pid, fifo, _reader) = fixture_supervisor(&dir);
+    let journal = tempfile::tempdir().unwrap();
+    let jobs = Jobs::open(journal.path(), None, false).unwrap();
+    let router = pool.restart_router(Some(supervisor), Some(jobs.clone()));
+    let app = briareus_scheduler::protected_routes("test", router);
+    let result = pool.create_project("test", "").await.unwrap();
+    let snapshot = pool.workers().await["workers"][0].clone();
+    let id = result["project_id"].as_str().unwrap();
+    let guard = jobs.reserve_idle_close(id).unwrap().unwrap();
+    stale_restart(app.clone(), &snapshot).await;
+    drop(guard);
+    state.lose_save_reply.store(true, Ordering::SeqCst);
+    assert_eq!(pool.shutdown_sessions().await["complete"], false);
+    stale_restart(app, &snapshot).await;
+    assert_supervisor_fifo_did_not_replay(&fifo);
     server.abort();
 }

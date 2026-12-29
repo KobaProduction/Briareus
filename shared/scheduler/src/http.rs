@@ -33,15 +33,25 @@ async fn auth(
 }
 
 pub fn router(queue: Queue, token: &str) -> Router {
+    router_with_owner_routes(queue, token, Router::new())
+}
+
+/// Protect the owner's scheduling policy with the same service credentials.
+pub fn router_with_owner_routes(queue: Queue, token: &str, owner: Router) -> Router {
+    let routes = Router::new()
+        .route("/internal/scheduler/jobs", get(list))
+        .route("/internal/scheduler/jobs/{id}", get(history).post(change))
+        .with_state(queue)
+        .merge(owner);
+    protected_routes(token, routes)
+}
+
+pub fn protected_routes(token: &str, routes: Router) -> Router {
     if token.trim().is_empty() {
         return Router::new();
     }
     let key: Arc<str> = format!("Bearer {token}").into();
-    Router::new()
-        .route("/internal/scheduler/jobs", get(list))
-        .route("/internal/scheduler/jobs/{id}", get(history).post(change))
-        .layer(middleware::from_fn_with_state(key, auth))
-        .with_state(queue)
+    routes.layer(middleware::from_fn_with_state(key, auth))
 }
 
 async fn list(State(queue): State<Queue>) -> Result<Json<Value>, StatusCode> {

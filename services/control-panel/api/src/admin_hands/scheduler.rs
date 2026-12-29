@@ -100,5 +100,10 @@ async fn change(
     Input(body): Input<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let id = Uuid::parse_str(&id).map_err(|_| ApiError::validation("invalid job"))?;
-    call(&s, &owner, Some(id), Some(body)).await.map(Json)
+    let result = call(&s, &owner, Some(id), Some(body)).await?;
+    if owner == "ghidra" {
+        s.publish("management.events", "analysis.scheduler.changed", json!({}))
+            .await;
+    }
+    Ok(Json(result))
 }

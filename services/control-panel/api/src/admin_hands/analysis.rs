@@ -64,10 +64,6 @@ fn worker_action_routes() -> Router<AdminState> {
             "/admin/api/analysis/workers/{index}/clear-queue",
             post(clear_queue),
         )
-        .route(
-            "/admin/api/analysis/workers/{index}/recover",
-            post(recover_worker),
-        )
 }
 
 async fn analysis(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
@@ -416,32 +412,6 @@ async fn clear_queue(
         "clear_queue",
         "clear_worker_queue",
         json!({"worker_index":index}),
-    )
-    .await
-}
-fn recover_timeout() -> f64 {
-    4.0
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Recover {
-    #[serde(default = "recover_timeout")]
-    timeout_seconds: f64,
-}
-async fn recover_worker(
-    State(s): State<AdminState>,
-    Path(index): Path<u32>,
-    crate::admin::Input(p): crate::admin::Input<Recover>,
-) -> Result<Json<Value>, ApiError> {
-    if !p.timeout_seconds.is_finite() || !(1.0..=30.0).contains(&p.timeout_seconds) {
-        return Err(ApiError::validation("invalid recovery timeout"));
-    }
-    worker_operation(
-        &s,
-        index,
-        "recover",
-        "recover_worker",
-        json!({"worker_index":index,"timeout_seconds":p.timeout_seconds}),
     )
     .await
 }
