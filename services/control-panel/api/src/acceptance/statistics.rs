@@ -83,3 +83,61 @@ async fn check_ghidra_calls(f: &Fixture) {
                 "project_id":"ghp_fixture","path":"/Boot/a.elf","auto_analyze":false
             })));
 }
+
+#[tokio::test]
+async fn project_statistics_forwards_exact_paths_without_escaping_selected_folder() {
+    let f = Fixture::start().await;
+    let query = "tree=%2FBoot&exclude=%2FBoot%2Fold&paths=%2FBoot%2Fa.elf%0A%2FBoot%2Fmissing";
+    let snapshot = f.get(&format!("{URL}?{query}")).await;
+    assert_eq!(snapshot["incremental"], true);
+    assert_eq!(snapshot["live_available"], false);
+    assert_eq!(snapshot["completed_copies"]["incoming"], 4);
+    check_incremental_call(&f).await;
+}
+
+async fn check_incremental_call(f: &Fixture) {
+    let calls = f.provider.calls.lock().await;
+    let requests: Vec<_> = calls
+        .iter()
+        .filter(|(name, _)| name == "project_statistics")
+        .collect();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].1,
+        json!({
+            "project_id":"ghp_fixture","paths":["/Boot/a.elf","/Boot/missing"],
+            "tree":"/Boot","exclude_paths":["/Boot/old"],"deduplicate":false
+        })
+    );
+}
+
+#[tokio::test]
+async fn project_statistics_rejects_ambiguous_and_unsafe_incremental_scopes() {
+    let f = Fixture::start().await;
+    let before = f.provider.calls.lock().await.len();
+    let large: Vec<_> = (0..65).map(|i| format!("/Boot/{i}")).collect();
+    for query in [
+        "paths=",
+        "paths=/Boot/../a",
+        "paths=/Boot/a%0A/Boot/a",
+        "tree=/Boot&paths=/Bootloader/a",
+        "deduplicate=true&paths=/Boot/a",
+        "paths=/Boot/a%0A",
+        &format!("paths={}", large.join("%0A")),
+    ] {
+        let request = f.req(reqwest::Method::GET, &format!("{URL}?{query}"));
+        let status = request.send().await.unwrap().status();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+    }
+    assert_eq!(f.provider.calls.lock().await.len(), before);
+}
+
+#[tokio::test]
+async fn project_statistics_rejects_mismatched_results_from_provider() {
+    let f = Fixture::start().await;
+    let request = f.req(reqwest::Method::GET, &format!("{URL}?paths=/Boot/a.elf"));
+    let response = request.send().await.unwrap();
+    assert!(response.status().is_server_error());
+}
+
+mod live;

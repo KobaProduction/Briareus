@@ -74,19 +74,38 @@ async fn read(f: &Fixture, view: &str) -> Value {
 }
 
 pub(super) fn write_reply(name: &str, args: &Value) -> Option<Value> {
-    let expected = match name {
+    let mut expected = match name {
         "create_label" => json!({"address":"mem:0000","name":"label"}),
-        "rename_function" => json!({"old_name":"mem:0000","new_name":"new"}),
         "set_function_prototype" => {
             json!({"function_address":"mem:0000","prototype":"void f(void)"})
         }
         "set_variable_type" => {
             json!({"function_address":"mem:0000","variable_name":"v","new_type":"int"})
         }
-        "rename_variables" => json!({"function_address":"mem:0000","variable_renames":{"v":"new"}}),
+        "rename_variables" => return rename_result(args),
         _ => return None,
     };
-    exact(args, expected).then(|| json!({"success":true}))
+    expected["file_id"] = json!("f1");
+    exact(args, expected).then(|| json!({"status":"success"}))
+}
+
+fn rename_result(args: &Value) -> Option<Value> {
+    let source = args["variable_renames"].as_object()?.keys().next()?;
+    let expected =
+        json!({"function_address":"mem:0000","file_id":"f1","variable_renames":{(source):"new"}});
+    if !exact(args, expected) {
+        return None;
+    }
+    let (method, count, failed) = match source.as_str() {
+        "v" => ("batch", 1, 0),
+        "retry" => ("individual", 1, 0),
+        "missing" => ("batch", 0, 0),
+        "failed" => ("individual", 1, 1),
+        _ => return None,
+    };
+    Some(
+        json!({"success":true,"method":method,"variables_renamed":count,"variables_failed":failed}),
+    )
 }
 
 #[tokio::test]
@@ -102,6 +121,9 @@ async fn ghidra_workbench_writes_native_parameters_and_releases_without_dictiona
 
 async fn write(f: &Fixture, path: &str, mut payload: Value) -> Value {
     payload["program"] = json!(PROGRAM);
+    if path != "save" {
+        payload["file_id"] = json!("f1");
+    }
     f.mutate(
         reqwest::Method::POST,
         &format!("{PROJECT}/program/{path}"),
@@ -132,12 +154,41 @@ async fn check_save_and_release(f: &Fixture) {
     assert!(calls.iter().all(|(name, _)| name != "diagnostics"));
 }
 
-fn write_cases() -> [(&'static str, Value); 4] {
+#[tokio::test]
+async fn variable_rename_requires_a_single_confirmed_change_even_on_fallback() {
+    let f = Fixture::start_with_gateway().await;
+    let path = "function/variable/rename";
+    let args = json!({"address":"mem:0000","old_name":"retry","new_name":"new"});
+    assert_eq!(write(&f, path, args).await["method"], "individual");
+    for old in ["missing", "failed"] {
+        let body = json!({"address":"mem:0000","program":PROGRAM,"file_id":"f1","old_name":old,"new_name":"new"});
+        let url = format!("{PROJECT}/program/{path}");
+        f.mutate(reqwest::Method::POST, &url, body, StatusCode::CONFLICT)
+            .await;
+    }
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn editor_symbol_mutations_require_file_identity() {
+    let f = Fixture::start_with_gateway().await;
+    let label = ("label", json!({"address":"mem:0000","name":"label"}));
+    for (path, mut body) in write_cases().into_iter().chain([label]) {
+        body["program"] = json!(PROGRAM);
+        let url = format!("{PROJECT}/program/{path}");
+        f.mutate(
+            reqwest::Method::POST,
+            &url,
+            body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    f.db.close().await;
+}
+
+fn write_cases() -> [(&'static str, Value); 3] {
     [
-        (
-            "function/rename",
-            json!({"old_name":"mem:0000","new_name":"new"}),
-        ),
         (
             "function/prototype",
             json!({"address":"mem:0000","prototype":"void f(void)"}),

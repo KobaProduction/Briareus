@@ -1,4 +1,5 @@
 //! Bounded, explicitly enumerated program inspection and annotation operations.
+mod editor;
 use super::{PublishedMutation, change, valid_id};
 use crate::admin::{AdminState, ApiError};
 use axum::{
@@ -19,14 +20,11 @@ pub(super) fn routes() -> Router<AdminState> {
         .route("/admin/api/analysis/projects/{id}/program/save", post(save))
         .route("/admin/api/analysis/projects/{id}/program/open", post(open))
         .merge(function_routes())
+        .merge(editor::routes())
 }
 
 fn function_routes() -> Router<AdminState> {
     Router::new()
-        .route(
-            "/admin/api/analysis/projects/{id}/program/function/rename",
-            post(rename_function),
-        )
         .route(
             "/admin/api/analysis/projects/{id}/program/function/prototype",
             post(set_prototype),
@@ -147,6 +145,7 @@ async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value
 #[serde(deny_unknown_fields)]
 struct Label {
     program: String,
+    file_id: String,
     address: String,
     name: String,
 }
@@ -155,21 +154,17 @@ async fn label(
     Path(id): Path<String>,
     crate::admin::Input(p): crate::admin::Input<Label>,
 ) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    valid_id(&p.address)?;
+    editor::validate(&id, &p.program, &p.address)?;
+    check_text(&p.file_id, 512, "Invalid file ID")?;
     if p.name.trim().is_empty() || p.name.len() > 255 || p.name.chars().any(char::is_control) {
         return Err(ApiError::validation("invalid label"));
     }
-    change(
+    editor::edit(
         &s,
-        "ghidra",
+        &id,
         "create_label",
-        json!({
-            "project_id":id,"program":p.program,
-            "address":p.address,"name":p.name
-        }),
-        PublishedMutation::new("management.events", "analysis.program.label_changed"),
+        json!({"file_id":p.file_id,"program":p.program,"address":p.address,"name":p.name}),
+        "analysis.program.label_changed",
     )
     .await
 }
@@ -222,33 +217,6 @@ async fn open(
     .await
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RenameFunction {
-    program: String,
-    old_name: String,
-    new_name: String,
-}
-async fn rename_function(
-    State(s): State<AdminState>,
-    Path(id): Path<String>,
-    crate::admin::Input(p): crate::admin::Input<RenameFunction>,
-) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    valid_id(&p.old_name)?;
-    check_text(&p.new_name, 255, "invalid function name")?;
-    mutate_function(
-        &s,
-        &id,
-        "rename_function",
-        json!({"program":p.program,"old_name":p.old_name,"new_name":p.new_name
-        }),
-        "analysis.program.function_renamed",
-    )
-    .await
-}
-
 fn check_text(value: &str, max: usize, message: &'static str) -> Result<(), ApiError> {
     if value.is_empty()
         || value.len() > max
@@ -260,28 +228,11 @@ fn check_text(value: &str, max: usize, message: &'static str) -> Result<(), ApiE
     Ok(())
 }
 
-async fn mutate_function(
-    s: &AdminState,
-    id: &str,
-    tool: &str,
-    mut args: Value,
-    event: &'static str,
-) -> Result<Json<Value>, ApiError> {
-    args["project_id"] = json!(id);
-    change(
-        s,
-        "ghidra",
-        tool,
-        args,
-        PublishedMutation::new("management.events", event),
-    )
-    .await
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Prototype {
     program: String,
+    file_id: String,
     address: String,
     prototype: String,
 }
@@ -290,18 +241,17 @@ async fn set_prototype(
     Path(id): Path<String>,
     crate::admin::Input(p): crate::admin::Input<Prototype>,
 ) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    valid_id(&p.address)?;
+    editor::validate(&id, &p.program, &p.address)?;
+    check_text(&p.file_id, 512, "Invalid file ID")?;
     if !(p.address.starts_with("0x") || p.address.contains(':')) {
         return Err(ApiError::validation("invalid function prototype"));
     }
     check_text(&p.prototype, 4096, "invalid function prototype")?;
-    mutate_function(
+    editor::edit(
         &s,
         &id,
         "set_function_prototype",
-        json!({"program":p.program,"function_address":p.address,"prototype":p.prototype}),
+        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,"prototype":p.prototype}),
         "analysis.program.prototype_changed",
     )
     .await
@@ -311,6 +261,7 @@ async fn set_prototype(
 #[serde(deny_unknown_fields)]
 struct VariableType {
     program: String,
+    file_id: String,
     address: String,
     variable_name: String,
     new_type: String,
@@ -320,16 +271,15 @@ async fn set_variable_type(
     Path(id): Path<String>,
     crate::admin::Input(p): crate::admin::Input<VariableType>,
 ) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    valid_id(&p.address)?;
+    editor::validate(&id, &p.program, &p.address)?;
+    check_text(&p.file_id, 512, "Invalid file ID")?;
     valid_id(&p.variable_name)?;
     check_text(&p.new_type, 1024, "invalid variable type")?;
-    mutate_function(
+    editor::edit(
         &s,
         &id,
         "set_variable_type",
-        json!({"program":p.program,"function_address":p.address,
+        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,
             "variable_name":p.variable_name,"new_type":p.new_type}),
         "analysis.program.variable_type_changed",
     )
@@ -340,6 +290,7 @@ async fn set_variable_type(
 #[serde(deny_unknown_fields)]
 struct RenameVariable {
     program: String,
+    file_id: String,
     address: String,
     old_name: String,
     new_name: String,
@@ -349,16 +300,15 @@ async fn rename_variable(
     Path(id): Path<String>,
     crate::admin::Input(p): crate::admin::Input<RenameVariable>,
 ) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    valid_id(&p.address)?;
+    editor::validate(&id, &p.program, &p.address)?;
+    check_text(&p.file_id, 512, "Invalid file ID")?;
     valid_id(&p.old_name)?;
     check_text(&p.new_name, 255, "invalid variable name")?;
-    mutate_function(
+    editor::edit(
         &s,
         &id,
         "rename_variables",
-        json!({"program":p.program,"function_address":p.address,
+        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,
             "variable_renames":{(p.old_name):p.new_name}}),
         "analysis.program.variable_renamed",
     )

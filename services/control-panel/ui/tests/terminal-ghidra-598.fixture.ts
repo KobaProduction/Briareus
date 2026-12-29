@@ -125,6 +125,7 @@ if (testPrograms) {
   }
 }
 if (view === "workbench" || testPrograms) {
+  analysisApi.analysisFunctions = async () => ({functions: [], next_offset:null})
   analysisApi.inspectAnalysisProgram = async () => ({ functions: [] })
   analysisApi.saveAnalysisProgram = async (_, program) => {
     fixture.selectedSave = program
@@ -157,8 +158,27 @@ if (view === "settings") {
     return {}
   }
 }
+if (new URLSearchParams(location.search).has("editor")) {
+  const { editorFixture } = await import("./ghidra-editor.fixture")
+  editorFixture(analysis, fixture)
+}
+if (new URLSearchParams(location.search).has("live")) {
+  const { liveStatisticsFixture } = await import("./ghidra-live-statistics.fixture")
+  liveStatisticsFixture()
+}
 const workbench = () => h(GhidraProgramWorkbench, { projectId: "fixture-project", programs: ["test.elf"] })
 const component = view === "workbench" ? workbench : view === "terminal" ? ServerTerminalPage : view === "settings" ? GhidraSettings : view === "analyzer" ? AnalyzerGPage : GhidraProjects
-const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, [h(component), h(ConfirmationHost)]) }) })
+const { navigation } = await import("@/shared/navigation/router")
+const guardTest = new URLSearchParams(location.search).has("navigation")
+if (guardTest) {
+  navigation.start()
+  navigation.navigate("services/ghidra/settings", true)
+  navigation.navigate("services/ghidra/projects")
+}
+const routed = () => h("div", [
+  h("button", { onClick: () => navigation.navigate("services/ghidra/settings") }, "Go to settings"),
+  navigation.path.value === "services/ghidra/settings" ? h("p", "At settings") : h(component),
+])
+const app = createApp({ render: () => h(TooltipProvider, { delayDuration: 100 }, { default: () => h("main", { class: "p-3" }, [h(guardTest ? routed : component), h(ConfirmationHost)]) }) })
 app.use(i18n)
 app.mount("#app")

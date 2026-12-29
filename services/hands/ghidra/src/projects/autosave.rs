@@ -172,7 +172,7 @@ pub(super) fn pending_batch_change(value: &Value) -> bool {
         })
 }
 
-fn confirmed_batch_save(value: &Value) -> bool {
+pub(super) fn confirmed_batch_save(value: &Value) -> bool {
     value["saved"] == true
         && value["completed"] == true
         && value["save_attempted"] == true
@@ -285,6 +285,7 @@ impl ProjectPool {
                 return Err(EngineError::OutcomeUnknown);
             }
             Self::save_verified_project(&self.workers[index], state).await?;
+            self.coverage.saved(id);
             self.clear_pending(index, id);
         }
         Ok(())

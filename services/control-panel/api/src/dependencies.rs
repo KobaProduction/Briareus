@@ -25,6 +25,8 @@ pub enum ProviderError {
     Unavailable,
     #[error("provider request failed")]
     Failed,
+    #[error("Ghidra rejected the edit")]
+    EditRejected,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Availability {
@@ -324,9 +326,36 @@ impl Backend {
         let args: Map<String, Value> = args.as_object().cloned().ok_or(ProviderError::Failed)?;
         let request = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
         let response = self.perform_call(&session, request).await?;
+        if is_rejected_edit(tool, &response) {
+            return Err(ProviderError::EditRejected);
+        }
         Self::unwrap_result(Self::structured_result(response)?)
     }
 }
+const EDIT_TOOLS: &[&str] = &[
+    "set_comment",
+    "rename_function",
+    "annotate_function",
+    "rename_variables",
+    "create_label",
+    "set_function_prototype",
+    "set_variable_type",
+];
+
+fn is_rejected_edit(tool: &str, response: &rmcp::model::CallToolResult) -> bool {
+    if !EDIT_TOOLS.contains(&tool) || response.is_error != Some(true) {
+        return false;
+    }
+    let code = response
+        .structured_content
+        .as_ref()
+        .and_then(|v| v["error_code"].as_str());
+    matches!(
+        code,
+        Some("caller_rejected" | "engine_rejected" | "invalid_argument")
+    )
+}
+
 #[derive(Clone)]
 pub struct Hands {
     directory: Directory,
@@ -336,11 +365,15 @@ pub struct Hands {
     browser: Backend,
 }
 impl Hands {
+    // A cold JVM can spend several seconds loading the first program. The
+    // isolated editor acceptance client exercises the same timeout as production.
+    const GHIDRA_TIMEOUT: u64 = 180;
+
     pub fn new(directory: Directory) -> anyhow::Result<Self> {
         Ok(Self {
             directory,
             server: Backend::new("http://server-mcp-hand:8000/mcp", 30)?,
-            ghidra: Backend::new("http://ghidra-mcp-hand:8000/mcp", 180)?,
+            ghidra: Backend::new("http://ghidra-mcp-hand:8000/mcp", Self::GHIDRA_TIMEOUT)?,
             ghidra_admin: reqwest::Url::parse("http://ghidra-mcp-hand:8000/internal/ghidra/v1/")?,
             browser: Backend::new("http://playwright-mcp-hand:8000/mcp", 30)?,
         })
@@ -350,7 +383,7 @@ impl Hands {
         Self {
             directory,
             server: Backend::new(url, 5).unwrap(),
-            ghidra: Backend::new(url, 5).unwrap(),
+            ghidra: Backend::new(url, Self::GHIDRA_TIMEOUT).unwrap(),
             ghidra_admin: reqwest::Url::parse(url)
                 .unwrap()
                 .join("/internal/ghidra/v1/")

@@ -19,6 +19,7 @@ pub(crate) fn spawn(state: &AdminState) -> Vec<JoinHandle<()>> {
         tokio::spawn(state.core.events.clone().listen()),
         tokio::spawn(state.core.events.clone().listen_playwright()),
         tokio::spawn(state.core.events.clone().listen_scheduler()),
+        tokio::spawn(state.core.events.clone().listen_statistics()),
         tokio::spawn(state.telemetry.clone().run()),
         tokio::spawn(crate::appium_admin::run_health_projection(state.clone())),
         tokio::spawn(publish_workspace_and_browser_status(state.clone())),

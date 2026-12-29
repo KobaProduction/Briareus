@@ -39,7 +39,7 @@ fn protocol() -> EngineError {
     EngineError::InvalidResponse
 }
 
-fn path_ok(path: &str) -> bool {
+pub(crate) fn path_ok(path: &str) -> bool {
     path.starts_with('/')
         && path.len() <= 512
         && !path.contains('\\')
@@ -70,7 +70,7 @@ pub(crate) fn statistics_tool() -> Tool {
 
 fn item_schema() -> Value {
     let mut item = Value::Object((*confidence::write_tool().input_schema).clone());
-    for key in ["project_id", "program"] {
+    for key in ["project_id", "program", "file_id", "revision"] {
         item["properties"].as_object_mut().unwrap().remove(key);
         item["required"]
             .as_array_mut()

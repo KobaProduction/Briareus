@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Ghidra editor acceptance</title>
+<pre id="result" role="status">RUNNING</pre>
+<iframe id="preview" title="Isolated program editor" style="width:1366px;height:768px"></iframe>
+<script type="module">
+const frame = document.querySelector("#preview"), result = document.querySelector("#result")
+const doc = () => frame.contentDocument
+const win = () => frame.contentWindow
+const text = () => doc().body.innerText
+const assert = (ok, reason) => { if (!ok) throw Error(reason) }
+async function until(check, reason) {
+  for (let i=0; i<240; i++) {
+    if (check()) return
+    await new Promise(resolve=>setTimeout(resolve,40))
+  }
+  throw Error(reason)
+}
+const visible = el => el.getClientRects().length && !el.closest("[inert]")
+function button(label) {
+  return [...doc().querySelectorAll("button")].find(el => visible(el)
+    && (el.getAttribute("aria-label") === label || el.innerText.trim() === label))
+}
+async function click(label) {
+  await until(() => button(label) && !button(label).disabled, "Missing " + label)
+  button(label).click()
+}
+async function check(view) {
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=" + view + "&editor&navigation"
+  await new Promise(resolve=>frame.addEventListener("load",resolve,{once:true}))
+  await click("Inspect")
+  const entry = () => doc().querySelector('button[title^="InitializeBootDevices"]')
+  await until(entry,"Missing function list")
+  entry().click()
+  await until(()=>button("ReadBootOrder"),"Missing click target")
+  const code = () => doc().querySelector('div[role="region"]')
+  code().scrollTop = 90
+  const top = code().scrollTop
+  await click("ReadBootOrder")
+  await until(()=>text().includes("int ReadBootOrder(void)"), "Local jump")
+  await click("Back")
+  await until(()=>button("OpenVolume") && code().scrollTop === top,"Position after Back")
+  await click("OpenVolume")
+  await click("Confirm")
+  await until(()=>text().includes("int OpenVolume(void)"), "External jump")
+  await click("Back")
+  await until(()=>button("ReadBootOrder"),"Return from library")
+  await click("Comments")
+  const note = () => doc().querySelector('textarea[aria-label="Comment text"]')
+  await until(note, "Missing comment form")
+  note().value = "Editor regression"
+  note().dispatchEvent(new (win().Event)("input",{bubbles:true}))
+  await until(()=>!button("Apply").disabled,"No draft")
+  await click("Go to settings")
+  await click("Cancel")
+  win().history.back()
+  await click("Cancel")
+  await until(()=>win().location.hash.endsWith("projects"), "Navigation was not restored")
+  assert(note().value === "Editor regression","Lost draft")
+  win().terminalGhidraFixture.partialPrograms = true
+  await click("Files")
+  const folder = () => doc().querySelector('button[title="/Boot"]')
+  await until(folder,"Missing project folder")
+  folder().click()
+  await until(()=>text().includes("Unable to read active programs"),"Missing partial state")
+  win().terminalGhidraFixture.partialPrograms = false
+  await click("Retry")
+  await until(()=>!text().includes("Unable to read active programs"),"Programs not restored")
+  assert(note().value === "Editor regression","Draft lost on retry")
+  await click("Apply")
+  await until(()=>text().includes("Editor regression"),"Comment did not persist")
+  await click("Annotation")
+  await click("Edit")
+  const description = [...doc().querySelectorAll("textarea")].find(visible)
+  description.value = "Updated description"
+  description.dispatchEvent(new (win().Event)("input",{bubbles:true}))
+  await click("Apply annotation")
+  await until(()=>text().includes("Updated description"),"Annotation did not persist")
+  await click("Save program")
+  await until(()=>!text().includes("Unsaved changes"),"Save not confirmed")
+  result.textContent += "\nPASS " + view
+}
+try {
+  await check("ghidra")
+  await check("analyzer")
+  result.textContent += "\nALL CHECKS PASSED"
+} catch(error) { result.textContent += "\nFAIL " + error.message + "\n" + text().slice(-800) }
+</script></html>

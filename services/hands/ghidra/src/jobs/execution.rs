@@ -34,6 +34,19 @@ impl Jobs {
         }
         let cancelled = *cancel.borrow();
         self.persist_completion(&work, result, cancelled);
+        if ready_to_run {
+            Self::refresh_statistics(&pool, &work);
+        }
+    }
+
+    fn refresh_statistics(pool: &ProjectPool, work: &Work) {
+        if let Some(copy) = &work.cross_copy {
+            // Emit only once the copy journal can be read by the panel.
+            pool.statistics_changed(&copy.source_project_id);
+            pool.statistics_changed(&copy.destination_project_id);
+        } else if work.project_analysis.is_some() || work.script {
+            pool.statistics_changed(&work.project);
+        }
     }
 
     fn persist_completion(&self, work: &Work, result: Result<Value, EngineError>, cancelled: bool) {

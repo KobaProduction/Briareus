@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 pub(super) fn routes() -> Router<AdminState> {
     Router::new().route(
@@ -25,9 +25,10 @@ struct Scope {
     deduplicate: bool,
     #[serde(default)]
     exclude: String,
+    paths: Option<String>,
 }
 
-fn path_ok(path: &str) -> bool {
+pub(crate) fn path_ok(path: &str) -> bool {
     path.starts_with('/')
         && path.len() <= 512
         && !path.contains('\\')
@@ -38,7 +39,7 @@ fn path_ok(path: &str) -> bool {
 }
 
 impl Scope {
-    fn arguments(&self, id: &str) -> Result<Value, ApiError> {
+    fn exclusions(&self) -> Result<Vec<&str>, ApiError> {
         let tree = self.tree.as_deref().unwrap_or("/");
         let exclude: Vec<_> = self
             .exclude
@@ -52,9 +53,37 @@ impl Scope {
         {
             return Err(ApiError::validation("Invalid project statistics scope"));
         }
-        Ok(
-            json!({"project_id":id,"tree":tree,"deduplicate":self.deduplicate,"exclude_paths":exclude}),
-        )
+        Ok(exclude)
+    }
+
+    fn exact_paths(&self) -> Result<Vec<&str>, ApiError> {
+        let Some(input) = &self.paths else {
+            return Ok(vec![]);
+        };
+        let tree = self.tree.as_deref().unwrap_or("/");
+        let prefix = format!("{tree}/");
+        let paths: Vec<_> = input.split('\n').collect();
+        // Duplicates may be owned by a different path in the full selection.
+        if self.deduplicate
+            || paths.len() > 64
+            || paths.iter().any(|p| !path_ok(p))
+            || (tree != "/" && paths.iter().any(|p| !p.starts_with(&prefix)))
+            || paths.iter().collect::<BTreeSet<_>>().len() != paths.len()
+        {
+            return Err(ApiError::validation("Invalid statistics module selection"));
+        }
+        Ok(paths)
+    }
+
+    fn arguments(&self, id: &str, paths: &[&str]) -> Result<Value, ApiError> {
+        let mut args = json!({
+            "project_id":id,"tree":self.tree.as_deref().unwrap_or("/"),
+            "deduplicate":self.deduplicate,"exclude_paths":self.exclusions()?
+        });
+        if !paths.is_empty() {
+            args["paths"] = json!(paths);
+        }
+        Ok(args)
     }
 }
 
@@ -81,15 +110,35 @@ async fn statistics(
     Query(q): Query<Scope>,
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
-    let args = q.arguments(&id)?;
+    let paths = q.exact_paths()?;
+    let args = q.arguments(&id, &paths)?;
     let call = s.hands.call("ghidra", "project_statistics", args);
     let (result, transfers) = tokio::join!(call, copies(&s, &id));
     let mut snapshot = object(result?)?;
-    if snapshot["project_id"] != id || !valid_snapshot(&snapshot) {
+    if !valid_selection(&snapshot, &id, &paths) {
         return Err(ApiError::provider());
     }
     snapshot["completed_copies"] = json!(transfers);
+    snapshot["live_available"] = json!(s.core.events.statistics_online());
+    snapshot["incremental"] = json!(!paths.is_empty());
     Ok(Json(snapshot))
+}
+
+// A partial response is a patch, never an authoritative project total.
+// Require exactly one result per requested path, including unavailable rows.
+fn valid_selection(v: &Value, id: &str, paths: &[&str]) -> bool {
+    if v["project_id"] != id || !valid_snapshot(v) {
+        return false;
+    }
+    if paths.is_empty() {
+        return true;
+    }
+    let returned = ["modules", "excluded", "unavailable"]
+        .into_iter()
+        .flat_map(|key| v[key].as_array().into_iter().flatten())
+        .filter_map(|row| row["path"].as_str())
+        .collect::<BTreeSet<_>>();
+    v["selected_programs"] == paths.len() && returned == paths.iter().copied().collect()
 }
 
 const COUNT_FIELDS: [&str; 12] = [

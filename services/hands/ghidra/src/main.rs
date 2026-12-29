@@ -281,6 +281,9 @@ impl ReadyService {
     }
 
     async fn serve(self) -> anyhow::Result<()> {
+        self.lifecycle
+            .projects
+            .start_statistics_events(&self.discovery)?;
         let discovery = DiscoveryRegistry::new(
             self.discovery,
             &self.identity,

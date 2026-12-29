@@ -148,6 +148,7 @@ impl ProviderFixture {
             return Some(value);
         }
         Self::analysis_projects(name, args)
+            .or_else(|| super::editor::reply(name, args))
             .or_else(|| super::workbench::reply(name, args))
             .or_else(|| super::workbench::write_reply(name, args))
             .or_else(|| Self::analysis_workers(name, args))

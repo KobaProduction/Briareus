@@ -113,7 +113,9 @@ pub fn write_tool() -> Tool {
                     "required":["kind","reference"],"properties":{
                         "kind":{"type":"string","enum":["manual","static","runtime_trace"]},
                         "reference":{"type":"string","description":"For traced use kind runtime_trace and a closed trace in this project, e.g. /Traces/boot#42 (snapshot 42)."}}},
-                "replace_existing_comment":{"type":"boolean","default":false}
+                "replace_existing_comment":{"type":"boolean","default":false},
+                "file_id":{"type":"string","description":"Optional program identity from read_function_evidence. Supply with revision."},
+                "revision":{"type":"string","description":"Optional revision from read_function_evidence to reject stale edits. Supply with file_id."}
             }}).as_object().unwrap().clone())
 }
 

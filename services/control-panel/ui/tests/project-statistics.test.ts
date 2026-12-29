@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { moduleRows, coverageDelta, scopeFor, validSnapshot } from "../src/pages/services/analysis/ghidra/statistics"
+import { affectedModules, StatisticsQueue } from "../src/pages/services/analysis/ghidra/statistics-events"
+import { moduleRows, coverageDelta, scopeFor, validSnapshot, patchStatistics, changedStatistics } from "../src/pages/services/analysis/ghidra/statistics"
 import { isOpenSession, programPaths, projectRefresh } from "../src/pages/services/analysis/ghidra/program-paths"
 import nativeSnapshot from "../../api/src/acceptance/statistics.json"
 import type { ProjectStatistics } from "../src/shared/api/analysis"
@@ -53,4 +54,68 @@ test("an unavailable program list preserves the workbench only for the same sess
   expect(projectRefresh(previous, {...partial, warnings:[]}).programs).toEqual([])
   expect(isOpenSession("busy")).toBe(true)
   expect(isOpenSession("available")).toBe(false)
+})
+
+test("patches replace only requested rows and use the native denominator and rounding", () => {
+  const base = fixture(2), patch = { ...fixture(4), incremental: true, snapshot_version: "patch" }
+  const other = { ...base.modules[0]!, file_id: "other", path: "/Boot/other" }
+  base.modules.push(other)
+  base.selected_programs = base.totals.programs = 2
+  for (const key of Object.keys(other.counts) as (keyof typeof other.counts)[]) {
+    if (!key.endsWith("percent")) base.totals[key]! *= 2
+  }
+  patch.modules[0]!.counts.eligible = 7
+  const next = patchStatistics(base, patch, ["/Boot/main"])!
+  expect(next.modules[1]).toBe(other)
+  expect(next.totals.covered).toBe(6)
+  expect(next.totals.eligible).toBe(15)
+  expect(next.totals.coverage_percent).toBe(40)
+  expect(next.totals.named_percent).toBe(80)
+  expect(next.snapshot_version).toBe("v")
+  expect(coverageDelta(base, next)).toBe(2)
+  expect(changedStatistics(base, next).paths).toEqual(new Set(["/Boot/main"]))
+  expect(changedStatistics(base, next).keys.has("remaining")).toBe(true)
+  expect(changedStatistics(next, next).keys.size).toBe(0)
+})
+
+test("missing, duplicate, foreign or replaced files require full reconciliation", () => {
+  const base = fixture(3)
+  const patch = { ...fixture(2), incremental: true }
+  expect(patchStatistics(base, patch, ["/Boot/other"])).toBeNull()
+  expect(patchStatistics(base, patch, ["/Boot/main", "/Boot/main"])).toBeNull()
+  expect(patchStatistics(base, { ...patch, project_id: "other" }, ["/Boot/main"])).toBeNull()
+  expect(patchStatistics(base, { ...patch, incremental: false }, ["/Boot/main"])).toBeNull()
+  patch.modules[0]!.file_id = "replacement"
+  expect(patchStatistics(base, patch, ["/Boot/main"])).toBeNull()
+})
+
+test("scope uses directory boundaries and skips exclusions and unrelated invalidations", () => {
+  const scope = scopeFor("/Boot", false, "/Boot/old")
+  const data = { project_id: "a", paths: ["/Boot/old/x", "/Boot/older/y", "/Boot2/z"] }
+  expect(affectedModules(data, "a", scope)).toEqual(["/Boot/older/y"])
+  expect(affectedModules(data, "b", scope)).toBeNull()
+  expect(affectedModules({ ...data, paths: [] }, "a", scope)).toBeNull()
+  expect(affectedModules(data, "a", { ...scope, deduplicate: true })).toBe("full")
+  expect(affectedModules({ full: true }, "a", scope)).toBe("full")
+  expect(affectedModules({ ...data, paths: ["/Boot/a\nb"] }, "a", scope)).toBe("full")
+})
+
+test("coalescing has bounded memory, trailing delay and hard deadline under continuous activity", () => {
+  const queue = new StatisticsQueue()
+  expect(queue.delay(0)).toBeNull()
+  queue.add(["/a"], 0)
+  expect(queue.delay(0)).toBe(3000)
+  queue.add(["/a", "/b"], 1999)
+  queue.add(["/c"], 4200)
+  expect(queue.delay(4200)).toBe(800)
+  queue.add(["/c"], 5300)
+  expect(queue.delay(5300)).toBe(0)
+  expect(queue.take()).toEqual(["/a", "/b", "/c"])
+  expect(queue.delay(5400)).toBeNull()
+  queue.add(Array.from({ length: 65 }, (_, i) => "/m" + i), 5400)
+  expect(queue.take()).toBe("full")
+  queue.add("full", 8000, true)
+  queue.add(["/b"], 8001)
+  expect(queue.delay(8001)).toBe(0)
+  expect(queue.take()).toBe("full")
 })

@@ -186,6 +186,7 @@ dependencies = [
  "briareus-service-catalog",
  "cap-std",
  "libc",
+ "redis",
  "reqwest 0.13.5",
  "rmcp",
  "rustix",

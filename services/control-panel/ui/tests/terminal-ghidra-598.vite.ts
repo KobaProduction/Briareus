@@ -9,5 +9,6 @@ export default defineConfig({
       fileURLToPath(new URL("./terminal-ghidra-598.fixture.html", import.meta.url)),
       fileURLToPath(new URL("./check-terminal-ghidra-598.html", import.meta.url)),
       fileURLToPath(new URL("./check-project-statistics.html", import.meta.url)),
+      fileURLToPath(new URL("./check-ghidra-editor.html", import.meta.url)),
     ] } },
 })

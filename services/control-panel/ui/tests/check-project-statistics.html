@@ -63,28 +63,152 @@ async function checkPrograms() {
   const actions = [...doc().querySelectorAll("button")].map(b=>b.textContent.trim())
   assert(actions.filter(label=>label==="Statistics").length===2 && !actions.includes("Open"),"Incorrect busy actions")
   button("Statistics").click()
+  await until(()=>text().includes("Files"),"Missing program browser")
+  button("Files").click()
   await until(()=>text().includes("Open program"),"Missing program file")
-  button("Open program").click()
+  button("same.elfOpen program").click()
   await until(()=>[...doc().querySelectorAll("select")].some(el=>el.value==="/B/same.elf"),"Opening a program did not select its path")
   button("Save program").click()
   await until(()=>fixture.selectedSave==="/B/same.elf","Save targeted the wrong module")
   const reads=fixture.programReads
   fixture.partialPrograms=true
-  button("Statistics").click()
+  button("Refresh",doc().querySelector('section[aria-label="Function coverage"]')).click()
   await until(()=>text().includes("48 / 120"),"Statistics did not refresh")
   assert(reads===fixture.programReads,"Statistics refreshed the whole project")
+  button("Files").click()
+  await until(()=>text().includes("Boot"),"Missing folder")
   button("Folder: Boot").click()
   await until(()=>text().includes("Unable to read active programs"),"Missing program warning")
-  button("Release").click()
+  button("Release", doc().querySelector('section.scroll-mt-20')).click()
   await until(()=>text().includes("Discard unsaved Ghidra"),"Lost pending save")
   result.textContent += "\nPASS program switching and pending saves"
 }
+async function checkPartial() {
+  frame.style.width = "1280px"
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=ghidra&live"
+  await new Promise(resolve => frame.addEventListener("load", resolve, {once:true}))
+  await until(() => text().includes("Fixture project"), "No partial-read project")
+  const fixture = frame.contentWindow.liveStatisticsFixture
+  fixture.busy = true
+  button("Statistics").click()
+  await until(() => text().includes("Incomplete snapshot."), "Initial partial response was hidden")
+  fixture.busy = false
+  await until(() => text().includes("36 / 120"), "Initial partial read did not recover")
+  const panel = doc().querySelector('section[aria-label="Function coverage"]')
+  const search = panel.querySelector('input[type="search"]')
+  search.value = "/Boot/program_"
+  search.dispatchEvent(new frame.contentWindow.Event("input", {bubbles:true}))
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  panel.querySelector('button[aria-label="Next page"]').click()
+  await until(() => text().includes("program_11.elf"), "Missing second page")
+  fixture.covered[10] += 3
+  fixture.covered[11] += 2
+  fixture.signal([10,11])
+  await until(() => text().includes("This session +5"), "Missing session progress")
+  const retained = () => search.isConnected && search.value === "/Boot/program_" &&
+    text().includes("program_11.elf") && !text().includes("program_0.elf") &&
+    text().includes("41 / 120") && text().includes("This session +5")
+  fixture.busy = true
+  fixture.reconnect()
+  await until(() => text().includes("Refresh failed."), "No warning on incomplete reconnect")
+  assert(retained(), "Partial response dropped complete rows, session or filters")
+  fixture.busy = false
+  await until(() => !text().includes("Refresh failed."), "Missing automatic reconciliation")
+  assert(retained(), "Restored snapshot reset session progress")
+  fixture.busy = true
+  const requests = fixture.scans.length
+  button("Refresh", panel).click()
+  await until(() => fixture.scans.length === requests + 2, "No retry on persistent busy")
+  await new Promise(resolve => setTimeout(resolve, 3300))
+  assert(fixture.scans.length === requests + 2 && retained(), "Unbounded retries or lost snapshot")
+  fixture.busy = false
+  fixture.covered[10]++
+  button("Refresh", panel).click()
+  await until(() => text().includes("This session +6"), "Recovery used the wrong baseline")
+  result.textContent += "\nPASS incomplete snapshots and progress recovery"
+}
+async function checkLive(view) {
+  frame.style.width = "1280px"
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=" + view + "&live"
+  await new Promise(resolve => frame.addEventListener("load", resolve, {once:true}))
+  await until(() => text().includes("Fixture project"), "No live project")
+  const fixture = frame.contentWindow.liveStatisticsFixture
+  const initial = fixture.listeners
+  button("Statistics").click()
+  await until(() => text().includes("36 / 120") && text().includes("Live updates"), "Missing live subscription")
+  const panel = doc().querySelector('section[aria-label="Function coverage"]')
+  const search = panel.querySelector('input[type="search"]')
+  search.value = "/Boot/program_"
+  search.dispatchEvent(new frame.contentWindow.Event("input", {bubbles:true}))
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  panel.querySelector('button[aria-label="Next page"]').click()
+  await until(() => text().includes("program_11.elf"), "Missing second page")
+  frame.contentWindow.scrollTo(0, 320)
+  const scroll = frame.contentWindow.scrollY
+  fixture.covered[10] += 2
+  fixture.covered[11]++
+  fixture.hold = true
+  fixture.signal([0], "other-project")
+  fixture.signal([])
+  for (let i=0; i<20; i++) fixture.signal([10,11,10])
+  await until(() => fixture.waiting, "Missing coalesced request")
+  assert(fixture.scans.length === 2 && fixture.scans[1].join() === "/Boot/program_10.elf,/Boot/program_11.elf", "Burst did not coalesce")
+  fixture.covered[11]++
+  fixture.signal([11])
+  fixture.hold = false
+  fixture.finish()
+  await until(() => text().includes("39 / 120"), "Wrong first merge")
+  await until(() => text().includes("40 / 120"), "Lost trailing update")
+  assert(fixture.scans.length === 3 && fixture.scans[2].length === 1 && text().includes("+4") && text().includes("+1"), "Wrong session delta")
+  assert(search.value === "/Boot/program_" && text().includes("program_11.elf") && !text().includes("program_0.elf"), "Lost search or page")
+  assert(Math.abs(scroll-frame.contentWindow.scrollY)<2, "Scroll reset")
+  fixture.signal([])
+  fixture.signal([0], "other-project")
+  await new Promise(resolve => setTimeout(resolve, 3200))
+  assert(fixture.scans.length === 3, "Polling or unrelated refresh")
+  fixture.hold=true
+  fixture.signal([10])
+  await until(() => fixture.waiting, "Missing request before disconnect")
+  fixture.availability(false)
+  fixture.hold=false
+  fixture.finish()
+  await until(() => text().includes("Live updates unavailable") && text().includes("+1"), "Stale HTTP overwrote WS state")
+  fixture.covered[10] -= 2
+  fixture.availability(true)
+  await until(() => text().includes("38 / 120"), "No full sync on reconnect")
+  assert(!fixture.scans.at(-1).length && text().includes("-2") && text().includes("+2"), "Wrong recovery delta")
+  fixture.fail = true
+  fixture.signal([11])
+  await until(() => text().includes("Refresh failed."), "No stale status")
+  assert(text().includes("38 / 120"), "Lost last valid snapshot")
+  fixture.fail = false
+  fixture.covered[11]++
+  await until(() => text().includes("39 / 120"), "Missing retry")
+  fixture.covered[11]++
+  fixture.reconnect()
+  await until(() => text().includes("40 / 120"), "Missing transport recovery")
+  assert(!fixture.scans.at(-1).length, "Transport recovery must read whole project")
+  fixture.signal([11])
+  button("Projects").click()
+  await until(() => fixture.listeners===initial, "Leaked subscription")
+  const count = fixture.scans.length
+  await new Promise(resolve => setTimeout(resolve, 3200))
+  assert(fixture.scans.length===count,"Stale request after close")
+  result.textContent += "\nPASS live updates " + view
+}
 try {
-  if (!new URLSearchParams(location.search).has("programs")) {
-    await check("ghidra")
-    await check("analyzer")
+  if (new URLSearchParams(location.search).has("partial")) {
+    await checkPartial()
+  } else if (new URLSearchParams(location.search).has("live")) {
+    await checkLive("ghidra")
+    await checkLive("analyzer")
+  } else {
+    if (!new URLSearchParams(location.search).has("programs")) {
+      await check("ghidra")
+      await check("analyzer")
+    }
+    await checkPrograms()
   }
-  await checkPrograms()
   result.textContent+="\nALL CHECKS PASSED"
 } catch(error) { result.textContent+="\nFAIL "+error.message+"\n"+text().slice(0,800) }
 </script></html>

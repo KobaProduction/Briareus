@@ -36,6 +36,7 @@ impl ProjectPool {
     ) -> Result<Self, EngineError> {
         validate_engines(&engines)?;
         let pool = Self {
+            coverage: Default::default(),
             activity: Default::default(),
             saves: Default::default(),
             schedule: Default::default(),

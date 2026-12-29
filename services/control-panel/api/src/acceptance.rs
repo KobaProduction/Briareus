@@ -236,6 +236,8 @@ async fn admin_hand_calls_files_coverage_and_realtime() {
 
 mod accounts;
 mod bootstrap;
+mod editor;
+mod editor_live;
 mod fanout;
 mod hands;
 mod provider;

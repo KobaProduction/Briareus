@@ -1,4 +1,5 @@
 //! Versioned realtime envelopes, bounded local fanout and optional Valkey fanout.
+mod statistics;
 mod valkey;
 use briareus_service_discovery_rs::DiscoveryConfig;
 use briareus_telemetry::TelemetryProviders;
@@ -79,6 +80,8 @@ pub struct Events {
     redis: Option<Arc<Valkey>>,
     namespace: Arc<str>,
     scheduler_channel: Arc<str>,
+    statistics_channel: Arc<str>,
+    statistics_online: Arc<std::sync::atomic::AtomicBool>,
     scheduler_online: Arc<std::sync::atomic::AtomicBool>,
     playwright_channel: Arc<str>,
     source: Arc<str>,
@@ -116,7 +119,7 @@ impl PlaywrightChange {
 }
 
 mod subscription;
-use subscription::{Subscription, SubscriptionKind};
+use subscription::SubscriptionKind;
 
 impl Default for Events {
     fn default() -> Self {
@@ -133,6 +136,8 @@ impl Events {
             namespace: "briareus:v1".into(),
             scheduler_channel: "briareus:v1:test:scheduler:events".into(),
             scheduler_online: Default::default(),
+            statistics_channel: "briareus:v1:ghidra:test:statistics:events".into(),
+            statistics_online: Default::default(),
             playwright_channel: "briareus:v1:playwright:test:sessions:events".into(),
             source: Uuid::new_v4().simple().to_string().into(),
             terminal_policy_lock: Arc::new(Mutex::new(())),
@@ -152,6 +157,11 @@ impl Events {
         bus.namespace = config.namespace.trim_end_matches(':').into();
         bus.scheduler_channel =
             format!("{}:{}:scheduler:events", bus.namespace, config.environment).into();
+        bus.statistics_channel = format!(
+            "{}:ghidra:{}:statistics:events",
+            bus.namespace, config.environment
+        )
+        .into();
         bus.playwright_channel = format!(
             "{}:playwright:{}:sessions:events",
             bus.namespace, config.environment
@@ -393,89 +403,6 @@ impl Events {
     pub async fn listen(self) {
         self.listen_subscriptions(SubscriptionKind::Fanout(Duration::from_secs(10)))
             .await;
-    }
-
-    async fn listen_subscriptions(self, kind: SubscriptionKind) {
-        let Some(client) = self.redis.clone() else {
-            return;
-        };
-        let mut delay = Duration::from_millis(500);
-        let mut episode = Outage::default();
-        loop {
-            let reason = self
-                .listen_subscription(&client, &mut episode, &mut delay, kind)
-                .await;
-            if matches!(kind, SubscriptionKind::Scheduler) {
-                self.scheduler_status(false).await;
-            }
-            client.failed(&mut episode, kind.label(), reason);
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(5));
-        }
-    }
-
-    async fn listen_subscription(
-        &self,
-        client: &Valkey,
-        episode: &mut Outage,
-        delay: &mut Duration,
-        kind: SubscriptionKind,
-    ) -> &'static str {
-        let sub = match client.subscribe(&kind.channel(self)).await {
-            Ok(sub) => sub,
-            Err(reason) => return reason,
-        };
-        if matches!(kind, SubscriptionKind::Scheduler) {
-            self.scheduler_status(true).await;
-        }
-        if matches!(kind, SubscriptionKind::Playwright) {
-            self.local_publish(Envelope::new(
-                "browser.sessions",
-                "reconcile",
-                serde_json::json!({}),
-            ))
-            .await;
-        }
-        self.consume_subscription(Subscription::new(sub, kind), client, episode, delay)
-            .await
-    }
-
-    async fn consume_subscription(
-        &self,
-        mut sub: Subscription,
-        client: &Valkey,
-        episode: &mut Outage,
-        delay: &mut Duration,
-    ) -> &'static str {
-        loop {
-            let message = match sub.next().await {
-                Ok(message) => message,
-                Err(reason) => return reason,
-            };
-            client.recovered(episode, sub.kind.label());
-            *delay = Duration::from_millis(500);
-            if let Some(message) = message {
-                self.receive_subscription(sub.kind, &message).await;
-            }
-        }
-    }
-
-    async fn receive_subscription(&self, kind: SubscriptionKind, message: &redis::Msg) {
-        let event = match kind {
-            SubscriptionKind::Playwright
-                if message.get_channel_name() == &*self.playwright_channel =>
-            {
-                Self::playwright_change(message.get_payload_bytes())
-            }
-            SubscriptionKind::Playwright => None,
-            SubscriptionKind::Scheduler => (message.get_channel_name() == &*self.scheduler_channel
-                && message.get_payload_bytes() == b"changed")
-                .then(|| Envelope::new("scheduler.jobs", "changed", serde_json::json!({}))),
-            SubscriptionKind::Fanout(_) => self.remote_fanout(message.get_payload_bytes()),
-        };
-        if let Some(event) = event {
-            self.local_publish(event).await;
-        }
     }
 
     fn remote_fanout(&self, bytes: &[u8]) -> Option<Envelope> {

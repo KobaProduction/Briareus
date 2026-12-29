@@ -1,6 +1,7 @@
 //! Explicit owner administration: a fixed set of typed operations, not a generic MCP proxy.
 mod analysis;
 mod analysis_statistics;
+pub(crate) use analysis_statistics::path_ok as valid_program_path;
 mod analysis_workbench;
 mod appium;
 mod browser;

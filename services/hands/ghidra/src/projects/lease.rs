@@ -182,7 +182,8 @@ impl ProjectLease<'_> {
         call: ProjectCall<'_>,
     ) -> Result<Value, EngineError> {
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
-        let result = self.worker.engine.request(call).await;
+        let guard = self.pool.coverage.watch(&self.project, &call);
+        let result = guard.run(self.worker.engine.request(call)).await;
         if result.is_ok()
             || matches!(
                 &result,
@@ -226,8 +227,9 @@ impl ProjectLease<'_> {
         self.before_job(&call).await?;
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
         let changed = autosave::mutation(&call);
-        let result = self.worker.engine.tracked_request(call, id, cancel).await;
-        let mut result = self.finalize_job_request(result, previous);
+        let guard = self.pool.coverage.watch(&self.project, &call);
+        let native = self.worker.engine.tracked_request(call, id, cancel);
+        let mut result = self.finalize_job_request(guard.run(native).await, previous);
         if changed {
             self.record_change(&mut result, true).await;
         }
@@ -292,6 +294,7 @@ impl ProjectLease<'_> {
         self.flush_changes().await?;
         let old_id = self.project.id()?;
         let result = self.dispatch_restore(&body, timeout).await;
+        self.pool.coverage.project(&old_id);
         if restore_failure_is_uncertain(&result) {
             return result;
         }

@@ -4,20 +4,22 @@ impl Session<'_> {
     pub(super) async fn read_evidence(&self, args: Args) -> Result<Value, EngineError> {
         let mut selector = confidence::read_selector(&confidence::parse_read(args)?)?;
         let native = self.dispatch(DOCUMENTATION, selector.clone()).await?;
+        let address = selector["address"].clone();
         if let Some(reference) = confidence::stored_trace_reference(&native) {
             selector.insert("trace_reference".into(), json!(reference));
             let pin = ProgramPin::resolve(&native, &mut selector)?;
             let checked = self.dispatch(DOCUMENTATION, selector).await?;
             pin.verify(&checked)?;
-            return confidence::interpret(&checked);
+            return annotated(&checked, &address);
         }
-        confidence::interpret(&native)
+        annotated(&native, &address)
     }
 
-    pub(super) async fn write_evidence(&self, args: Args) -> Result<Value, EngineError> {
+    pub(super) async fn write_evidence(&self, mut args: Args) -> Result<Value, EngineError> {
+        let expected = Revision::take(&mut args)?;
         let input = confidence::parse_write(args)?;
         let selector = Self::write_selector(&input)?;
-        self.apply_evidence(input, selector).await
+        self.apply_evidence(input, selector, expected).await
     }
 
     fn write_selector(input: &confidence::WriteInput) -> Result<Args, EngineError> {
@@ -35,24 +37,108 @@ impl Session<'_> {
         &self,
         mut input: confidence::WriteInput,
         mut selector: Args,
+        expected: Option<Revision>,
     ) -> Result<Value, EngineError> {
         let prior = self.dispatch(DOCUMENTATION, selector.clone()).await?;
         let pin = ProgramPin::resolve(&prior, &mut selector)?;
+        if let Some(revision) = expected {
+            revision.verify(&prior, &json!(input.address))?;
+        }
         input.program = pin.path.to_owned();
         let prepared = confidence::planned_write(&input, &prior)?;
-        self.dispatch(APPLY, prepared).await?;
+        let result = self.dispatch(APPLY, prepared).await?;
+        self.readback(input, selector, pin, result).await
+    }
+
+    async fn readback(
+        &self,
+        input: confidence::WriteInput,
+        selector: Args,
+        pin: ProgramPin<'_>,
+        result: Value,
+    ) -> Result<Value, EngineError> {
         let current = self
             .dispatch(DOCUMENTATION, selector)
             .await
             .map_err(|_| EngineError::OutcomeUnknown)?;
         pin.verify(&current)
             .map_err(|_| EngineError::OutcomeUnknown)?;
-        confidence::verify_write(&input, &current).map_err(|_| {
+        let mut verified = confidence::verify_write(&input, &current).map_err(|_| {
             EngineError::TransferIncomplete(
                 "Native annotation readback mismatch. Inspect the program before retrying.".into(),
             )
-        })
+        })?;
+        if let Some(autosave) = result.get("autosave") {
+            verified["autosave"] = autosave.clone();
+        }
+        Ok(verified)
     }
+}
+
+// The interactive editor may hold a draft much longer than the MCP write.
+// Compare the previous read as well as the transactional native CAS.
+struct Revision {
+    file_id: String,
+    revision: String,
+}
+
+fn stamp(native: &Value, address: &Value) -> String {
+    let source = json!([
+        native["file_id"],
+        native["source_path"],
+        address,
+        native["function_name"],
+        native["plate_comment"]
+    ]);
+    hex(&Sha256::digest(source.to_string()))
+}
+
+fn annotated(native: &Value, address: &Value) -> Result<Value, EngineError> {
+    let mut value = confidence::interpret(native)?;
+    if native["file_id"].is_string() {
+        value["file_id"] = native["file_id"].clone();
+        value["revision"] = json!(stamp(native, address));
+    }
+    Ok(value)
+}
+
+impl Revision {
+    fn take(args: &mut Args) -> Result<Option<Self>, EngineError> {
+        match (args.remove("file_id"), args.remove("revision")) {
+            (None, None) => Ok(None),
+            (Some(Value::String(file_id)), Some(Value::String(revision))) => {
+                Ok(Some(Self { file_id, revision }))
+            }
+            _ => Err(invalid("Expected both file_id and revision")),
+        }
+    }
+
+    fn verify(&self, native: &Value, address: &Value) -> Result<(), EngineError> {
+        if native["file_id"] != self.file_id || stamp(native, address) != self.revision {
+            return Err(invalid(
+                "Annotation changed since reading. Reload before editing.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn editor_rejects_an_older_note_even_when_the_name_did_not_change() {
+    let mut source =
+        json!({"file_id":"first","source_path":"/A/Foo","function_name":"f","plate_comment":"old"});
+    let address = json!("ram:1000");
+    let mut args = annotated(&source, &address)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+    let expected = Revision::take(&mut args).unwrap().unwrap();
+    expected.verify(&source, &address).unwrap();
+    assert!(expected.verify(&source, &json!("ram:2000")).is_err());
+    source["plate_comment"] = json!("new");
+    assert!(expected.verify(&source, &address).is_err());
+    assert!(Revision::take(&mut Args::from_iter([("revision".into(), json!("old"))])).is_err());
 }
 
 // A short name is resolved only on the first read. Every subsequent call uses

@@ -2,6 +2,7 @@
 mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod coverage_events;
 mod creation;
 mod idle;
 mod inventory;
@@ -131,6 +132,7 @@ struct Routes {
 
 #[derive(Clone)]
 pub struct ProjectPool {
+    coverage: coverage_events::CoverageEvents,
     pub activity: briareus_scheduler::Activity,
     pub(crate) saves: briareus_scheduler::Activity,
     pub(crate) schedule: Arc<std::sync::OnceLock<briareus_scheduler::Queue>>,
