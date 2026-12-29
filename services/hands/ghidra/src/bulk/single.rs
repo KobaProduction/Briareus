@@ -98,6 +98,7 @@ fn annotated(native: &Value, address: &Value) -> Result<Value, EngineError> {
     if native["file_id"].is_string() {
         value["file_id"] = native["file_id"].clone();
         value["revision"] = json!(stamp(native, address));
+        value["session_generation"] = native["session_generation"].clone();
     }
     Ok(value)
 }

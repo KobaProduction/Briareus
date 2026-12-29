@@ -196,6 +196,7 @@ fn native_dry_run(native: &NativeTool, properties: &mut Arguments) {
 fn native_entry(native: NativeTool, public: &str, description: &str) -> Result<Entry, EngineError> {
     let (mut properties, required) = native_fields(&native)?;
     native_dry_run(&native, &mut properties);
+    crate::mcp::editor::extend(&native.path, &mut properties);
     let mut tool = Tool::new(
         public.to_owned(),
         description.to_owned(),

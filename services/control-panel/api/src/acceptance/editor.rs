@@ -8,6 +8,10 @@ pub(super) fn reply(name: &str, args: &Value) -> Option<Value> {
     if args["project_id"] != "ghp_fixture" || args["program"] != PROGRAM {
         return None;
     }
+    program_reply(name, args)
+}
+
+fn program_reply(name: &str, args: &Value) -> Option<Value> {
     let mut expected = json!({"address":"ram:00000010"});
     let result = match name {
         "list_functions_enhanced" => return search(args),
@@ -16,6 +20,9 @@ pub(super) fn reply(name: &str, args: &Value) -> Option<Value> {
             expected["structured"] = json!(true);
             structured()
         }
+        "get_function_by_address" => json!({"file_id":"first","session_generation":"s1",
+            "program":PROGRAM,"name":"sum","signature":"legacy","prototype":"int sum(void)",
+            "address_full":"ram:00000010"}),
         "get_comment" => json!({"file_id":"first","program":PROGRAM,"address_full":"ram:00000010",
             "plate":null,"pre":" prior\nline","post":null,"repeatable":null,"eol":null}),
         "read_function_evidence" => evidence(),
@@ -36,7 +43,7 @@ fn evidence() -> Value {
 }
 
 fn structured() -> Value {
-    json!({"file_id":"first","program":PROGRAM,"name":"sum","signature":"int sum(void)",
+    json!({"file_id":"first","session_generation":"s1","program":PROGRAM,"name":"sum","signature":"int sum(void)",
         "address":"ram:00000010","pseudocode":"return lib();",
         "calls":[{"name":"lib","site":"ram:00000011","program":"/Library/program.bin",
         "kind":"external","file_id":"library","reason":"program_closed","line":1,"start":7,"end":10}],
@@ -47,11 +54,13 @@ fn structured() -> Value {
 fn search(args: &Value) -> Option<Value> {
     let expected = qualified(json!({"offset":100,"limit":101,"filter":"sum"}));
     let rows = vec![json!({"name":"sum","address":"00000010","address_full":"ram:00000010"}); 101];
-    (args == &expected).then(|| json!({"functions":rows,"program":PROGRAM,"file_id":"first"}))
+    (args == &expected).then(
+        || json!({"functions":rows,"session_generation":"s1","program":PROGRAM,"file_id":"first"}),
+    )
 }
 
 fn write_reply(name: &str, args: &Value) -> Option<Value> {
-    let expected = match name {
+    let mut expected = match name {
         "set_comment" => json!({"file_id":"first","address":"ram:00000010","type":"pre",
             "previous":" prior\nline","comment":""}),
         "rename_function" => json!({"file_id":"first","old_name":"ram:00000010",
@@ -59,6 +68,7 @@ fn write_reply(name: &str, args: &Value) -> Option<Value> {
         "annotate_function" => annotation(),
         _ => return None,
     };
+    expected["session_generation"] = json!("s1");
     (args == &qualified(expected)).then(|| {
         json!({"status":"success","readback_verified":true,
         "autosave":{"queued":true,"session_generation":"s1"}})
@@ -90,6 +100,7 @@ async fn check_search(f: &Fixture) {
     assert_eq!(list["functions"][0]["address"], "ram:00000010");
     assert_eq!(list["next_offset"], 200);
     assert_eq!(list["file_id"], "first");
+    assert_eq!(list["session_generation"], "s1");
 }
 
 #[tokio::test]
@@ -112,6 +123,7 @@ async fn editor_rejects_replaced_program_and_interior_address() {
 
 async fn check_links(f: &Fixture) {
     let code = f.get(&format!("{PROJECT}/function{TARGET}")).await;
+    check_fallback(f, &code).await;
     assert_eq!(code["calls"][0]["program"], "/Library/program.bin");
     assert!(code["calls"][0]["address"].is_null());
     assert_eq!(code["callers"][0]["kind"], "internal");
@@ -124,11 +136,23 @@ async fn check_links(f: &Fixture) {
     assert_eq!(note, evidence());
 }
 
+async fn check_fallback(f: &Fixture, code: &Value) {
+    let fallback = f
+        .get(&format!(
+            "{PROJECT}/function{TARGET}&metadata=true&file_id=first"
+        ))
+        .await;
+    assert_eq!(fallback["signature"], code["signature"]);
+    assert_eq!(fallback["session_generation"], "s1");
+    assert_eq!(fallback["file_id"], "first");
+}
+
 #[tokio::test]
 async fn editor_forwards_the_observed_revision_and_preserves_autosave() {
     let f = Fixture::start_with_gateway().await;
     for (action, mut body) in writes() {
         body["program"] = json!(PROGRAM);
+        body["session_generation"] = json!("s1");
         let result = f
             .mutate(
                 reqwest::Method::POST,
@@ -193,9 +217,11 @@ async fn reject_invalid(f: &Fixture) {
         ("program", "/folder/../name"),
         ("revision", ""),
         ("file_id", ""),
+        ("session_generation", ""),
     ] {
         let mut body = annotation();
         body["program"] = json!(PROGRAM);
+        body["session_generation"] = json!("s1");
         body[name] = json!(value);
         reject(f, &url, body).await;
     }

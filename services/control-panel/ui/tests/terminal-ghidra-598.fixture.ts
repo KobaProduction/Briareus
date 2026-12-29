@@ -125,15 +125,16 @@ if (testPrograms) {
   }
 }
 if (view === "workbench" || testPrograms) {
-  analysisApi.analysisFunctions = async () => ({functions: [], next_offset:null})
+  analysisApi.analysisFunctions = async (_, program) => ({file_id: program, session_generation: "test-session", functions: [], next_offset:null})
   analysisApi.inspectAnalysisProgram = async () => ({ functions: [] })
-  analysisApi.saveAnalysisProgram = async (_, program) => {
+  analysisApi.saveAnalysisProgram = async (_, program, identity) => {
+    if (identity.file_id !== program || identity.session_generation !== "test-session") throw Error("Missing save identity")
     fixture.selectedSave = program
-    return { queued: true, delay_seconds: 1, session_generation: "test-session" }
+    return { queued: true, delay_seconds: 1, path: program, ...identity }
   }
   analysisApi.analysisSaveStatus = async () => {
     fixture.checks++
-    return { session: "active", session_generation: fixture.session, autosave_pending: fixture.pending }
+    return { session: "active", session_generation: fixture.session, autosave_pending: fixture.pending, autosave_status: fixture.pending ? "pending" : "idle" }
   }
 }
 if (view === "settings") {
@@ -166,7 +167,7 @@ if (new URLSearchParams(location.search).has("live")) {
   const { liveStatisticsFixture } = await import("./ghidra-live-statistics.fixture")
   liveStatisticsFixture()
 }
-const workbench = () => h(GhidraProgramWorkbench, { projectId: "fixture-project", programs: ["test.elf"] })
+const workbench = () => h(GhidraProgramWorkbench, { projectId: "fixture-project", sessionGeneration: "test-session", programs: ["/test.elf"] })
 const component = view === "workbench" ? workbench : view === "terminal" ? ServerTerminalPage : view === "settings" ? GhidraSettings : view === "analyzer" ? AnalyzerGPage : GhidraProjects
 const { navigation } = await import("@/shared/navigation/router")
 const guardTest = new URLSearchParams(location.search).has("navigation")

@@ -4,6 +4,8 @@ use super::super::{analysis_statistics::path_ok, object};
 use super::*;
 use serde::Serialize;
 
+mod views;
+
 pub(super) fn routes() -> Router<AdminState> {
     Router::new()
         .route(
@@ -33,7 +35,7 @@ fn annotation_routes() -> Router<AdminState> {
         )
 }
 
-fn program(id: &str, path: &str) -> Result<(), ApiError> {
+pub(super) fn program(id: &str, path: &str) -> Result<(), ApiError> {
     valid_id(id)?;
     if !path_ok(path) {
         return Err(ApiError::validation("Exact program path required"));
@@ -92,33 +94,14 @@ async fn functions(
         .hands
         .call("ghidra", "list_functions_enhanced", args)
         .await?;
-    page(data, &query.program, query.offset).map(Json)
-}
-
-fn page(mut data: Value, path: &str, offset: u32) -> Result<Value, ApiError> {
-    if data["program"] != path || !string(&data["file_id"]) {
-        return Err(ApiError::provider());
-    }
-    let file_id = data["file_id"].clone();
-    qualify_addresses(&mut data)?;
-    let rows = data["functions"]
-        .as_array_mut()
-        .ok_or_else(ApiError::provider)?;
-    let next = (rows.len() > 100).then_some(offset + 100);
-    rows.truncate(100);
-    for row in rows.iter_mut() {
-        if !row["name"].is_string() || !row["address"].as_str().is_some_and(address_ok) {
-            return Err(ApiError::provider());
-        }
-        row["is_thunk"] = json!(row["isThunk"] == true);
-        row["is_external"] = json!(row["isExternal"] == true);
-    }
-    Ok(json!({"file_id":file_id,"functions":rows,"next_offset":next}))
+    views::page(data, &query.program, query.offset).map(Json)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
+    #[serde(default)]
+    metadata: bool,
     file_id: Option<String>,
     program: String,
     address: String,
@@ -166,19 +149,16 @@ async fn function(
     Query(target): Query<Target>,
 ) -> Result<Json<Value>, ApiError> {
     let mut args = target.args(&id)?;
-    args["structured"] = json!(true);
-    let mut view = object(s.hands.call("ghidra", "decompile_function", args).await?)?;
-    target.verify(&view)?;
-    verify_address(&target.address, &view["address"])?;
-    if !["name", "signature", "pseudocode"]
-        .iter()
-        .all(|k| view[*k].is_string())
-    {
-        return Err(ApiError::provider());
+    if target.metadata {
+        let data = s
+            .hands
+            .call("ghidra", "get_function_by_address", args)
+            .await?;
+        return views::metadata(&target, data);
     }
-    validate_links(&mut view, "calls")?;
-    validate_links(&mut view, "callers")?;
-    Ok(Json(view))
+    args["structured"] = json!(true);
+    let view = object(s.hands.call("ghidra", "decompile_function", args).await?)?;
+    views::decompiled(&target, view)
 }
 
 fn verify_address(expected: &str, actual: &Value) -> Result<(), ApiError> {
@@ -207,41 +187,6 @@ fn normalize(offset: &str) -> Option<u64> {
         .or_else(|| offset.strip_prefix("0X"))
         .unwrap_or(offset);
     u64::from_str_radix(hex, 16).ok()
-}
-
-fn validate_links(view: &mut Value, key: &str) -> Result<(), ApiError> {
-    if !view[format!("{key}_truncated")].is_boolean() {
-        return Err(ApiError::provider());
-    }
-    for link in view[key].as_array_mut().ok_or_else(ApiError::provider)? {
-        if key == "callers" && link["kind"].is_null() {
-            link["kind"] = json!("internal");
-        }
-        if !valid_link(link) {
-            return Err(ApiError::provider());
-        }
-    }
-    Ok(())
-}
-
-fn identified(link: &Value) -> bool {
-    let navigable = !link["address"].is_null() || link["reason"] == "program_closed";
-    !navigable || (string(&link["file_id"]) && string(&link["program"]))
-}
-
-fn valid_link(link: &Value) -> bool {
-    let valid_path = link["program"].is_null() || link["program"].as_str().is_some_and(path_ok);
-    let valid_address =
-        link["address"].is_null() || link["address"].as_str().is_some_and(address_ok);
-    valid_path
-        && valid_address
-        && identified(link)
-        && link["name"].is_string()
-        && link["site"].is_string()
-        && matches!(
-            link["kind"].as_str(),
-            Some("internal" | "external" | "indirect" | "unresolved")
-        )
 }
 
 const TYPES: &[&str] = &["plate", "pre", "post", "eol", "repeatable"];
@@ -294,6 +239,7 @@ async fn evidence(
 struct Comment {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     r#type: String,
     previous: String,
@@ -336,6 +282,7 @@ struct Evidence {
 struct Annotation {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     revision: String,
     expected_native_name: String,
@@ -370,6 +317,7 @@ struct Rename {
     program: String,
     address: String,
     file_id: String,
+    session_generation: String,
     old_name: String,
     new_name: String,
 }
@@ -383,7 +331,7 @@ async fn rename(
     check_text(&p.file_id, 512, "Invalid file ID")?;
     check_text(&p.old_name, 512, "Invalid current name")?;
     check_text(&p.new_name, 255, "Invalid new name")?;
-    let args = json!({"program":p.program, "file_id":p.file_id, "old_name":p.address,
+    let args = json!({"program":p.program, "file_id":p.file_id, "old_name":p.address,"session_generation":p.session_generation,
         "expected_name":p.old_name, "new_name":p.new_name});
     edit(
         &s,
@@ -452,6 +400,11 @@ pub(super) async fn edit(
     mut args: Value,
     event: &'static str,
 ) -> Result<Json<Value>, ApiError> {
+    check_text(
+        args["session_generation"].as_str().unwrap_or_default(),
+        512,
+        "Invalid session generation",
+    )?;
     args["project_id"] = json!(id);
     let location = json!({"project_id":id,"program":args["program"],"file_id":args["file_id"]});
     let result = s.hands.call("ghidra", tool, args).await;

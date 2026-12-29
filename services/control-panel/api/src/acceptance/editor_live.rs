@@ -91,11 +91,12 @@ async fn reject_stale_symbols(f: &Fixture, api: &str, view: &Value) {
         args["program"] = json!(BOOT);
         args["file_id"] = json!("replaced-file");
         args["address"] = json!(MAIN);
+        args["session_generation"] = view["session_generation"].clone();
         f.mutate(reqwest::Method::POST, &path, args, StatusCode::CONFLICT)
             .await;
     }
     let path = format!("{api}/function/variable/rename");
-    let missing = json!({"file_id":view["file_id"],"program":BOOT,"address":MAIN,
+    let missing = json!({"file_id":view["file_id"],"session_generation":view["session_generation"],"program":BOOT,"address":MAIN,
         "old_name":"no_such_variable","new_name":"renamed"});
     f.mutate(reqwest::Method::POST, &path, missing, StatusCode::CONFLICT)
         .await;
@@ -106,11 +107,11 @@ fn symbol_cases() -> [(&'static str, Value); 4] {
         ("label", json!({"name":"ExampleLabel"})),
         (
             "function/prototype",
-            json!({"prototype":"void CollectReadings(void)"}),
+            json!({"prototype":"void CollectReadings(void)","expected_prototype":"int CollectReadings(void)"}),
         ),
         (
             "function/variable",
-            json!({"variable_name":"v","new_type":"int"}),
+            json!({"variable_name":"v","new_type":"int","expected_type":"short"}),
         ),
         (
             "function/variable/rename",
@@ -124,7 +125,7 @@ async fn comment(f: &Fixture, api: &str, view: &Value) {
     let read = format!("{path}?program={BOOT}&address={MAIN}");
     let old = f.get(&read).await;
     assert_eq!(old["file_id"], view["file_id"]);
-    let change = json!({"file_id":view["file_id"],"program":BOOT,"address":MAIN,
+    let change = json!({"file_id":view["file_id"],"session_generation":view["session_generation"],"program":BOOT,"address":MAIN,
         "type":"pre","comment":"screen\nreading","previous":old["pre"].as_str().unwrap_or("")});
     write(f, &path, change.clone()).await;
     f.mutate(reqwest::Method::POST, &path, change, StatusCode::CONFLICT)
@@ -134,7 +135,7 @@ async fn comment(f: &Fixture, api: &str, view: &Value) {
 }
 
 async fn rename(f: &Fixture, api: &str, view: &Value) {
-    let body = json!({"file_id":view["file_id"],"program":BOOT,"address":MAIN,
+    let body = json!({"file_id":view["file_id"],"session_generation":view["session_generation"],"program":BOOT,"address":MAIN,
         "old_name":view["name"],"new_name":"CollectSensorReadings"});
     let path = format!("{api}/function/rename-at");
     write(f, &path, body.clone()).await;
@@ -149,7 +150,7 @@ async fn annotate(f: &Fixture, api: &str) {
     let read = format!("{path}?program={BOOT}&address={MAIN}");
     let note = f.get(&read).await;
     assert_eq!(note["raw_name"], "CollectSensorReadings");
-    let change = json!({"file_id":note["file_id"],"program":BOOT,"address":MAIN,
+    let change = json!({"file_id":note["file_id"],"session_generation":note["session_generation"],"program":BOOT,"address":MAIN,
         "revision":note["revision"],"name":"read_sensor_pair","description":"Read the sensor twice.",
         "expected_native_name":note["raw_name"],"confidence":"hypothesis",
         "evidence":{"kind":"manual","reference":"fixture"},"replace_existing_comment":false});
@@ -162,7 +163,7 @@ async fn annotate(f: &Fixture, api: &str) {
     assert_ne!(updated["revision"], note["revision"]);
 }
 
-async fn protect_evidence(f: &Fixture, api: &str) {
+async fn protect_evidence(f: &Fixture, api: &str, view: &Value) {
     let path = format!("{api}/function/comments");
     let now = f
         .get(&format!("{path}?program={BOOT}&address={MAIN}"))
@@ -173,7 +174,7 @@ async fn protect_evidence(f: &Fixture, api: &str) {
             .unwrap()
             .starts_with("BRIAREUS_EVIDENCE_V1:")
     );
-    let change = json!({"file_id":now["file_id"],"program":BOOT,"address":MAIN,
+    let change = json!({"file_id":now["file_id"],"session_generation":view["session_generation"],"program":BOOT,"address":MAIN,
         "type":"plate","comment":"","previous":now["plate"]});
     f.mutate(reqwest::Method::POST, &path, change, StatusCode::CONFLICT)
         .await;
@@ -205,9 +206,23 @@ async fn authenticated_editor_against_disposable_ghidra() {
     comment(&f, &api, &view).await;
     rename(&f, &api, &view).await;
     annotate(&f, &api).await;
-    protect_evidence(&f, &api).await;
-    write(&f, &format!("{api}/save"), json!({"program":BOOT})).await;
+    protect_evidence(&f, &api, &view).await;
+    verify_save(&f, &api, &view).await;
     write(&f, &format!("{project}/release"), json!({})).await;
     verify_after_reopen(&f, &project, &api).await;
     f.db.close().await;
+}
+
+async fn verify_save(f: &Fixture, api: &str, view: &Value) {
+    let save = json!({"program":BOOT,"file_id":view["file_id"],"session_generation":view["session_generation"]});
+    write(f, &format!("{api}/save"), save.clone()).await;
+    let mut stale = save;
+    stale["session_generation"] = json!("another-session");
+    f.mutate(
+        reqwest::Method::POST,
+        &format!("{api}/save"),
+        stale,
+        StatusCode::CONFLICT,
+    )
+    .await;
 }

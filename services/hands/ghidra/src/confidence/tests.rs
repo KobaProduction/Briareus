@@ -42,6 +42,8 @@ fn traced_fixture() -> (WriteInput, Value) {
             "program_sha256":"a".repeat(64),"mapped_pc":"1001","runtime_pc":"4001","bytes":"c3","thread_key":"1","event_time_ms":"123"});
     let plan = planned_write(&input, &read).unwrap();
     let body: Value = serde_json::from_str(plan["json_body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["trace_reference"], input.evidence.reference);
+    assert_eq!(body["trace_proof"], read["trace_proof"]);
     read["function_name"] = body["function_name"].clone();
     read["plate_comment"] = body["plate_comment"].clone();
     (input, read)

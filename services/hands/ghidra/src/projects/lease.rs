@@ -156,11 +156,17 @@ impl ProjectLease<'_> {
         *self.state != Slot::Uncertain
     }
 
+    // A restore can leave the worker confirmed idle before its transfer cleanup.
+    fn require_confirmed(&self) -> Result<(), EngineError> {
+        self.confirmed()
+            .then_some(())
+            .ok_or(EngineError::OutcomeUnknown)
+    }
+
     pub(crate) async fn request(&mut self, call: ProjectCall<'_>) -> Result<Value, EngineError> {
-        if !self.confirmed() {
-            return Err(EngineError::OutcomeUnknown);
-        }
-        if let Some(queued) = self.prepare_call(&call).await? {
+        self.require_confirmed()?;
+        let delay = self.pool.autosave_delay();
+        if let Some(queued) = self.prepare_call(&call, delay).await? {
             return Ok(queued);
         }
         let changed = autosave::mutation(&call);
@@ -169,7 +175,7 @@ impl ProjectLease<'_> {
         let pending =
             path != crate::bulk::BATCH || result.as_ref().is_ok_and(autosave::pending_batch_change);
         if changed && pending {
-            self.record_change(&mut result, false).await;
+            self.record_change(&mut result, false, delay).await;
         }
         if let Ok(value) = &result {
             self.reconcile_save(path, selector, value).await?;
@@ -220,18 +226,17 @@ impl ProjectLease<'_> {
         id: uuid::Uuid,
         cancel: Option<&mut tokio::sync::watch::Receiver<bool>>,
     ) -> Result<Value, EngineError> {
-        if !matches!(*self.state, Slot::Active(_)) {
-            return Err(EngineError::OutcomeUnknown);
-        }
+        self.require_active()?;
         let call = autosave::job_call(request);
-        self.before_job(&call).await?;
+        let delay = self.pool.autosave_delay();
+        self.before_job(&call, delay).await?;
         let previous = std::mem::replace(&mut *self.state, Slot::Uncertain);
         let changed = autosave::mutation(&call);
         let guard = self.pool.coverage.watch(&self.project, &call);
         let native = self.worker.engine.tracked_request(call, id, cancel);
         let mut result = self.finalize_job_request(guard.run(native).await, previous);
         if changed {
-            self.record_change(&mut result, true).await;
+            self.record_change(&mut result, true, delay).await;
         }
         if let Ok(value) = &result {
             self.reconcile_save(&request.path, request.query.get("program"), value)
@@ -256,7 +261,7 @@ impl ProjectLease<'_> {
         .await
     }
 
-    fn require_active_restore(&self) -> Result<(), EngineError> {
+    fn require_active(&self) -> Result<(), EngineError> {
         if !matches!(*self.state, Slot::Active(_)) {
             return Err(EngineError::OutcomeUnknown);
         }
@@ -287,7 +292,7 @@ impl ProjectLease<'_> {
         body: Arguments,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
-        self.require_active_restore()?;
+        self.require_active()?;
         if let Some(parent) = body.get("parent_dir").and_then(Value::as_str) {
             crate::project_storage::check_parent(std::path::Path::new(parent))?;
         }

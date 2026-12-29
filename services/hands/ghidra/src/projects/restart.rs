@@ -37,19 +37,21 @@ impl ProjectPool {
             .with_state((self.clone(), supervisor, jobs))
     }
 
-    pub(super) async fn check_assignment(
+    async fn restart_project(
         &self,
-        expected: &Restart,
-        worker: &Worker,
+        index: usize,
+        expected: Option<&Restart>,
         session: &str,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Option<String>, EngineError> {
+        let worker = &self.workers[index];
         let routes = self.routes.lock().await;
         let id = routes
             .assignments
             .iter()
-            .find_map(|(id, index)| (*index == expected.worker_index).then_some(id));
-        if expected.project_id.as_ref() != id
-            || worker.assignment_token(session) != expected.assignment_token
+            .find_map(|(id, slot)| (*slot == index).then_some(id));
+        if let Some(expected) = expected
+            && (expected.project_id.as_ref() != id
+                || worker.assignment_token(session) != expected.assignment_token)
         {
             return Err(EngineError::CallerRejected(
                 "Worker assignment changed; reload before restarting".into(),
@@ -58,7 +60,7 @@ impl ProjectPool {
         if worker.queued.load(Ordering::Acquire) > 0 {
             return Err(busy());
         }
-        Ok(())
+        Ok(id.cloned())
     }
 }
 
@@ -77,7 +79,7 @@ async fn restart(
         timeout: Duration::from_secs(30),
     };
     let value = pool
-        .control_checked(spec, Some((&input, jobs.as_ref())))
+        .control_checked(spec, Some(&input), jobs.as_ref())
         .await
         .map_err(policy::status)?;
     if let Some(jobs) = jobs {
@@ -89,23 +91,21 @@ async fn restart(
 impl ProjectPool {
     pub(super) async fn reserve_restart(
         &self,
-        expected: Option<(&Restart, Option<&Jobs>)>,
-        worker: &Worker,
+        index: usize,
+        expected: Option<&Restart>,
+        jobs: Option<&Jobs>,
         state: &Slot,
     ) -> Result<Option<crate::jobs::CloseReservation>, EngineError> {
-        let Some((request, jobs)) = expected else {
-            return Ok(None);
-        };
         let phase = match state {
             Slot::Active(_) => "active",
             Slot::Idle => "idle",
             Slot::Uncertain | Slot::IdleUnavailable => "uncertain",
         };
-        self.check_assignment(request, worker, phase).await?;
-        let (Some(jobs), Some(project)) = (jobs, &request.project_id) else {
+        let project = self.restart_project(index, expected, phase).await?;
+        let (Some(jobs), Some(project)) = (jobs, project) else {
             return Ok(None);
         };
-        jobs.reserve_close(project, phase == "uncertain")?
+        jobs.reserve_close(&project, phase == "uncertain")?
             .map(Some)
             .ok_or_else(busy)
     }

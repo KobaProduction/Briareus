@@ -17,11 +17,18 @@ pub struct Schedule {
 
 impl Schedule {
     pub async fn shutdown(self) {
+        self.shutdown_until(tokio::time::Instant::now() + Duration::from_secs(165))
+            .await;
+    }
+
+    pub async fn shutdown_until(self, deadline: tokio::time::Instant) {
         self.policy.abort();
         self.feed.abort();
         self.saves.abort();
         let _ = tokio::join!(self.feed, self.saves, self.policy);
-        self.worker.shutdown(Duration::from_secs(5)).await;
+        self.worker
+            .shutdown(deadline.saturating_duration_since(tokio::time::Instant::now()))
+            .await;
     }
 }
 

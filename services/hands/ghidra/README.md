@@ -34,9 +34,13 @@ calculation. Analyzer-G maps the same operations to its selected vocabulary.
 The Java provider exposes three private transport descriptors. Only the
 Ghidra Hand calls them. The public catalog requires support for paged
 snapshots and conditionally applied slices before enabling batch writes.
-Each slice compares prior receipts before changing anything. Native
-transactions verify both name and comment. A final save records the UUID,
-request digest and applied indices in the program's Briareus options.
+Each slice compares both attempted and applied indices before changing
+anything. After an interrupted batch, a prior conflict remains rejected
+under the same UUID. Review the current annotation before submitting a
+new request. Native transactions verify both name and comment, and check
+the entire saved event proof again for traced edits. A final save records
+the UUID, request digest and per-item decisions in the program's Briareus
+options. A completed retry verifies the saved rows without saving again.
 Between slices of up to 16 edits the worker is available to other calls.
 Autosave can recover pending edits between slices when enabled.
 
@@ -170,8 +174,19 @@ save to finish before assuming the edits are on disk. Repeated requests
 extend the quiet period. Check `autosave_status`, `autosave_pending` and
 `session_generation` in project session info. A failed or cancelled save
 can leave unsaved changes. An old timer cannot restore in-memory edits after
-a Java process exits. Disabling autosave drains pending changes and restores
-immediate manual saves. Managed save and reopen checks remain synchronous.
+a Java process exits. Disabling autosave drains pending changes, including
+edits dispatched under the prior policy, and restores immediate manual
+saves. Disabling a worker with an open project first saves pending changes,
+even if the project stays open. A failed save prevents disabling the worker.
+Managed save and reopen checks remain synchronous.
+
+Editor reads return the current project `session_generation`. Pass it on
+guarded edits and keep the returned `autosave.session_generation` even with
+autosave disabled. To save that edit use `save_program` with that generation,
+the exact program path and its `file_id`. The Hand checks the open file
+and generation under the project lease. After a reopen, reload before
+editing or saving. An older client can still request an unguarded save by
+program alone.
 
 A closed project can be renamed while a different project is processing a
 command. Rename still needs an idle worker and rejects conflicting paths
@@ -766,9 +781,11 @@ recovery. No background health polling is introduced.
 
 On SIGTERM or Ctrl+C the router stops accepting new jobs and asks project
 analysis to stop at the next checkpoint. Other managed jobs continue without
-a cancellation request. After HTTP and idle release stop, the router waits
-up to 120 seconds in total for executors to persist their final receipts.
-It then saves and closes confirmed unleased sessions. A timeout does not
+a cancellation request. The 165-second shutdown budget starts at the
+signal. HTTP gets up to 15 seconds to drain. Discovery stops in parallel
+with in-flight scheduled saves, idle release and a managed job drain of
+up to 90 seconds. The router reserves the last 65 seconds for saving and
+closing confirmed unleased sessions. A timeout does not
 confirm native termination. Busy or uncertain sessions remain protected.
 Compose allows three minutes for the entire shutdown. A forced stop can
 still require recovery.

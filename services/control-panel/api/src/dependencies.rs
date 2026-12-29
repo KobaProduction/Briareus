@@ -333,6 +333,7 @@ impl Backend {
     }
 }
 const EDIT_TOOLS: &[&str] = &[
+    "save_program",
     "set_comment",
     "rename_function",
     "annotate_function",

@@ -95,6 +95,14 @@ Valkey and OIDC issuer fixtures. Assertions check the current public/private
 HTTP, identity, MCP and streaming contracts directly. No real account tokens or
 production services are accessed. Rust tests and Clippy run without Docker.
 
+For the Ghidra project workbench, the Gateway allows 190 seconds for API
+response headers on the enumerated editor reads, program writes and project
+open/release operations, as well as worker enablement, heap updates and hard
+stops that may need to flush pending changes. This includes the API's 180-second
+Hand timeout and a margin for the response. Reading project details allows
+550 seconds for three sequential Hand calls to inspect the session, list
+files and list open programs. Other project routes keep their normal limit.
+
 ## Observability
 
 Gateway uses the shared native OTLP/HTTP exporters with the existing

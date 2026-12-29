@@ -236,3 +236,87 @@ async fn scheduler_pg_unconfirmed_autosave() {
     schedule.shutdown().await;
     server.abort();
 }
+
+async fn disable_after_dispatch(gate: Arc<SaveBarrier>, settings: &SessionSettings) {
+    timeout(Duration::from_secs(2), gate.started.notified())
+        .await
+        .unwrap();
+    let mut policy = settings.policy().unwrap();
+    policy.autosave_enabled = false;
+    settings.update(0., Some((1, policy))).unwrap();
+    gate.resume.notify_one();
+}
+
+async fn disable_in_flight(
+    pool: &ProjectPool,
+    id: &str,
+    state: &Fixture,
+    settings: &SessionSettings,
+) {
+    let gate = Arc::new(SaveBarrier::default());
+    *state.paused_edit.lock().await = Some(gate.clone());
+    let change = send(pool, id, "/set_comment");
+    let disable = disable_after_dispatch(gate, settings);
+    let (reply, ()) = tokio::join!(change, disable);
+    assert_eq!(reply["autosave"]["queued"], true);
+    wait_save(pool, id).await;
+    assert_eq!(state.saves.load(Ordering::SeqCst), 1);
+    let next = send(pool, id, "/set_comment").await;
+    assert_eq!(next["autosave"]["enabled"], false);
+    assert_eq!(
+        next["autosave"]["session_generation"],
+        reply["autosave"]["session_generation"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL and Valkey"]
+async fn scheduler_pg_disable_during_edit() {
+    super::scheduler::assert_test_database();
+    let (dir, state, pool, server) = setup(false).await;
+    let settings = SessionSettings::open(dir.path(), 0.).unwrap();
+    let schedule = start(&pool, &settings).await;
+    configure(&pool, &schedule).await;
+    let project = pool.create_project("drain", "").await.unwrap();
+    let id = project["project_id"].as_str().unwrap();
+    disable_in_flight(&pool, id, &state, &settings).await;
+    schedule.shutdown().await;
+    server.abort();
+}
+
+async fn delayed_shutdown(schedule: scheduling::Schedule, gate: Arc<SaveBarrier>) {
+    timeout(Duration::from_secs(8), gate.started.notified())
+        .await
+        .unwrap();
+    let mut shutdown = tokio::spawn(schedule.shutdown());
+    assert!(
+        timeout(Duration::from_millis(5250), &mut shutdown)
+            .await
+            .is_err()
+    );
+    gate.resume.notify_one();
+    timeout(Duration::from_secs(4), shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL and Valkey"]
+async fn scheduler_pg_shutdown_waits_for_native_save() {
+    super::scheduler::assert_test_database();
+    let (dir, state, pool, server) = setup(false).await;
+    let settings = SessionSettings::open(dir.path(), 0.).unwrap();
+    let schedule = start(&pool, &settings).await;
+    configure(&pool, &schedule).await;
+    let project = pool.create_project("shutdown", "").await.unwrap();
+    let id = project["project_id"].as_str().unwrap();
+    let gate = Arc::new(SaveBarrier::default());
+    *state.paused_save.lock().await = Some(gate.clone());
+    send(&pool, id, "/set_comment").await;
+    delayed_shutdown(schedule, gate).await;
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    assert_eq!(state.saves.load(Ordering::SeqCst), 1);
+    pool.close_project(id).await.unwrap();
+    server.abort();
+}

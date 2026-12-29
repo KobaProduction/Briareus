@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref, watch } from "vue"
-import { analysisApi } from "@/shared/api/analysis"
+import { analysisApi, type ProgramIdentity } from "@/shared/api/analysis"
 import { eventBus } from "@/shared/events/bus"
 
 type Receipt = { session_generation: string; delay_seconds: number }
@@ -14,7 +14,7 @@ function isReceipt(value: unknown): value is Receipt {
 // Each confirmed project-wide save includes the open programs of this session.
 // A later edit invalidates any in-flight status read.
 export function useProgramSaves(project: () => string, unconfirmed: () => void) {
-  const dirtyPrograms = ref(new Set<string>())
+  const dirtyPrograms = ref(new Map<string, ProgramIdentity>())
   const pending = ref(new Set<string>())
   let timer: ReturnType<typeof setTimeout> | undefined
   let revision = 0
@@ -32,8 +32,8 @@ export function useProgramSaves(project: () => string, unconfirmed: () => void) 
     stop()
     const version = revision
     const id = project()
-    const edits = new Set(dirtyPrograms.value)
-    pending.value = edits
+    const edits = [...dirtyPrograms.value].filter(([,target]) => target.session_generation === receipt.session_generation)
+    pending.value = new Set(edits.map(([path]) => path))
     let checking = false
     let rerun = false
     async function check() {
@@ -47,8 +47,8 @@ export function useProgramSaves(project: () => string, unconfirmed: () => void) 
       if (same && (result.autosave_status === "cancelled" || result.autosave_status === "failed")) {
         stop()
         unconfirmed()
-      } else if (same && result.autosave_pending === false) {
-        for (const program of edits) dirtyPrograms.value.delete(program)
+      } else if (same && result.autosave_pending === false && result.autosave_status === "idle") {
+        for (const [program, target] of edits) confirmed(program, target)
         stop()
       } else if (result && !same) {
         stop()
@@ -65,14 +65,24 @@ export function useProgramSaves(project: () => string, unconfirmed: () => void) 
     timer = setTimeout(recheck, receipt.delay_seconds * 1000 + 500)
   }
 
-  function edited(program: string, receipt: unknown) {
+  function confirmed(program: string, target: ProgramIdentity) {
+    const current = dirtyPrograms.value.get(program)
+    if (current?.file_id !== target.file_id || current.session_generation !== target.session_generation) return
+    dirtyPrograms.value.delete(program)
+    pending.value.delete(program)
+    if (!pending.value.size) stop()
+  }
+
+  function edited(program: string, target: ProgramIdentity, receipt: unknown) {
     if (disposed) return
-    dirtyPrograms.value.add(program)
-    if (isReceipt(receipt)) {
-      if ("queued" in receipt && receipt.queued === false) unconfirmed()
+    dirtyPrograms.value.set(program, { ...target })
+    if (isReceipt(receipt) && receipt.session_generation === target.session_generation
+      && "queued" in receipt && receipt.queued === true) {
       observe(receipt)
+    } else {
+      stop()
+      if (!receipt || typeof receipt !== "object" || !("enabled" in receipt) || receipt.enabled !== false) unconfirmed()
     }
-    else stop()
   }
 
   watch(project, () => { stop(); dirtyPrograms.value.clear() })
@@ -90,5 +100,5 @@ export function useProgramSaves(project: () => string, unconfirmed: () => void) 
     window.removeEventListener("focus", resume)
     document.removeEventListener("visibilitychange", resume)
   })
-  return { dirtyPrograms, pending, edited }
+  return { dirtyPrograms, pending, edited, confirmed }
 }

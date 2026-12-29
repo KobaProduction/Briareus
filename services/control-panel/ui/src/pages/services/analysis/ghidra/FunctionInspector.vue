@@ -100,7 +100,7 @@ function annotate() {
   const a = annotation.value
   if (!a || !valid.value) return
   const input = {
-    address: fn.address, file_id: fn.file_id, revision: a.revision, expected_native_name: a.raw_name,
+    address: fn.address, file_id: fn.file_id, session_generation: fn.session_generation, revision: a.revision, expected_native_name: a.raw_name,
     name: name.value.trim(), description: description.value.trim(), confidence: confidence.value,
     evidence: { kind: kind.value, reference: reference.value.trim() }, replace_existing_comment: replace.value,
   }
@@ -108,7 +108,7 @@ function annotate() {
 }
 async function saveNote() {
   if (!comments.value || !changed(type.value) || (type.value === "plate" && protectedHeader.value)) return
-  const input = { address: site.value, file_id: fn.file_id, previous: visibleNote(type.value), type: type.value, comment: note.value }
+  const input = { address: site.value, file_id: fn.file_id, session_generation: fn.session_generation, previous: visibleNote(type.value), type: type.value, comment: note.value }
   if (!input.comment && !await requestConfirmation(t("ghEditor.delete"))) return
   emit("mutation", () => analysisApi.setAnalysisComment(project, fn.program, input))
 }

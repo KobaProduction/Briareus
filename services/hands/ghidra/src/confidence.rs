@@ -114,7 +114,7 @@ pub fn write_tool() -> Tool {
                         "kind":{"type":"string","enum":["manual","static","runtime_trace"]},
                         "reference":{"type":"string","description":"For traced use kind runtime_trace and a closed trace in this project, e.g. /Traces/boot#42 (snapshot 42)."}}},
                 "replace_existing_comment":{"type":"boolean","default":false},
-                "file_id":{"type":"string","description":"Optional program identity from read_function_evidence. Supply with revision."},
+                "session_generation":{"type":"string"},"file_id":{"type":"string","description":"Optional program identity from read_function_evidence. Supply with revision."},
                 "revision":{"type":"string","description":"Optional revision from read_function_evidence to reject stale edits. Supply with file_id."}
             }}).as_object().unwrap().clone())
 }
@@ -432,14 +432,22 @@ fn annotation_payload(
             "Combined evidence and original comment exceed native limits",
         ));
     }
-    let body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment,
+    let mut body = json!({"target_address":input.address,"function_name":name,"plate_comment":comment,
         "expected_native_name":input.expected_native_name,"previous":previous["plate_comment"],
         "file_id":previous["file_id"],"source_path":previous["source_path"]});
+    attach_proof(&mut body, markup);
     Ok(Map::from_iter([
         ("project_id".into(), json!(input.project_id)),
         ("program".into(), json!(input.program)),
         ("json_body".into(), json!(body.to_string())),
     ]))
+}
+
+fn attach_proof(body: &mut Value, markup: &Markup) {
+    if let Some(proof) = &markup.trace_proof {
+        body["trace_reference"] = json!(markup.evidence.reference);
+        body["trace_proof"] = proof.clone();
+    }
 }
 
 pub fn verify_write(input: &WriteInput, native: &Value) -> Result<Value, EngineError> {

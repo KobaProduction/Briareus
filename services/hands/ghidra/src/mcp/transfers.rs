@@ -163,13 +163,16 @@ impl Ghidra {
     ) -> Result<Value, EngineError> {
         let value = self
             .projects
-            .control_worker(crate::projects::WorkerControl {
-                supervisor,
-                index,
-                action: command.action,
-                heap: command.heap,
-                timeout: command.timeout,
-            })
+            .control_worker(
+                crate::projects::WorkerControl {
+                    supervisor,
+                    index,
+                    action: command.action,
+                    heap: command.heap,
+                    timeout: command.timeout,
+                },
+                self.jobs.as_ref(),
+            )
             .await?;
         if let Some(jobs) = &self.jobs {
             jobs.reconcile_worker(index)?;

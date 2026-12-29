@@ -1,6 +1,7 @@
 //! Native Ghidra composition root; Gateway remains the public authorization owner.
 mod config;
 mod owners;
+mod shutdown;
 use owners::{OwnerServices, recover_if_requested, validate_runtime};
 
 use std::{sync::Arc, time::Duration};
@@ -181,26 +182,25 @@ impl IdleLifecycle {
         })
     }
 
-    async fn stop_idle_task(idle_task: Option<tokio::task::JoinHandle<()>>) {
+    async fn stop_idle_task(
+        idle_task: Option<tokio::task::JoinHandle<()>>,
+        deadline: tokio::time::Instant,
+    ) {
         if let Some(mut task) = idle_task
-            && tokio::time::timeout(Duration::from_secs(5), &mut task)
-                .await
-                .is_err()
+            && tokio::time::timeout_at(deadline, &mut task).await.is_err()
         {
             task.abort(); // Unknown native outcomes retain their durable fences.
             let _ = task.await;
         }
     }
-    async fn shutdown(self) {
-        // Docker grants three minutes. Reserve 15 seconds for teardown and
-        // never allow the job drain plus native saves to exceed that window.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(165);
+    async fn shutdown(self, deadline: tokio::time::Instant) {
+        let drain_until = deadline - Duration::from_secs(65);
         let _ = self.idle_stop.send(true);
-        if let Some(schedule) = self.scheduler {
-            schedule.shutdown().await;
-        }
-        Self::stop_idle_task(self.idle_task).await;
-        drain_jobs_for_shutdown(self.jobs, deadline).await;
+        tokio::join!(
+            stop_schedule(self.scheduler, drain_until),
+            Self::stop_idle_task(self.idle_task, drain_until),
+            drain_jobs_for_shutdown(self.jobs, deadline)
+        );
         let shutdown = self.projects.shutdown_sessions_until(deadline).await;
         if shutdown["complete"] != true {
             eprintln!("Ghidra shutdown did not close every session: {}", shutdown);
@@ -210,6 +210,12 @@ impl IdleLifecycle {
             eprintln!("Ghidra scheduler cleanup incomplete");
         }
         let _ = tokio::task::spawn_blocking(move || self.telemetry.shutdown()).await;
+    }
+}
+
+async fn stop_schedule(schedule: Option<scheduling::Schedule>, deadline: tokio::time::Instant) {
+    if let Some(schedule) = schedule {
+        schedule.shutdown_until(deadline).await;
     }
 }
 
@@ -242,10 +248,12 @@ impl DiscoveryTask {
         Ok(Self { stop, task })
     }
 
-    async fn shutdown(self) {
+    async fn shutdown(self, deadline: tokio::time::Instant) {
         let _ = self.stop.send(true);
-        if let Some(task) = self.task {
-            let _ = task.await;
+        if let Some(mut task) = self.task
+            && tokio::time::timeout_at(deadline, &mut task).await.is_err()
+        {
+            task.abort();
         }
     }
 }
@@ -291,11 +299,12 @@ impl ReadyService {
         )?;
         let listener = tokio::net::TcpListener::bind(self.listen).await?;
         let registration = DiscoveryTask::start(discovery).await?;
-        let result = axum::serve(listener, self.app)
-            .with_graceful_shutdown(shutdown_signal(self.lifecycle.jobs.clone()))
-            .await;
-        registration.shutdown().await;
-        self.lifecycle.shutdown().await;
+        let stop = shutdown::serve(listener, self.app, self.lifecycle.jobs.clone());
+        let (result, deadline) = stop.await;
+        tokio::join!(
+            registration.shutdown(deadline),
+            self.lifecycle.shutdown(deadline)
+        );
         result?;
         Ok(())
     }
@@ -325,8 +334,7 @@ async fn main() -> anyhow::Result<()> {
     owners.start(config).await?.serve().await
 }
 
-async fn shutdown_signal(jobs: Option<Jobs>) {
-    wait_for_signal().await;
+fn stop_admission(jobs: Option<Jobs>) {
     if let Some(jobs) = jobs
         && let Err(error) = jobs.begin_shutdown()
     {

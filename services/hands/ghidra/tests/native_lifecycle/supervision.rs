@@ -45,13 +45,16 @@ async fn assert_unconfirmed_restart_is_uncertain(
 ) {
     use std::io::BufRead;
     let result = pool
-        .control_worker(briareus_ghidra::projects::WorkerControl {
-            supervisor,
-            index: 0,
-            action: "recover",
-            heap: None,
-            timeout: Duration::from_millis(100),
-        })
+        .control_worker(
+            briareus_ghidra::projects::WorkerControl {
+                supervisor,
+                index: 0,
+                action: "recover",
+                heap: None,
+                timeout: Duration::from_millis(100),
+            },
+            None,
+        )
         .await;
     assert!(matches!(result, Err(EngineError::OutcomeUnknown)));
     let mut command = String::new();
@@ -83,13 +86,16 @@ async fn assert_new_pid_reconciles_exactly_once(
 ) {
     let changed = simulate_verified_generation_change(state, pid_path);
     let result = pool
-        .control_worker(briareus_ghidra::projects::WorkerControl {
-            supervisor,
-            index: 0,
-            action: "recover",
-            heap: None,
-            timeout: Duration::from_secs(2),
-        })
+        .control_worker(
+            briareus_ghidra::projects::WorkerControl {
+                supervisor,
+                index: 0,
+                action: "recover",
+                heap: None,
+                timeout: Duration::from_secs(2),
+            },
+            None,
+        )
         .await
         .unwrap();
     changed.await.unwrap();

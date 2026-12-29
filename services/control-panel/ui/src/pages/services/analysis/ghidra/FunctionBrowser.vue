@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { ChevronDown, ChevronRight, FileCode2, Folder, FolderOpen, FolderUp, Search, SquareFunction } from "lucide-vue-next"
-import { analysisApi, type AnalysisFunctionPage } from "@/shared/api/analysis"
+import { analysisApi, type AnalysisFunctionPage, type ProgramIdentity } from "@/shared/api/analysis"
 import Button from "@/shared/ui/Button.vue"
 import { message } from "./browser-state"
 
@@ -10,7 +10,7 @@ const props = defineProps<{
   projectId: string; selected: string; address: string; folder: string
   files: Record<string, unknown>[]; folders: string[]; active: boolean; revision: number
 }>()
-const emit = defineEmits<{ open: [path: string]; navigate: [folder: string]; choose: [address: string, fileId?: string] }>()
+const emit = defineEmits<{ identity: [program: string, target: ProgramIdentity]; open: [path: string]; navigate: [folder: string]; choose: [address: string, fileId?: string] }>()
 const { t } = useI18n()
 const section = ref<"files" | "functions">(props.selected ? "functions" : "files")
 const search = ref("")
@@ -19,7 +19,8 @@ const rows = ref<AnalysisFunctionPage["functions"]>([])
 const next = ref<number | null>(null)
 const loading = ref(false)
 const error = ref("")
-const fileId = ref<string>()
+const identity = ref<ProgramIdentity>()
+const fileId = computed(() => identity.value?.file_id)
 const folderPath = (name: string) => name.startsWith("/") ? name : props.folder.replace(/\/$/, "") + "/" + name
 const matches = (name: string) => name.toLowerCase().includes(filter.value.trim().toLowerCase())
 const folders = computed(() => props.folders)
@@ -65,8 +66,9 @@ async function load(id: number, signal?: AbortSignal) {
   try {
     const data = await analysisApi.analysisFunctions(props.projectId, props.selected, search.value.trim(), next.value, signal)
     if (id !== version) return
-    if (rows.value.length && data.file_id !== fileId.value) throw Error(t("ghEditor.old"))
-    fileId.value = data.file_id
+    if (rows.value.length && (data.file_id !== fileId.value || data.session_generation !== identity.value?.session_generation)) throw Error(t("ghEditor.old"))
+    identity.value = { file_id: data.file_id, session_generation: data.session_generation }
+    emit("identity", props.selected, identity.value)
     rows.value = [...rows.value, ...data.functions]
     next.value = data.next_offset
   } catch (caught) {
@@ -82,7 +84,7 @@ watch([() => props.selected, () => props.projectId, () => props.revision, search
   const id = ++version
   const controller = new AbortController()
   rows.value = []
-  fileId.value = undefined
+  identity.value = undefined
   next.value = 0
   loading.value = false
   error.value = ""

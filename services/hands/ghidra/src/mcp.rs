@@ -2,6 +2,7 @@
 mod response;
 use response::{annotate_ghidra, get_help};
 mod context;
+pub(crate) mod editor;
 use context::{checked_native_context, context_requires_open_inventory, require_function_selector};
 mod transfers;
 use transfers::cleared_worker_queue;
@@ -222,22 +223,21 @@ impl Ghidra {
     pub(crate) async fn native_call(
         &self,
         native: &crate::engine::NativeTool,
-        args: Arguments,
+        mut args: Arguments,
+        session: Option<&str>,
     ) -> Result<Value, EngineError> {
         let id = string_arg(&args, "project_id", true)?.to_owned();
         require_function_selector(native, &args)?;
+        let editor = editor::Guard::take(&native.path, &mut args, session)?;
         let mut request = crate::dispatch::NativeRequest::from_descriptor(native, args, true)?;
         let mut lease = self.projects.lease(&id).await?;
+        let generation = self.projects.activity.generation(&id);
+        editor.check(&mut lease, generation.as_deref()).await?;
         Self::native_context(&mut lease, &mut request).await?;
-        lease
-            .request(crate::projects::ProjectCall {
-                method: request.method,
-                path: &request.path,
-                query: &request.query,
-                body: request.body.as_ref(),
-                timeout: request.timeout,
-            })
-            .await
+        let result = lease
+            .request(crate::projects::native_call(&request))
+            .await?;
+        editor.receipt(result, &native.path, generation)
     }
 
     fn notify_project_change(&self, target: &Target) {
@@ -268,7 +268,7 @@ impl Ghidra {
             Target::Local(kind) => self.local(*kind, args, &catalog).await,
             Target::Native(native) => {
                 context::guard_public_documentation(native, &args)?;
-                self.native_call(native, args).await
+                self.native_call(native, args, None).await
             }
             Target::Evidence => crate::bulk::invoke(self, &catalog, name, args).await,
         };

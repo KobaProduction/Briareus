@@ -133,12 +133,17 @@ async function selectProject(id: string, action: "open" | "inspect" | "statistic
   } finally { switching.value = false }
 }
 async function releaseProject(id: string) {
-  if (workbench.value?.isWriting()) return
-  if (id === detailId.value && workbench.value?.hasUnsavedChanges()
-    && !await requestConfirmation(t("analysis.discardWorkbenchChanges"))) return
-  await controlPanelApi.releaseAnalysisProject(id)
-  await load()
-  if (detailId.value === id) { ++detailGeneration; detail.value = null }
+  if (switching.value || openingFile.value || workbench.value?.isWriting()) return
+  switching.value = true
+  try {
+    if (id === detailId.value && workbench.value?.hasUnsavedChanges()
+      && !await requestConfirmation(t("analysis.discardWorkbenchChanges"))) return
+    await controlPanelApi.releaseAnalysisProject(id)
+    if (detailId.value === id) { ++detailGeneration; detail.value = null }
+    await load()
+  } catch (caught) {
+    detailError.value = caught instanceof Error ? caught.message : t("analysis.inspectFailed")
+  } finally { switching.value = false }
 }
 async function deleteProject(id: string) {
   await confirmAction(t("confirmations.deleteProject", { id }), async () => {
@@ -164,8 +169,12 @@ async function inspect(id: string, folder = "/") {
   try {
     const result = await controlPanelApi.analysisProject(id, folder)
     if (generation !== detailGeneration) return
-    if (id === detailId.value && detail.value && detail.value.session.session_generation !== result.session.session_generation
-      && workbench.value?.hasUnsavedChanges() && !await requestConfirmation(t("analysis.discardWorkbenchChanges"))) return
+    // A native timeout can make the current generation uncertain. Both a new
+    // generation and a non-open state would unmount the editor.
+    const closesEditor = !isOpenSession(result.session.session)
+      || detail.value?.session.session_generation !== result.session.session_generation
+    if (id === detailId.value && closesEditor && workbench.value?.hasUnsavedChanges()
+      && !await requestConfirmation(t("analysis.discardWorkbenchChanges"))) return
     if (generation !== detailGeneration) return
     detail.value = projectRefresh(id === detailId.value ? detail.value : null, result)
     detailId.value = id
@@ -273,7 +282,7 @@ async function loadCoverage(program: unknown, full: boolean) {
         <p v-for="warning in detail.warnings ?? []" :key="warning" role="alert" class="text-sm text-destructive">{{ t(`analysis.${warning}`) }} <Button v-if="warning === 'programs_unavailable'" variant="outline" size="sm" :disabled="switching || openingFile" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
         <ProjectStatistics v-if="isOpenSession(detail.session.session)" v-show="showStats" :active="showStats" ref="stats" :key="'statistics-' + detailId" :project-id="detailId" :folder="currentFolder" />
         <Button v-else-if="detail.session.session === 'available'" :disabled="switching" @click="selectProject(detailId, 'open')">{{ t('analysis.open') }}</Button>
-        <GhidraProgramWorkbench ref="workbench" v-if="isOpenSession(detail.session.session)" :key="detailId + String(detail.session.session_generation ?? '')" :project-id="detailId" :project-name="String(detailName)" :programs="programs" :locked="switching || programsUnavailable"
+        <GhidraProgramWorkbench ref="workbench" v-if="isOpenSession(detail.session.session)" :key="JSON.stringify([detailId, detail.session.session_generation])" :session-generation="String(detail.session.session_generation ?? '')" :project-id="detailId" :project-name="String(detailName)" :programs="programs" :locked="switching || programsUnavailable"
           :active="detail.session.session === 'active'" :folder="currentFolder" :folders="projectFolders" :files="projectFiles" :open-file="openFile" @folder="openFolder" />
         <details v-if="programs.length && !programsUnavailable" class="space-y-2">
           <summary class="cursor-pointer text-xs font-medium text-muted-foreground">{{ t('ghEditor.document') }}</summary>

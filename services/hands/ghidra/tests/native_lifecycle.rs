@@ -29,6 +29,7 @@ struct Fixture {
     fail_save: AtomicBool,
     saves: AtomicUsize,
     paused_save: Mutex<Option<Arc<SaveBarrier>>>,
+    paused_edit: Mutex<Option<Arc<SaveBarrier>>>,
     lose_save_reply: AtomicBool,
 }
 
@@ -111,6 +112,14 @@ async fn fixture_delete_project(
     Json(json!({"success":true,"deleted":marker}))
 }
 
+async fn fixture_edit(State(state): State<Arc<Fixture>>) -> Json<Value> {
+    if let Some(gate) = state.paused_edit.lock().await.take() {
+        gate.started.notify_one();
+        gate.resume.notified().await;
+    }
+    Json(json!({"success":true}))
+}
+
 fn lifecycle_fixture_router(state: Arc<Fixture>) -> Router {
     Router::new()
         .route("/get_project_info", get(fixture_get_project_info))
@@ -121,10 +130,7 @@ fn lifecycle_fixture_router(state: Arc<Fixture>) -> Router {
         .route("/list_open_programs",get(||async{Json(json!({"programs":[
             {"name":"demo","path":"/demo"},{"name":"same","path":"/a/same"},{"name":"same","path":"/b/same"}
         ]}))}))
-        .route(
-            "/set_comment",
-            post(|| async { Json(json!({"success":true})) }),
-        )
+        .route("/set_comment",post(fixture_edit))
         .route("/close_project", post(fixture_close_project))
         .route("/rename_project", post(fixture_rename_project))
         .route("/delete_project", post(fixture_delete_project))
@@ -141,6 +147,7 @@ fn lifecycle_fixture_state(root: PathBuf, fail_delete: bool) -> Arc<Fixture> {
         fail_save: AtomicBool::new(false),
         saves: AtomicUsize::new(0),
         paused_save: Mutex::new(None),
+        paused_edit: Mutex::new(None),
         lose_save_reply: AtomicBool::new(false),
     })
 }

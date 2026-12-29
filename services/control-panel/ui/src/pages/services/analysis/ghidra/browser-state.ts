@@ -23,8 +23,11 @@ export function callDestination(call: AnalysisCall, current: string): Destinatio
 
 // Rescan only after an explicitly requested library open. Never jump by display name.
 export function resolvedCall(calls: AnalysisCall[], previous: AnalysisCall) {
+  if (previous.kind !== "external" || !previous.site || !previous.file_id || !previous.library
+    || !previous.program || !exactPath(previous.program) || !previous.import_name) return null
   const match = calls.filter(next => next.kind === "external" && next.site === previous.site
-    && previous.file_id && previous.file_id === next.file_id && next.library === previous.library && next.program === previous.program && next.name === previous.name)
+    && next.file_id === previous.file_id && next.library === previous.library
+    && next.program === previous.program && next.import_name === previous.import_name)
   return match.length === 1 && match[0].address ? match[0] : null
 }
 

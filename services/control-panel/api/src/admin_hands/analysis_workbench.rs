@@ -146,6 +146,7 @@ async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value
 struct Label {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     name: String,
 }
@@ -163,7 +164,7 @@ async fn label(
         &s,
         &id,
         "create_label",
-        json!({"file_id":p.file_id,"program":p.program,"address":p.address,"name":p.name}),
+        json!({"session_generation":p.session_generation,"file_id":p.file_id,"program":p.program,"address":p.address,"name":p.name}),
         "analysis.program.label_changed",
     )
     .await
@@ -173,24 +174,49 @@ async fn label(
 #[serde(deny_unknown_fields)]
 struct Save {
     program: String,
+    file_id: String,
+    session_generation: String,
 }
 async fn save(
     State(s): State<AdminState>,
     Path(id): Path<String>,
     crate::admin::Input(p): crate::admin::Input<Save>,
 ) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&p.program)?;
-    change(
-        &s,
-        "ghidra",
-        "save_program",
-        json!({
-            "project_id":id,"program":p.program
-        }),
-        PublishedMutation::new("management.events", "analysis.program.saved"),
-    )
-    .await
+    editor::program(&id, &p.program)?;
+    check_text(&p.file_id, 512, "Invalid file ID")?;
+    check_text(&p.session_generation, 512, "Invalid session generation")?;
+    let args = json!({"project_id":id,"program":p.program,
+        "file_id":p.file_id,"session_generation":p.session_generation});
+    let result = match s.hands.call("ghidra", "save_program", args).await {
+        Err(crate::dependencies::ProviderError::EditRejected) => {
+            return Err(ApiError::conflict("Ghidra rejected this save target"));
+        }
+        other => other?,
+    };
+    let event = save_event(&p, &result)?;
+    let location = json!({"project_id":id,"program":p.program,"file_id":p.file_id});
+    s.publish("management.events", event, location).await;
+    Ok(Json(result))
+}
+
+fn save_event(p: &Save, result: &Value) -> Result<&'static str, ApiError> {
+    if result["session_generation"] != p.session_generation
+        || result["file_id"] != p.file_id
+        || result["path"] != p.program
+    {
+        return Err(ApiError::conflict("Ghidra save target changed"));
+    }
+    if result["queued"] == true
+        && result["delay_seconds"]
+            .as_u64()
+            .is_some_and(|s| (1..=3600).contains(&s))
+    {
+        Ok("analysis.program.save_queued")
+    } else if result["success"] == true && result["queued"] != true {
+        Ok("analysis.program.saved")
+    } else {
+        Err(ApiError::provider())
+    }
 }
 
 #[derive(Deserialize)]
@@ -233,8 +259,10 @@ fn check_text(value: &str, max: usize, message: &'static str) -> Result<(), ApiE
 struct Prototype {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     prototype: String,
+    expected_prototype: String,
 }
 async fn set_prototype(
     State(s): State<AdminState>,
@@ -246,12 +274,13 @@ async fn set_prototype(
     if !(p.address.starts_with("0x") || p.address.contains(':')) {
         return Err(ApiError::validation("invalid function prototype"));
     }
+    check_text(&p.expected_prototype, 4096, "Invalid original prototype")?;
     check_text(&p.prototype, 4096, "invalid function prototype")?;
     editor::edit(
         &s,
         &id,
         "set_function_prototype",
-        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,"prototype":p.prototype}),
+        json!({"program":p.program,"file_id":p.file_id,"session_generation":p.session_generation,"function_address":p.address,"prototype":p.prototype,"expected_prototype":p.expected_prototype}),
         "analysis.program.prototype_changed",
     )
     .await
@@ -262,9 +291,11 @@ async fn set_prototype(
 struct VariableType {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     variable_name: String,
     new_type: String,
+    expected_type: String,
 }
 async fn set_variable_type(
     State(s): State<AdminState>,
@@ -274,13 +305,14 @@ async fn set_variable_type(
     editor::validate(&id, &p.program, &p.address)?;
     check_text(&p.file_id, 512, "Invalid file ID")?;
     valid_id(&p.variable_name)?;
+    check_text(&p.expected_type, 1024, "Invalid original type")?;
     check_text(&p.new_type, 1024, "invalid variable type")?;
     editor::edit(
         &s,
         &id,
         "set_variable_type",
-        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,
-            "variable_name":p.variable_name,"new_type":p.new_type}),
+        json!({"program":p.program,"file_id":p.file_id,"session_generation":p.session_generation,"function_address":p.address,
+            "variable_name":p.variable_name,"new_type":p.new_type,"expected_type":p.expected_type}),
         "analysis.program.variable_type_changed",
     )
     .await
@@ -291,6 +323,7 @@ async fn set_variable_type(
 struct RenameVariable {
     program: String,
     file_id: String,
+    session_generation: String,
     address: String,
     old_name: String,
     new_name: String,
@@ -308,7 +341,7 @@ async fn rename_variable(
         &s,
         &id,
         "rename_variables",
-        json!({"program":p.program,"file_id":p.file_id,"function_address":p.address,
+        json!({"program":p.program,"file_id":p.file_id,"session_generation":p.session_generation,"function_address":p.address,
             "variable_renames":{(p.old_name):p.new_name}}),
         "analysis.program.variable_renamed",
     )

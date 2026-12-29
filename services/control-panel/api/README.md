@@ -228,6 +228,11 @@ project and program through the Ghidra Hand. The project browser, editor, worker
 settings, journal and coverage reports use Ghidra tools directly in both views.
 Only the dictionary settings use the private Analyzer-G vocabulary API. Program
 documentation uses exact native addresses, including address-space qualifiers.
+Program mutations require the observed `file_id` and `session_generation`.
+Prototype and variable type updates also require `expected_prototype` and
+`expected_type` respectively. The Hand checks the session and native edit
+conditions. The API accepts a save receipt only for the requested session
+and distinguishes queued saves from completed writes.
 The integration fixture checks these contracts with isolated synthetic inputs.
 
 ### Hand guidance administration

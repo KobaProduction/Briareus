@@ -1,8 +1,35 @@
 import { expect, test } from "bun:test"
-import "vue"
+import { ref } from "vue"
+import { useEditorAvailability } from "../src/app/editor-availability"
 import { MemoryStorage } from "./browser-storage"
 import type { ControlPanelBootstrap } from "../src/shared/api/panel"
 import { libraryWebhookUrl, serviceConnectionUrl } from "../src/shared/services/catalog"
+
+test("temporary service loss preserves only an already mounted editor for the current subject", () => {
+  for (const id of ["ghidra", "analysis-g"]) {
+    const service = ref(id)
+    const session = ref({ subject: "first", authenticated: true, username: "same" })
+    const connected = ref(false)
+    const { editorOwner, retainEditor } = useEditorAvailability(service, session, connected)
+    expect(retainEditor.value).toBe(false)
+    connected.value = true
+    const key = editorOwner.value
+    connected.value = false
+    expect(retainEditor.value).toBe(true)
+    expect(editorOwner.value).toBe(key)
+    session.value.subject = "second"
+    expect(retainEditor.value).toBe(false)
+    expect(editorOwner.value).not.toBe(key)
+    connected.value = true
+    session.value.authenticated = false
+    expect(retainEditor.value).toBe(false)
+    session.value.authenticated = true
+    service.value = "server"
+    connected.value = false
+    service.value = id
+    expect(retainEditor.value).toBe(false)
+  }
+})
 
 function bootstrap(id: string, origin = "https://fixture.localhost"): ControlPanelBootstrap {
   return {

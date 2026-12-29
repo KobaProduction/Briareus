@@ -1,7 +1,7 @@
 use super::*;
 use briareus_scheduler::{Job, Outcome, now};
 
-pub(super) fn job_call(request: &crate::dispatch::NativeRequest) -> NativeCall<'_> {
+pub(crate) fn job_call(request: &crate::dispatch::NativeRequest) -> NativeCall<'_> {
     NativeCall {
         method: request.method.clone(),
         path: &request.path,
@@ -68,19 +68,20 @@ impl ProjectLease<'_> {
     pub(super) async fn prepare_call(
         &mut self,
         call: &ProjectCall<'_>,
+        delay: Option<u64>,
     ) -> Result<Option<Value>, EngineError> {
         let path = call.path;
         if matches!(
             path,
             "/close_program" | "/restore_project" | "/archive_project"
-        ) || (self.pool.autosave_delay().is_none() && mutation(call))
+        ) || (delay.is_none() && mutation(call))
         {
             self.flush_changes().await?;
         }
         if !matches!(path, "/save_all_programs" | "/save_program") {
             return Ok(None);
         }
-        let Some(seconds) = self.pool.autosave_delay() else {
+        let Some(seconds) = delay else {
             return Ok(None);
         };
         if path == "/save_program" {
@@ -142,22 +143,22 @@ impl ProjectLease<'_> {
         &self,
         result: &mut Result<Value, EngineError>,
         managed: bool,
+        delay: Option<u64>,
     ) {
         let Ok(value) = result else { return };
         if !confirmed_change(value) {
             return;
         }
-        let Some(seconds) = self.pool.autosave_delay() else {
-            return;
-        };
         let Ok(id) = self.project.id() else { return };
         if managed {
-            self.pool.saves.touch(&id);
+            if delay.is_some() {
+                self.pool.saves.touch(&id);
+            }
             return;
         }
-        let queued = self.pool.persist_save(&id).await.is_ok();
+        let queued = delay.is_some() && self.pool.persist_save(&id).await.is_ok();
         if value.is_object() {
-            value["autosave"] = json!({"delay_seconds":seconds,"queued":queued,
+            value["autosave"] = json!({"enabled":delay.is_some(),"delay_seconds":delay,"queued":queued,
                 "session_generation":self.pool.activity.generation(&id)});
         }
     }
@@ -177,6 +178,8 @@ pub(super) fn confirmed_batch_save(value: &Value) -> bool {
         && value["completed"] == true
         && value["save_attempted"] == true
         && value["save_error"].is_null()
+        && value["success"] != false
+        && !receipt_errors(value)
 }
 
 fn confirmed_change(value: &Value) -> bool {
@@ -237,7 +240,7 @@ impl ProjectPool {
         }
     }
 
-    fn autosave_delay(&self) -> Option<u64> {
+    pub(super) fn autosave_delay(&self) -> Option<u64> {
         self.schedule.get()?;
         let policy = self.settings.get()?.policy().ok()?;
         policy
@@ -331,9 +334,12 @@ impl ProjectPool {
 }
 
 impl ProjectLease<'_> {
-    pub(super) async fn before_job(&mut self, call: &NativeCall<'_>) -> Result<(), EngineError> {
-        if call.path == "/close_program" || (mutation(call) && self.pool.autosave_delay().is_none())
-        {
+    pub(super) async fn before_job(
+        &mut self,
+        call: &NativeCall<'_>,
+        delay: Option<u64>,
+    ) -> Result<(), EngineError> {
+        if call.path == "/close_program" || (mutation(call) && delay.is_none()) {
             self.flush_changes().await?;
         }
         Ok(())
@@ -368,10 +374,13 @@ fn explicit_save(path: &str, result: &Value) -> bool {
     matches!(path, "/save_program" | "/save_all_programs") && saved(result)
 }
 
-pub(super) fn saved(result: &Value) -> bool {
-    result["success"] == true
-        && result["error"].is_null()
-        && (result["errors"].is_null() || result["errors"].as_array().is_some_and(Vec::is_empty))
+pub(crate) fn saved(result: &Value) -> bool {
+    result["success"] == true && !receipt_errors(result)
+}
+
+pub(crate) fn receipt_errors(result: &Value) -> bool {
+    !result["error"].is_null()
+        || (!result["errors"].is_null() && !result["errors"].as_array().is_some_and(Vec::is_empty))
 }
 
 fn current_save_status(saves: &briareus_scheduler::Activity, job: &Job) -> &'static str {

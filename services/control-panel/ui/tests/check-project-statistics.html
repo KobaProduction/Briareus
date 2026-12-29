@@ -60,6 +60,7 @@ async function checkPrograms() {
   await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
   await until(()=>text().includes("Busy project"),"Missing busy project")
   const fixture = frame.contentWindow.terminalGhidraFixture
+  const enabled = label => [...doc().querySelectorAll("button:enabled")].some(b=>b.textContent.trim()===label)
   const actions = [...doc().querySelectorAll("button")].map(b=>b.textContent.trim())
   assert(actions.filter(label=>label==="Statistics").length===2 && !actions.includes("Open"),"Incorrect busy actions")
   button("Statistics").click()
@@ -68,6 +69,7 @@ async function checkPrograms() {
   await until(()=>text().includes("Open program"),"Missing program file")
   button("same.elfOpen program").click()
   await until(()=>[...doc().querySelectorAll("select")].some(el=>el.value==="/B/same.elf"),"Opening a program did not select its path")
+  await until(() => enabled("Save program"), "Program identity not loaded")
   button("Save program").click()
   await until(()=>fixture.selectedSave==="/B/same.elf","Save targeted the wrong module")
   const reads=fixture.programReads
@@ -81,6 +83,20 @@ async function checkPrograms() {
   await until(()=>text().includes("Unable to read active programs"),"Missing program warning")
   button("Release", doc().querySelector('section.scroll-mt-20')).click()
   await until(()=>text().includes("Discard unsaved Ghidra"),"Lost pending save")
+  button("Cancel").click()
+  fixture.pending=false
+  fixture.session="replacement"
+  frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("focus"))
+  await until(() => fixture.checks && text().includes("Unsaved annotation changes"),"A reopened session confirmed a stale queued save")
+  fixture.partialPrograms=false
+  fixture.session="test-session"
+  await until(() => enabled("Retry"), "Program recovery blocked")
+  button("Retry").click()
+  await until(() => enabled("Save program"), "Saving did not recover")
+  button("Save program").click()
+  await until(() => text().includes("Waiting for autosave"), "Missing autosave status")
+  frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("focus"))
+  await until(() => !text().includes("Waiting for autosave") && !text().includes("Unsaved annotation changes"), "Same session save not confirmed")
   result.textContent += "\nPASS program switching and pending saves"
 }
 async function checkPartial() {

@@ -1,4 +1,5 @@
 mod inflight;
+mod receipt;
 use super::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,7 @@ struct Work {
     results: Vec<Value>,
     completed: bool,
     confirmed: BTreeSet<usize>,
+    attempted: BTreeSet<usize>,
 }
 
 impl Work {
@@ -52,6 +54,7 @@ impl Work {
             results: Vec::new(),
             completed: false,
             confirmed: BTreeSet::new(),
+            attempted: BTreeSet::new(),
         };
         work.validate_items(project);
         Ok(work)
@@ -72,7 +75,8 @@ impl Work {
 
     fn envelope(&self, items: &[Value], finish: bool) -> Value {
         let mut body = json!({"request_id":self.batch.request_id,"digest":self.digest,
-            "file_id":self.batch.file_id,"items":items,"expected_applied":self.confirmed,"finish":finish});
+            "file_id":self.batch.file_id,"items":items,"expected_applied":self.confirmed,
+            "expected_attempted":self.attempted,"finish":finish});
         if finish {
             body["verify"] = json!(self.selectors());
         }
@@ -99,7 +103,7 @@ impl Work {
         if reply["file_id"] != self.batch.file_id {
             return Err(invalid("Program identity changed"));
         }
-        self.completed = reply["completed"].as_bool().ok_or_else(protocol)?;
+        self.completed = receipt::read(reply)?;
         self.plan_rows(reply)
     }
     fn plan_rows(&mut self, reply: &Value) -> Result<Vec<Value>, EngineError> {
@@ -107,10 +111,7 @@ impl Work {
         let mut planned = Vec::new();
         for row in checked_rows(reply, self.valid.keys().copied())? {
             let index = index_of(row)?;
-            if (row["completed"] == true) != self.completed {
-                return Err(protocol());
-            }
-            self.remember(index, row);
+            self.remember(index, row)?;
             let out = &mut self.results[index];
             if let Some(reason) = preflight_issue(row, &mut seen)? {
                 reject(out, "rejected", reason);
@@ -130,19 +131,27 @@ impl Work {
         let ids = chunk.iter().map(index_of).collect::<Result<Vec<_>, _>>()?;
         for row in checked_rows(reply, ids.into_iter())? {
             let index = index_of(row)?;
+            self.remember(index, row)?;
+            if !self.attempted.contains(&index) {
+                return Err(protocol());
+            }
             self.read_one(index, row);
         }
         Ok(())
     }
 
-    fn remember(&mut self, index: usize, row: &Value) {
-        if row["applied"] == true || row["committed"] == true {
+    fn remember(&mut self, index: usize, row: &Value) -> Result<(), EngineError> {
+        receipt::row(row, self.completed)?;
+        if row["attempted"] == true {
+            self.attempted.insert(index);
+        }
+        if row["applied"] == true {
             self.confirmed.insert(index);
         }
+        Ok(())
     }
 
     fn read_one(&mut self, index: usize, row: &Value) {
-        self.remember(index, row);
         let out = &mut self.results[index];
         if let Some(reason) = row["reason"].as_str() {
             reject(out, failure_status(row), reason);
@@ -168,6 +177,7 @@ impl Work {
     }
 
     fn verify_final(&mut self, receipt: &Value) -> Result<(), EngineError> {
+        receipt::finish(receipt, self.completed)?;
         if receipt["file_id"] != self.batch.file_id {
             return Err(protocol());
         }
@@ -180,10 +190,8 @@ impl Work {
             }
             self.verify_one(i, row)?;
         }
-        for (i, r) in self.results.iter().enumerate() {
-            if accepted(r) && !seen.contains(&i) {
-                return Err(protocol());
-            }
+        if self.confirmed != seen {
+            return Err(protocol());
         }
         Ok(())
     }
@@ -204,7 +212,7 @@ impl Work {
     }
 
     fn finish(mut self, project: &str, receipt: &Value) -> Value {
-        let saved = receipt["saved"] == true;
+        let saved = receipt::finish(receipt, self.completed).is_ok() && receipt["saved"] == true;
         for row in &mut self.results {
             if row["status"] == "pending" {
                 reject(
@@ -218,7 +226,7 @@ impl Work {
             }
         }
         json!({"project_id":project,"program":self.batch.program,"request_id":self.batch.request_id,
-            "saved":saved,"save_attempted":receipt["save_attempted"],"save_error":receipt["save_error"],
+            "saved":saved,"completed":saved,"save_attempted":receipt["save_attempted"],"save_error":receipt["save_error"],
             "items":self.results})
     }
 }
@@ -357,6 +365,9 @@ fn plan(index: usize, input: &confidence::WriteInput, row: &Value) -> Result<Val
     item["plate_comment"] = body["plate_comment"].clone();
     item["expected_native_name"] = json!(input.expected_native_name);
     item["previous"] = row["plate_comment"].clone();
+    if let Some(proof) = body.get("trace_proof") {
+        item["trace_proof"] = proof.clone();
+    }
     Ok(item)
 }
 
@@ -369,25 +380,17 @@ async fn apply(
     let mut chunks = planned.chunks(16).peekable();
     let mut receipt = Value::Null;
     while let Some(chunk) = chunks.next() {
-        receipt = work
-            .request(session, BATCH, chunk, chunks.peek().is_none())
-            .await?;
+        let last = chunks.peek().is_none();
+        receipt = work.request(session, BATCH, chunk, last).await?;
+        if !last {
+            receipt::intermediate(&receipt)?;
+        }
         work.readback(&receipt, chunk)?;
     }
     if planned.is_empty() {
-        return reconcile(session, work).await;
+        receipt = work.request(session, BATCH, &[], true).await?;
+        work.readback(&receipt, &[])?;
     }
-    if !receipt.is_null() {
-        work.verify_final(&receipt)?;
-    }
-    Ok(receipt)
-}
-
-async fn reconcile(session: &Session<'_>, work: &mut Work) -> Result<Value, EngineError> {
-    if work.completed {
-        return Ok(json!({"saved":true,"save_attempted":false}));
-    }
-    let receipt = work.request(session, BATCH, &[], true).await?;
     work.verify_final(&receipt)?;
     Ok(receipt)
 }

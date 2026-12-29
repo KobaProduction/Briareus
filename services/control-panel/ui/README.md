@@ -659,14 +659,18 @@ continues to resolve to Settings; new navigation uses
 `/services/ghidra/settings`.
 
 The workbench uses the authenticated Control Panel API's fixed, typed
-`/api/analysis/projects/{id}/program/*` routes, which delegate to Analyzer-G's
-published vocabulary-specific owner families. It does not expose a generic
-MCP proxy or write to native project storage itself. Pseudo-C is generated
-output, not editable C source. The UI's unsaved indicator tracks successful
-mutations made through this workbench only; it is not an authoritative
-cross-client dirty-state indicator. Native write policy and durable save
-remain with Ghidra. Browser/real-provider round-trip acceptance is required
-before treating this editor as production-ready.
+`/api/analysis/projects/{id}/program/*` routes. Both views use Ghidra Hand
+directly. The editor keeps in-memory drafts across temporary service outages
+for the same signed-in user and locks editing during project release. Users
+can create an address label before analysis. If decompilation fails, the
+editor can still load the native function signature and annotation controls.
+
+The workbench sends the observed session generation and native file ID with
+each edit and save. Prototype and variable type changes also include the
+original value. A conflict leaves the draft available for review. A queued
+save stays pending until the same session confirms completion. This indicator
+tracks changes made here and cannot describe edits from other clients.
+Ghidra owns native write policy and durable saves.
 
 ### MCP Hand guidance editor
 

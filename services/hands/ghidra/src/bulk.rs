@@ -70,7 +70,13 @@ pub(crate) fn statistics_tool() -> Tool {
 
 fn item_schema() -> Value {
     let mut item = Value::Object((*confidence::write_tool().input_schema).clone());
-    for key in ["project_id", "program", "file_id", "revision"] {
+    for key in [
+        "project_id",
+        "program",
+        "file_id",
+        "revision",
+        "session_generation",
+    ] {
         item["properties"].as_object_mut().unwrap().remove(key);
         item["required"]
             .as_array_mut()
@@ -87,6 +93,7 @@ pub(crate) fn batch_tool() -> Tool {
         "required":["project_id","program","file_id","request_id","items"],"properties":{
             "project_id":{"type":"string","minLength":1},
             "program":{"type":"string","pattern":"^/","description":"Exact open program path."},
+            "session_generation":{"type":"string","description":"Optional current project session from session_info."},
             "file_id":{"type":"string","minLength":1,"description":"From project_statistics for this exact path. Preserve across retries."},
             "request_id":{"type":"string","format":"uuid","description":"Unique per batch. Reuse only with identical input for reconciliation."},
             "items":{"type":"array","minItems":1,"maxItems":128,"items":item}}});
@@ -101,6 +108,7 @@ struct Session<'a> {
     hand: &'a Ghidra,
     catalog: &'a Catalog,
     project: String,
+    generation: String,
 }
 
 impl Session<'_> {
@@ -113,7 +121,9 @@ impl Session<'_> {
         let Target::Native(native) = target else {
             return Err(protocol());
         };
-        self.hand.native_call(native, args).await
+        self.hand
+            .native_call(native, args, Some(&self.generation))
+            .await
     }
 
     async fn call(&self, path: &str, mut args: Value, body: Value) -> Result<Value, EngineError> {
@@ -128,7 +138,7 @@ pub(crate) async fn invoke(
     hand: &Ghidra,
     catalog: &Catalog,
     name: &str,
-    args: Args,
+    mut args: Args,
 ) -> Result<Value, EngineError> {
     let project = args
         .get("project_id")
@@ -136,16 +146,34 @@ pub(crate) async fn invoke(
         .filter(|s| !s.trim().is_empty() && s.len() <= 512)
         .ok_or_else(|| invalid("Explicit project_id required"))?
         .to_owned();
-    run_for_project(
-        Session {
-            hand,
-            catalog,
-            project,
-        },
-        name,
-        args,
-    )
-    .await
+    let generation = check_generation(hand, &project, name, &mut args)?;
+    let session = Session {
+        hand,
+        catalog,
+        project,
+        generation,
+    };
+    run_for_project(session, name, args).await
+}
+
+fn check_generation(
+    hand: &Ghidra,
+    project: &str,
+    name: &str,
+    args: &mut Args,
+) -> Result<String, EngineError> {
+    let generation = hand
+        .projects
+        .activity
+        .generation(project)
+        .ok_or_else(|| invalid("Project is not open"))?;
+    if matches!(name, confidence::WRITE_ROUTE | BATCH_TOOL)
+        && let Some(expected) = args.remove("session_generation")
+        && expected != generation
+    {
+        return Err(invalid("Project session changed. Reload before editing."));
+    }
+    Ok(generation)
 }
 
 async fn run_for_project(

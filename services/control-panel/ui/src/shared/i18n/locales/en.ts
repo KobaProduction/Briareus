@@ -1,5 +1,6 @@
 export default {
   ghEditor: {
+    metadataOnly: "Pseudo-C is unavailable. You can still edit the function details.",
     parameter: "Parameter",
     local: "Local variable",
     invalidEvidence: "Could not verify the stored annotation",

@@ -38,6 +38,12 @@ pub(super) fn capture(
     Ok(())
 }
 
+fn guarded_batch(native: &NativeTool) -> bool {
+    ["expected_applied", "expected_attempted", "trace_proof"]
+        .iter()
+        .all(|feature| native.description.contains(feature))
+}
+
 fn capabilities(
     entries: &BTreeMap<String, Entry>,
     private: &BTreeMap<String, NativeTool>,
@@ -45,9 +51,7 @@ fn capabilities(
     let read = entries.contains_key("get_function_documentation");
     let write = read
         && entries.contains_key("apply_function_documentation")
-        && private
-            .get(bulk::BATCH)
-            .is_some_and(|t| t.description.contains("expected_applied"));
+        && private.get(bulk::BATCH).is_some_and(guarded_batch);
     let stats = private
         .get(bulk::STATS)
         .is_some_and(|t| t.description.contains("part"));
@@ -103,7 +107,7 @@ mod tests {
         };
         serde_json::from_value(
             json!({"path":path,"method":"POST","category":"documentation",
-            "description":"part expected_applied",
+            "description":"part expected_applied expected_attempted trace_proof",
             "params":[{"name":selector,"type":"string","source":"query"},
                 {"name":"json_body","type":"string","source":"body"}]}),
         )
@@ -165,7 +169,7 @@ mod tests {
             );
         }
         let mut old = schema();
-        old.tools[2].description.clear();
+        old.tools[2].description = "part expected_applied".into();
         let catalog = Catalog::from_schema(old).unwrap();
         assert!(catalog.get(confidence::WRITE_ROUTE).is_none());
         assert!(catalog.get(bulk::BATCH_TOOL).is_none());

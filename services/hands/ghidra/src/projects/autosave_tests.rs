@@ -133,3 +133,75 @@ async fn update(base: &str, enabled: bool) -> reqwest::Response {
         .await
         .unwrap()
 }
+
+#[tokio::test]
+async fn disable_with_project_open_requires_a_confirmed_save() {
+    let app = routes().route(
+        "/save_all_programs",
+        get(|| async { Json(json!({"success":true})) }),
+    );
+    let (url, server) = fixture(app).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    pool.saves.touch(&id);
+    let policy = WorkerPolicy {
+        enabled: false,
+        close: false,
+    };
+    pool.set_worker_enabled(0, policy).await.unwrap();
+    assert!(pool.saves.generation(&id).is_none());
+    assert_eq!(pool.session_info(&id).await.unwrap()["session"], "active");
+    assert!(!pool.workers[0].enabled.load(Ordering::Acquire));
+    server.abort();
+}
+
+#[tokio::test]
+async fn worker_stays_enabled_when_pending_save_fails() {
+    let app = routes().route(
+        "/save_all_programs",
+        get(|| async { Json(json!({"success":false})) }),
+    );
+    let (url, server) = fixture(app).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    pool.saves.touch(&id);
+    let policy = WorkerPolicy {
+        enabled: false,
+        close: false,
+    };
+    assert!(pool.set_worker_enabled(0, policy).await.is_err());
+    assert!(pool.saves.generation(&id).is_some());
+    assert!(pool.workers[0].enabled.load(Ordering::Acquire));
+    server.abort();
+}
+
+#[tokio::test]
+async fn mcp_restart_without_panel_token_requires_queue_and_job_reservation() {
+    let (url, server) = fixture(routes()).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let state = pool.workers[0].state.lock().await;
+    let waiting = Waiting::new(&pool.workers[0].queued).unwrap();
+    assert!(pool.reserve_restart(0, None, None, &state).await.is_err());
+    drop(waiting);
+    check_reservation(&pool, &id, &state).await;
+    server.abort();
+}
+
+async fn check_reservation(pool: &ProjectPool, id: &str, state: &Slot) {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = crate::jobs::Jobs::open(dir.path(), None, false).unwrap();
+    let reservation = jobs.reserve_idle_close(id).unwrap().unwrap();
+    assert!(
+        pool.reserve_restart(0, None, Some(&jobs), state)
+            .await
+            .is_err()
+    );
+    drop(reservation);
+    let guard = pool
+        .reserve_restart(0, None, Some(&jobs), state)
+        .await
+        .unwrap();
+    assert!(guard.is_some());
+    assert!(jobs.reserve_idle_close(id).unwrap().is_none());
+}

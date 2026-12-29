@@ -6,17 +6,17 @@ import ru from "../src/shared/i18n/locales/ru"
 
 const lib: AnalysisCall = {
   site: "ram:0800", kind: "external", program: "/Lib/Storage", library: "Storage",
-  file_id: "storage-1", name: "Open", reason: "program_closed",
+  file_id: "storage-1", name: "Open", import_name: "Open", reason: "program_closed",
 }
 test("a mapped library opens only with an identity and resolves by site after opening", () => {
   expect(callDestination(lib, "/app")).toEqual({program:"/Lib/Storage", address:"",fileId:"storage-1"})
   for (const patch of [{ file_id:undefined }, { program:undefined }, { reason:"missing_export" }, { program:"../other" }]) {
     expect(callDestination({...lib, ...patch}, "/app")).toBeNull()
   }
-  const found = {...lib, reason:undefined, address:"ram:0100"}
+  const found = {...lib, name:"OpenFile", reason:undefined, address:"ram:0100"}
   expect(resolvedCall([found],lib)).toEqual(found)
   expect(resolvedCall([found,found],lib)).toBeNull()
-  for (const patch of [{file_id:"replacement"}, {site:"ram:0"}, {name:"OpenFile"}, {program:"/A/Storage"}]) {
+  for (const patch of [{file_id:"replacement"}, {site:"ram:0"}, {import_name:"OpenFile"}, {import_name:undefined}, {library:"different"}, {program:"/A/Storage"}]) {
     expect(resolvedCall([{...found,...patch}],lib)).toBeNull()
   }
 })

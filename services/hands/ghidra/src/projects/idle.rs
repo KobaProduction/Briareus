@@ -263,8 +263,12 @@ impl ProjectPool {
     }
 
     pub async fn shutdown_sessions_until(&self, deadline: tokio::time::Instant) -> Value {
-        let Ok(_allocation) = self.lifecycle() else {
-            return json!({"complete":false,"reason":"routing busy"});
+        // A release or disable can still own routing after HTTP grace expires.
+        // Leave at least half the remaining budget for verified saves and closes.
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let wait = (remaining / 2).min(MANAGEMENT_TIMEOUT);
+        let Ok(_allocation) = tokio::time::timeout(wait, self.allocation.lock()).await else {
+            return json!({"complete":false,"reason":"shutdown_routing_timeout"});
         };
         let mut closed = Vec::new();
         let mut incomplete = Vec::new();

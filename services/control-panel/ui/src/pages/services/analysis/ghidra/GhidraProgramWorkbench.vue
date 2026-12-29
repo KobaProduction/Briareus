@@ -3,10 +3,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useElementSize, useEventListener, useScrollLock } from "@vueuse/core"
 import { ArrowLeft, ArrowRight, ArrowRightToLine, CodeXml, FolderTree, Maximize2, Minimize2, PanelRight, RefreshCw, Save } from "lucide-vue-next"
-import { analysisApi, type AnalysisFunction, type AnalysisCall } from "@/shared/api/analysis"
+import { analysisApi, type AnalysisFunction, type AnalysisCall, type ProgramIdentity } from "@/shared/api/analysis"
 import { requestConfirmation } from "@/shared/ui/confirmation"
 import { notifications } from "@/shared/notifications/bus"
 import { navigation } from "@/shared/navigation/router"
+import TextInput from "@/shared/ui/TextInput.vue"
 import Button from "@/shared/ui/Button.vue"
 import { useProgramSaves } from "./program-saves"
 import { programPaths } from "./program-paths"
@@ -17,7 +18,7 @@ import FunctionInspector from "./FunctionInspector.vue"
 import ProgramData from "./ProgramData.vue"
 
 const props = withDefaults(defineProps<{
-  projectId: string; projectName?: string; programs: unknown[]; locked?: boolean
+  projectId: string; sessionGeneration: string; projectName?: string; programs: unknown[]; locked?: boolean
   files?: Record<string, unknown>[]; folders?: string[]; folder?: string; active?: boolean
   openFile?: (path: string) => Promise<void>
 }>(), { files: () => [], folders: () => [], folder: "/", active: true })
@@ -36,6 +37,10 @@ const inspectorTab = ref<"calls" | "comments" | "markup" | "symbols">("calls")
 const views = ["pseudocode", "metadata", "regions", "imports", "exports", "globals", "bookmarks"] as const
 const view = ref<string>("pseudocode")
 const selected = ref("")
+const listed = ref<{ program: string; identity: ProgramIdentity }>()
+const labelAddress = ref("")
+const label = ref("")
+const metadataOnly = ref(false)
 const input = ref("")
 const position = ref<Destination>({ program: "", address: "" })
 const back = ref<Destination[]>([])
@@ -48,10 +53,28 @@ const opening = ref(false)
 const writing = ref(false)
 const revision = ref(0)
 const blocked = computed(() => props.locked || opening.value || writing.value)
-const { dirtyPrograms, pending, edited } = useProgramSaves(
+const { dirtyPrograms, pending, edited, confirmed } = useProgramSaves(
   () => props.projectId, () => notifications.warning(t("ghPolicy.unconfirmed")),
 )
-const dirty = computed(() => !!inspector.value?.dirty)
+const dirty = computed(() => !!inspector.value?.dirty || !!label.value || !!labelAddress.value)
+function identify(program: string, identity: ProgramIdentity) {
+  if (program !== selected.value) return
+  // A new search may return a replacement at this path. Keep a label
+  // draft bound to the identity observed before the user began typing.
+  if (!fn.value && dirty.value && listed.value) return
+  listed.value = { program, identity }
+}
+const identity = computed<ProgramIdentity | undefined>(() => {
+  const path = selected.value
+  const source = fn.value ?? (listed.value?.program === path ? listed.value.identity : undefined)
+  if (!source?.file_id || !props.sessionGeneration || source.session_generation !== props.sessionGeneration
+    || (position.value.fileId && position.value.fileId !== source.file_id)) return
+  return { file_id: source.file_id, session_generation: source.session_generation }
+})
+function compatible(program: string, target: ProgramIdentity) {
+  const edited = dirtyPrograms.value.get(program)
+  return !edited || (edited.file_id === target.file_id && edited.session_generation === target.session_generation)
+}
 const unsaved = () => dirty.value || dirtyPrograms.value.size > 0 || writing.value
 defineExpose({ hasUnsavedChanges: unsaved, isWriting: () => writing.value || opening.value })
 let controller: AbortController | undefined
@@ -64,6 +87,9 @@ async function load(target: Destination) {
   controller?.abort()
   const abort = new AbortController()
   controller = abort
+  if (selected.value !== target.program) listed.value = undefined
+  label.value = labelAddress.value = ""
+  metadataOnly.value = false
   selected.value = target.program
   position.value = target
   input.value = target.address
@@ -77,14 +103,27 @@ async function load(target: Destination) {
     return
   }
   try {
-    const data = await analysisApi.analysisFunction(props.projectId, target.program, target.address, abort.signal, target.fileId)
+    const args = [props.projectId, target.program, target.address, abort.signal, target.fileId] as const
+    let data: AnalysisFunction
+    try {
+      data = await analysisApi.analysisFunction(...args)
+    } catch (caught) {
+      if (abort.signal.aborted) return
+      // Analysis can still expose native symbols when pseudo-C is unavailable.
+      const fields = await analysisApi.analysisFunctionMetadata(...args).catch(() => { throw caught })
+      if (abort.signal.aborted) return
+      data = { ...fields, pseudocode: "", calls: [], callers: [], calls_truncated: false, callers_truncated: false }
+      metadataOnly.value = true
+      inspectorTab.value = "symbols"
+      error.value = t("ghEditor.noCode") + " " + message(caught)
+    }
     if (abort.signal.aborted) return
-    if ((target.fileId && target.fileId !== data.file_id) || (target.program.startsWith("/") && data.program !== target.program)) throw Error(t("ghEditor.old"))
+    if (!data.session_generation || data.session_generation !== props.sessionGeneration || (target.fileId && target.fileId !== data.file_id) || (target.program.startsWith("/") && data.program !== target.program)) throw Error(t("ghEditor.old"))
     fn.value = data
     position.value = { ...target, address: data.address, fileId: data.file_id }
     input.value = data.address
   } catch (caught) {
-    if (!abort.signal.aborted) error.value = message(caught)
+    if (!abort.signal.aborted) { metadataOnly.value = false; error.value = message(caught) }
   } finally { if (!abort.signal.aborted) busy.value = false }
 }
 async function ensureOpen(path: string) {
@@ -105,7 +144,7 @@ async function go(target: Destination, mode: "new" | "back" | "next" | "reload" 
     if (source && !target.address && fn.value) {
       const current = fn.value
       const fresh = await analysisApi.analysisFunction(props.projectId, current.program, current.address, undefined, current.file_id)
-      if (current.file_id !== fresh.file_id) throw Error(t("ghEditor.old"))
+      if (current.file_id !== fresh.file_id || current.session_generation !== fresh.session_generation) throw Error(t("ghEditor.old"))
       const resolved = resolvedCall(fresh.calls, source)
       if (!resolved?.address) throw Error(t("ghEditor.unmapped"))
       target = { ...target, address: resolved.address }
@@ -169,15 +208,23 @@ const releaseGuard = navigation.beforeLeave(() => {
 })
 onBeforeUnmount(() => { releaseGuard(); controller?.abort(); disposed = true; fullscreen.value = false })
 
+function createLabel() {
+  const target = identity.value
+  if (!target || !label.value.trim() || !labelAddress.value.trim()) return
+  void mutate(() => analysisApi.createAnalysisLabel(props.projectId, selected.value,
+    labelAddress.value.trim(), label.value.trim(), target))
+}
 async function mutate(run: () => Promise<Record<string, unknown>>) {
-  if (blocked.value || !fn.value || !names.value.includes(selected.value)) return
+  if (blocked.value || !names.value.includes(selected.value)) return
+  const guard = identity.value
+  if (!guard || !compatible(selected.value, guard)) { error.value = t("ghEditor.old"); return }
   const target = snapshot()
   const tab = inspectorTab.value
   writing.value = true
   error.value = ""
   try {
     const response = await run()
-    edited(target.program, response.autosave)
+    edited(target.program, guard, response.autosave)
     notifications.success(t("ghPolicy.edited"))
     revision.value++
     await load(target)
@@ -188,16 +235,20 @@ async function mutate(run: () => Promise<Record<string, unknown>>) {
 }
 async function save() {
   const program = selected.value
-  if (!program || blocked.value || !names.value.includes(program) || dirty.value) return
+  const guard = dirtyPrograms.value.get(program) ?? identity.value
+  if (!guard || !program || blocked.value || !names.value.includes(program) || dirty.value) return
+  if (identity.value && !compatible(program, identity.value)) { error.value = t("ghEditor.old"); return }
   writing.value = true
   error.value = ""
   try {
-    const response = await analysisApi.saveAnalysisProgram(props.projectId, program)
+    const response = await analysisApi.saveAnalysisProgram(props.projectId, program, guard)
+    if (response.session_generation !== guard.session_generation || response.file_id !== guard.file_id
+      || response.path !== program || (response.queued !== true && response.success !== true)) throw Error(t("ghPolicy.unconfirmed"))
     if (response.queued === true) {
-      edited(program, response)
+      edited(program, guard, response)
       notifications.info(t("ghPolicy.queued", { seconds: response.delay_seconds }))
     } else {
-      dirtyPrograms.value.delete(program)
+      confirmed(program, guard)
       notifications.success(t("notifications.saved"))
     }
   } catch (caught) { error.value = message(caught) }
@@ -216,7 +267,7 @@ async function save() {
           <option v-for="name in names" :key="name" :value="name">{{ name }}{{ dirtyPrograms.has(name) ? ' •' : '' }}</option>
         </select>
         <span v-if="dirty || dirtyPrograms.has(selected)" role="status" class="max-w-full break-words px-1 text-xs text-amber-700 dark:text-amber-300">{{ t(dirty ? 'ghEditor.dirty' : pending.has(selected) ? 'ghPolicy.pending' : 'analysis.unsavedProgram') }}</span>
-        <Button size="sm" class="gap-1.5 px-2" :title="t('analysis.saveProgram')" :aria-label="t('analysis.saveProgram')" :disabled="!selected || blocked || dirty" @click="save"><Save class="size-4"/><span :class="{ 'sr-only': narrow }">{{ t('analysis.saveProgram') }}</span></Button>
+        <Button size="sm" class="gap-1.5 px-2" :title="t('analysis.saveProgram')" :aria-label="t('analysis.saveProgram')" :disabled="!selected || blocked || dirty || (!identity && !dirtyPrograms.has(selected))" @click="save"><Save class="size-4"/><span :class="{ 'sr-only': narrow }">{{ t('analysis.saveProgram') }}</span></Button>
         <Button size="icon" variant="ghost" class="size-8" :title="t(fullscreen ? 'ghEditor.restore' : 'ghEditor.zoom')" :aria-label="t(fullscreen ? 'ghEditor.restore' : 'ghEditor.zoom')" @click="fullscreen = !fullscreen"><Minimize2 v-if="fullscreen" class="size-4"/><Maximize2 v-else class="size-4"/></Button>
       </div>
       <div v-if="!wide" class="flex border-b border-border p-1 text-[11px] [&>button]:text-[inherit]">
@@ -224,11 +275,11 @@ async function save() {
         <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :class="(pane !== 'inspector' && (!narrow || pane === 'code')) ? 'bg-muted text-primary' : ''" :disabled="!selected" @click="pane = 'code'"><CodeXml class="size-4"/>{{ t('ghEditor.code') }}</Button>
         <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :disabled="!fn" :class="(pane === 'inspector') ? 'bg-muted text-primary' : ''" @click="pane = 'inspector'"><PanelRight class="size-4"/>{{ t('ghEditor.details') }}</Button>
       </div>
-      <div v-if="error" role="alert" class="flex items-center justify-between gap-1 border-b border-border px-3 py-1 text-xs text-destructive"><span class="break-words">{{ error }}</span><Button v-if="!fn && position.address" size="sm" variant="outline" @click="go(snapshot(), 'reload')">{{ t('common.retry') }}</Button><Button size="sm" variant="ghost" @click="error = ''">{{ t('common.close') }}</Button></div>
+      <div v-if="error" role="alert" class="flex items-center justify-between gap-1 border-b border-border px-3 py-1 text-xs text-destructive"><span class="break-words">{{ error }}</span><Button v-if="(!fn || metadataOnly) && position.address" size="sm" variant="outline" @click="go(snapshot(), 'reload')">{{ t('common.retry') }}</Button><Button size="sm" variant="ghost" @click="error = ''">{{ t('common.close') }}</Button></div>
       <div class="flex min-h-0 flex-1" :inert="blocked">
         <aside v-show="!narrow || pane === 'browser'" class="min-w-0 shrink-0 border-r border-border" :class="narrow ? 'w-full' : 'w-[clamp(12rem,20%,18rem)]'" :aria-label="t('ghEditor.tree')">
           <FunctionBrowser ref="browser" :project-id="projectId" :selected="selected" :address="position.address" :folder="folder" :files="files" :folders="folders" :revision="revision" :active="active"
-            @navigate="emit('folder', $event)" @open="choose($event)" @choose="chooseFunction"/>
+            @navigate="emit('folder', $event)" @open="choose($event)" @choose="chooseFunction" @identity="identify"/>
         </aside>
         <div v-show="wide || (narrow ? pane === 'code' : pane !== 'inspector')" class="flex min-w-0 flex-1 flex-col">
           <div v-if="selected" class="flex flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5">
@@ -242,10 +293,16 @@ async function save() {
             <Button v-if="fn" size="icon" class="size-8" variant="ghost" :title="t('ghEditor.refresh')" :aria-label="t('ghEditor.refresh')" @click="go(snapshot(), 'reload')"><RefreshCw class="size-4"/></Button>
           </div>
           <ProgramData v-if="selected && view !== 'pseudocode'" :key="selected + view" :project="projectId" :program="selected" :view="view" />
-          <FunctionCode v-if="fn" v-show="view === 'pseudocode'" ref="code" :fn="fn" :position="position" @jump="jump"/>
-          <div v-else-if="view === 'pseudocode'" class="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center text-sm text-muted-foreground" role="status">
+          <FunctionCode v-if="fn && !metadataOnly" v-show="view === 'pseudocode'" ref="code" :fn="fn" :position="position" @jump="jump"/>
+          <div v-else-if="view === 'pseudocode'" class="m-auto flex min-h-0 max-w-sm flex-col items-center gap-3 overflow-y-auto p-4 text-center text-sm text-muted-foreground">
             <CodeXml class="size-8" :class="{ 'animate-pulse': busy || opening }"/>
-            {{ t(busy || opening ? 'ghEditor.loading' : selected ? 'ghEditor.pick' : 'ghEditor.choose') }}
+            <p role="status">{{ t(busy || opening ? 'ghEditor.loading' : metadataOnly ? 'ghEditor.metadataOnly' : selected ? 'ghEditor.pick' : 'ghEditor.choose') }}</p>
+            <p v-if="metadataOnly" class="break-all font-mono">{{ fn?.signature }}</p>
+            <form v-else-if="selected && !busy" class="w-full space-y-2 text-left text-foreground" @submit.prevent="createLabel">
+              <label class="block">{{ t('analysis.address') }}<TextInput v-model="labelAddress" :disabled="!identity" required /></label>
+              <label class="block">{{ t('analysis.labelName') }}<TextInput v-model="label" :disabled="!identity" required :maxlength="255" /></label>
+              <Button size="sm" type="submit" :disabled="!identity || !label.trim() || !labelAddress.trim()">{{ t('analysis.createLabel') }}</Button>
+            </form>
           </div>
         </div>
         <aside v-if="fn" v-show="wide || pane === 'inspector'" class="min-w-0 border-l border-border" :class="wide ? 'w-[clamp(16rem,24%,22rem)]' : 'flex-1'" :aria-label="t('ghEditor.details')">

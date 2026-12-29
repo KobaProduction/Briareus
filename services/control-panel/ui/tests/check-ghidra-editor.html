@@ -24,12 +24,77 @@ async function click(label) {
   await until(() => button(label) && !button(label).disabled, "Missing " + label)
   button(label).click()
 }
+function set(el, value) {
+  el.value = value
+  el.dispatchEvent(new (win().Event)(el.tagName === "SELECT" ? "change" : "input", { bubbles:true }))
+}
+async function checkGuards() {
+  const fixture = win().terminalGhidraFixture
+  fixture.staleSave = true
+  await click("Save program")
+  await until(() => doc().querySelector('[role="alert"]') && button("Save program") && !button("Save program").disabled, "Stale receipt not reported")
+  assert(text().includes("Unsaved annotation changes"),"A different session cleared the edit")
+  fixture.staleSave = false
+  await click("Save program")
+  await until(()=>!text().includes("Unsaved annotation changes"),"Save not confirmed")
+  await click("Functions")
+  doc().querySelector('button[title^="ConnectConsole"]').click()
+  const inspector = () => doc().querySelector('aside[aria-label="Inspector"]')
+  const prototype = () => inspector()?.querySelector("textarea")
+  await until(()=>prototype()?.value === "void ConnectConsole(void)", "Missing fallback function")
+  set(prototype(), "int ConnectConsole(void)")
+  await click("Apply")
+  await until(()=>text().includes("Prototype conflict"),"Missing prototype precondition")
+  assert(prototype().value === "int ConnectConsole(void)", "Lost prototype draft")
+  await click("Reset")
+  const operation = inspector().querySelector("select")
+  await until(()=>!operation.disabled,"Reset failed")
+  set(operation, "applyVariableType")
+  const variable = () => [...inspector().querySelectorAll("button")].find(el => el.innerText.includes("EFI_STATUS"))
+  await until(variable,"Missing variable")
+  variable().click()
+  const replacement = inspector().querySelectorAll("input")[1]
+  set(replacement,"unsigned int")
+  await click("Apply")
+  await until(()=>text().includes("Type conflict"),"Missing type precondition")
+  assert(replacement.value === "unsigned int", "Lost type draft")
+  await click("Release")
+  await click("Confirm")
+  await until(()=>fixture.releasing && replacement.closest("[inert]"), "Editor was active while releasing")
+  fixture.releaseFailed = true
+  await until(()=>text().includes("Release interrupted") && !replacement.closest("[inert]"),"Failed release left editor locked")
+  assert(replacement.isConnected && replacement.value === "unsigned int","Failed release discarded a draft")
+}
+async function checkEmptyProgram() {
+  frame.style.width = "375px"
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=ghidra&editor&unanalysed"
+  await new Promise(resolve=>frame.addEventListener("load",resolve,{once:true}))
+  await click("Inspect")
+  await click("Code")
+  const form = () => button("Create symbol label")?.closest("form")
+  await until(() => form() && !form().querySelector("input").disabled, "No address label form before analysis")
+  const inputs = form().querySelectorAll("input")
+  set(inputs[0], "ram:0001")
+  set(inputs[1], "Start")
+  const root = doc().querySelector('section[aria-label="Program workbench"]')
+  assert(root.scrollWidth <= root.clientWidth, "Mobile workbench overflow")
+  await click("Create symbol label")
+  await until(() => win().terminalGhidraFixture.label === "ram:0001:Start", "Failed label before analysis")
+  result.textContent += "\nPASS mobile label before analysis"
+}
 async function check(view) {
   frame.src = "/tests/terminal-ghidra-598.fixture.html?view=" + view + "&editor&navigation"
   await new Promise(resolve=>frame.addEventListener("load",resolve,{once:true}))
   await click("Inspect")
   const entry = () => doc().querySelector('button[title^="InitializeBootDevices"]')
   await until(entry,"Missing function list")
+  const create = button("Create symbol label")
+  assert(create, "Missing program-level label form")
+  const inputs = create.closest("form").querySelectorAll("input")
+  set(inputs[0], "ram:00400010")
+  set(inputs[1], "BootHeader")
+  await click("Create symbol label")
+  await until(()=>win().terminalGhidraFixture.label === "ram:00400010:BootHeader" && entry() && visible(entry()),"Label creation failed")
   entry().click()
   await until(()=>button("ReadBootOrder"),"Missing click target")
   const code = () => doc().querySelector('div[role="region"]')
@@ -52,14 +117,24 @@ async function check(view) {
   await until(()=>!button("Apply").disabled,"No draft")
   await click("Go to settings")
   await click("Cancel")
+  await until(() => !doc().querySelector('[role="alertdialog"]'), "First dialog did not close")
   win().history.back()
+  await until(() => win().location.hash.endsWith("settings") && text().includes("Discard unsaved Ghidra"), "No Back confirmation")
   await click("Cancel")
   await until(()=>win().location.hash.endsWith("projects"), "Navigation was not restored")
   assert(note().value === "Editor regression","Lost draft")
-  win().terminalGhidraFixture.partialPrograms = true
   await click("Files")
   const folder = () => doc().querySelector('button[title="/Boot"]')
   await until(folder,"Missing project folder")
+  await until(() => !doc().querySelector('[role="alertdialog"]'), "History confirmation did not close")
+  win().terminalGhidraFixture.uncertain = true
+  folder().click()
+  await until(() => text().includes("Discard unsaved Ghidra"), "Uncertain session removed the editor without asking")
+  await click("Cancel")
+  await until(() => !doc().querySelector('[role="alertdialog"]'), "Session confirmation did not close")
+  assert(note()?.value === "Editor regression", "Draft lost after native timeout")
+  win().terminalGhidraFixture.uncertain = false
+  win().terminalGhidraFixture.partialPrograms = true
   folder().click()
   await until(()=>text().includes("Unable to read active programs"),"Missing partial state")
   win().terminalGhidraFixture.partialPrograms = false
@@ -75,13 +150,13 @@ async function check(view) {
   description.dispatchEvent(new (win().Event)("input",{bubbles:true}))
   await click("Apply annotation")
   await until(()=>text().includes("Updated description"),"Annotation did not persist")
-  await click("Save program")
-  await until(()=>!text().includes("Unsaved changes"),"Save not confirmed")
+  await checkGuards()
   result.textContent += "\nPASS " + view
 }
 try {
   await check("ghidra")
   await check("analyzer")
+  await checkEmptyProgram()
   result.textContent += "\nALL CHECKS PASSED"
 } catch(error) { result.textContent += "\nFAIL " + error.message + "\n" + text().slice(-800) }
 </script></html>

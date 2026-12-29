@@ -19,6 +19,10 @@ const label = ref("")
 const variables = ref<Array<{ name: string; type: string; parameter: boolean }>>([])
 const variable = ref("")
 const replacement = ref("")
+const priorType = computed(() => {
+  const found = variables.value.filter(row => row.name === variable.value.trim())
+  return found.length === 1 ? found[0].type : ""
+})
 const error = ref("")
 const loading = ref(false)
 const dirty = computed(() => name.value !== fn.name || signature.value !== (fn.signature || "") || !!label.value || !!replacement.value)
@@ -47,13 +51,16 @@ function select() {
 }
 function submit() {
   const { program } = fn
-  const rename = { file_id: fn.file_id, address: fn.address, old_name: fn.name, new_name: name.value.trim() }
+  const identity = { file_id: fn.file_id, session_generation: fn.session_generation }
+  const rename = { ...identity, address: fn.address, old_name: fn.name, new_name: name.value.trim() }
   switch (operation.value) {
-    case "prototype": return emit("mutation", () => analysisApi.setAnalysisPrototype(project, program, fn.address, signature.value.trim(), fn.file_id))
+    case "prototype": return emit("mutation", () => analysisApi.setAnalysisPrototype(project, program, fn.address, signature.value.trim(), fn.signature, identity))
     case "renameFunction": return emit("mutation", () => analysisApi.renameFunctionAt(project, program, rename))
-    case "createLabel": return emit("mutation", () => analysisApi.createAnalysisLabel(project, program, address.value.trim(), label.value.trim(), fn.file_id))
-    case "applyVariableType": return emit("mutation", () => analysisApi.setAnalysisVariableType(project, program, fn.address, variable.value.trim(), replacement.value.trim(), fn.file_id))
-    case "applyVariableRename": return emit("mutation", () => analysisApi.renameAnalysisVariable(project, program, fn.address, variable.value.trim(), replacement.value.trim(), fn.file_id))
+    case "createLabel": return emit("mutation", () => analysisApi.createAnalysisLabel(project, program, address.value.trim(), label.value.trim(), identity))
+    case "applyVariableType":
+      if (!priorType.value) return
+      return emit("mutation", () => analysisApi.setAnalysisVariableType(project, program, fn.address, variable.value.trim(), replacement.value.trim(), priorType.value, identity))
+    case "applyVariableRename": return emit("mutation", () => analysisApi.renameAnalysisVariable(project, program, fn.address, variable.value.trim(), replacement.value.trim(), identity))
   }
 }
 </script>
@@ -84,7 +91,7 @@ function submit() {
       <label class="block">{{ t(operation === 'applyVariableType' ? 'analysis.variableType' : 'analysis.newVariableName') }}<TextInput v-model="replacement" required /></label>
     </template>
     <div v-if="operation !== 'renameFunction' || !managed" class="flex gap-2">
-      <Button size="sm" type="submit" :disabled="!dirty">{{ t('ghEditor.apply') }}</Button>
+      <Button size="sm" type="submit" :disabled="!dirty || (operation === 'applyVariableType' && !priorType)">{{ t('ghEditor.apply') }}</Button>
       <Button size="sm" variant="ghost" @click="select">{{ t('ghEditor.reset') }}</Button>
     </div>
   </form>

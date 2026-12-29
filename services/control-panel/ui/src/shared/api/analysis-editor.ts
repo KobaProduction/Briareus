@@ -8,6 +8,7 @@ export interface AnalysisCall {
   program?: string
   file_id?: string
   library?: string
+  import_name?: string
   reason?: string
   /** One-based pseudocode line, zero-based UTF-16 offsets with exclusive end. */
   line?: number
@@ -15,9 +16,13 @@ export interface AnalysisCall {
   end?: number
 }
 
-export interface AnalysisFunction {
-  program: string
+export interface ProgramIdentity {
   file_id: string
+  session_generation: string
+}
+
+export interface AnalysisFunction extends ProgramIdentity {
+  program: string
   address: string
   name: string
   signature: string
@@ -28,8 +33,7 @@ export interface AnalysisFunction {
   callers_truncated: boolean
 }
 
-export interface AnalysisFunctionPage {
-  file_id?: string
+export interface AnalysisFunctionPage extends ProgramIdentity {
   functions: Array<{ name: string; address: string; is_thunk?: boolean; is_external?: boolean }>
   next_offset: number | null
 }
@@ -41,9 +45,8 @@ export type AnalysisComments = Record<AnalysisCommentType, string | null> & {
   address: string
 }
 
-export interface AnalysisCommentInput {
+export interface AnalysisCommentInput extends ProgramIdentity {
   address: string
-  file_id: string
   type: AnalysisCommentType
   previous: string
   comment: string
@@ -70,9 +73,8 @@ export interface AnalysisAnnotation {
   original_comment?: string | null
 }
 
-export interface AnalysisAnnotationInput {
+export interface AnalysisAnnotationInput extends ProgramIdentity {
   address: string
-  file_id: string
   revision: string
   expected_native_name: string
   name: string
@@ -82,9 +84,8 @@ export interface AnalysisAnnotationInput {
   replace_existing_comment: boolean
 }
 
-interface RenameInput {
+interface RenameInput extends ProgramIdentity {
   address: string
-  file_id: string
   old_name: string
   new_name: string
 }
@@ -106,6 +107,9 @@ export const editorApi = {
     read<AnalysisFunctionPage>(id, "functions", { program, q, offset: String(offset) }, signal),
   analysisFunction: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string) =>
     read<AnalysisFunction>(id, "function", { program, address, ...(expectedFileId ? { file_id: expectedFileId } : {}) }, signal),
+  analysisFunctionMetadata: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string) =>
+    read<Pick<AnalysisFunction, "program" | "address" | "name" | "signature" | keyof ProgramIdentity>>(
+      id, "function", { program, address, metadata: "true", ...(expectedFileId ? { file_id: expectedFileId } : {}) }, signal),
   analysisComments: (id: string, program: string, address: string, signal?: AbortSignal) =>
     read<AnalysisComments>(id, "function/comments", { program, address }, signal),
   analysisAnnotation: (id: string, program: string, address: string, signal?: AbortSignal) =>

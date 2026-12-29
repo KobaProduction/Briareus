@@ -37,6 +37,7 @@ import {
   type NotificationLevel,
 } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
+import { useEditorAvailability } from "./editor-availability"
 import AuthLocaleSwitch from "./ui/AuthLocaleSwitch.vue"
 import RealtimeStatus from "./ui/RealtimeStatus.vue"
 import SidebarNav from "./ui/SidebarNav.vue"
@@ -195,6 +196,7 @@ const selectedService = computed(() =>
 const serviceAvailable = computed(
   () => !selectedServiceId.value || selectedService.value?.connected === true || (import.meta.env.DEV && Boolean(import.meta.env.VITE_CONTROL_PANEL_DEV_BACKEND)),
 )
+const { editorOwner, retainEditor } = useEditorAvailability(selectedServiceId, session, serviceAvailable)
 const current = computed(() => {
   if (selectedServiceId.value) {
     const id = selectedServiceId.value
@@ -493,7 +495,10 @@ onBeforeUnmount(() => {
         {{ t("app.gatewayUnavailable") }} · {{ error }}
       </div>
       <div class="app-content mx-auto max-w-[1600px] p-2.5 sm:p-3 lg:p-4">
-        <ServicePageTabs v-if="selectedServiceId && serviceAvailable" :key="selectedServiceId" :hand="selectedServiceId">
+        <p v-if="retainEditor && !serviceAvailable" role="status" class="mb-3 rounded-lg border bg-muted p-3 text-sm">
+          {{ t("services.unavailableRoute", { name: selectedService?.name || selectedServiceId }) }}
+        </p>
+        <ServicePageTabs v-if="selectedServiceId && (serviceAvailable || retainEditor)" :key="editorOwner ?? selectedServiceId" :hand="selectedServiceId">
           <component :is="current.component" :key="current.id" v-bind="current.props" />
         </ServicePageTabs>
         <component v-else-if="serviceAvailable" :is="current.component" :key="current.id" v-bind="current.props" />

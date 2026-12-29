@@ -1,5 +1,7 @@
 //! Stable project identities and exclusive, fail-closed worker ownership.
 mod autosave;
+pub(crate) use autosave::job_call as native_call;
+pub(crate) use autosave::{receipt_errors, saved};
 #[cfg(test)]
 mod autosave_tests;
 mod coverage_events;

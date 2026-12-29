@@ -246,3 +246,72 @@ async fn rename_during_unrelated_autosave() {
     gate.resume.notify_one();
     schedule.shutdown().await;
 }
+
+async fn pause_release(
+    pair: &Pair,
+    id: &str,
+) -> (Arc<SaveBarrier>, JoinHandle<briareus_scheduler::Outcome>) {
+    use briareus_scheduler::{Job, Plan};
+    let gate = Arc::new(SaveBarrier::default());
+    *pair.first.paused_save.lock().await = Some(gate.clone());
+    let pool = pair.pool.clone();
+    let mut job = Job::new("save_and_close", id, Plan::Idle { seconds: 60 }).unwrap();
+    job.generation = pool.activity.generation(id).unwrap();
+    job.manual = true;
+    let release = tokio::spawn(async move { pool.expire_project(&job, LIMIT).await });
+    timeout(LIMIT, gate.started.notified()).await.unwrap();
+    (gate, release)
+}
+
+async fn shutdown_while_releasing(pair: &Pair, first: &str) -> Value {
+    let (gate, release) = pause_release(pair, first).await;
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    let shutdown = pair.pool.shutdown_sessions_until(deadline);
+    tokio::pin!(shutdown);
+    assert!(
+        timeout(Duration::from_millis(80), &mut shutdown)
+            .await
+            .is_err()
+    );
+    gate.resume.notify_one();
+    assert!(matches!(
+        release.await.unwrap(),
+        briareus_scheduler::Outcome::Done
+    ));
+    shutdown.await
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_routing_after_http_grace_and_closes_second_project() {
+    let pair = Pair::new().await;
+    let first = pair.create("releasing").await;
+    let second = pair.create("free").await;
+    let report = shutdown_while_releasing(&pair, &first).await;
+    assert_eq!(report["closed_workers"], json!([1]));
+    assert_eq!(report["complete"], true);
+    assert_eq!(
+        pair.pool.session_info(&second).await.unwrap()["session"],
+        "available"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_routing_wait_is_bounded_even_when_release_remains_blocked() {
+    let pair = Pair::new().await;
+    let first = pair.create("blocked").await;
+    let (gate, release) = pause_release(&pair, &first).await;
+    for budget in [Duration::ZERO, Duration::from_millis(50)] {
+        let shutdown = pair
+            .pool
+            .shutdown_sessions_until(tokio::time::Instant::now() + budget);
+        let report = timeout(Duration::from_millis(500), shutdown).await.unwrap();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["reason"], "shutdown_routing_timeout");
+    }
+    gate.resume.notify_one();
+    assert!(matches!(
+        release.await.unwrap(),
+        briareus_scheduler::Outcome::Done
+    ));
+    assert_eq!(pair.first.saves.load(Ordering::SeqCst), 1);
+}

@@ -138,11 +138,14 @@ impl ProjectPool {
         policy: WorkerPolicy,
     ) -> Result<(), EngineError> {
         if !policy.enabled
-            && policy.close
             && let Slot::Active(project) = state
         {
             let id = project.id()?;
-            self.close_locked(index, state, &id).await?;
+            if policy.close {
+                self.close_locked(index, state, &id).await?;
+            } else {
+                self.flush_pending(index, state, &id).await?;
+            }
         }
         Ok(())
     }
@@ -354,14 +357,19 @@ impl ProjectPool {
 
     /// Reconcile the existing supervisor's observed process generation.
     /// A busy worker is not forcibly interrupted by an ordinary control call.
-    pub async fn control_worker(&self, spec: WorkerControl<'_>) -> Result<Value, EngineError> {
-        self.control_checked(spec, None).await
+    pub async fn control_worker(
+        &self,
+        spec: WorkerControl<'_>,
+        jobs: Option<&crate::jobs::Jobs>,
+    ) -> Result<Value, EngineError> {
+        self.control_checked(spec, None, jobs).await
     }
 
     pub(super) async fn control_checked(
         &self,
         spec: WorkerControl<'_>,
-        expected: Option<(&restart::Restart, Option<&crate::jobs::Jobs>)>,
+        expected: Option<&restart::Restart>,
+        jobs: Option<&crate::jobs::Jobs>,
     ) -> Result<Value, EngineError> {
         let _allocation = self.lifecycle()?;
         let worker = self
@@ -369,10 +377,15 @@ impl ProjectPool {
             .get(spec.index)
             .ok_or(EngineError::Invalid("worker_index"))?;
         let mut state = worker.state.try_lock().map_err(|_| restart::busy())?;
-        let _reservation = self.reserve_restart(expected, worker, &state).await?;
+        let _reservation = self
+            .reserve_restart(spec.index, expected, jobs, &state)
+            .await?;
         if let Slot::Active(project) = &*state {
             let id = project.id()?;
             self.flush_pending(spec.index, &mut state, &id).await?;
+        }
+        if worker.queued.load(Ordering::Acquire) > 0 {
+            return Err(restart::busy());
         }
         let pending = self.choose_control(worker, &mut state, &spec)?;
         self.wait_control(worker, &mut state, &spec, &pending).await

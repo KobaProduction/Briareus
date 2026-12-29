@@ -1,5 +1,5 @@
 import { request, jsonBody } from "./transport"
-import { editorApi } from "./analysis-editor"
+import { editorApi, type ProgramIdentity } from "./analysis-editor"
 export * from "./analysis-editor"
 
 export interface ProjectPolicy {
@@ -101,11 +101,11 @@ export const analysisApi = {
   recoverAnalysisWorker: (index: number, token: string, project: string | null): Promise<Record<string, unknown>> =>
     request(`/api/analysis/workers/${index}/recover`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project }) }),
   inspectAnalysisProgram: (id: string, program: string, view: string, offset = 0, functionAddress = ""): Promise<unknown> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program?program=${encodeURIComponent(program)}&view=${encodeURIComponent(view)}&offset=${offset}&function=${encodeURIComponent(functionAddress)}`),
-  createAnalysisLabel: (id: string, program: string, address: string, name: string, fileId: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/label`, { method: "POST", body: jsonBody({ program, file_id: fileId, address, name }) }),
+  createAnalysisLabel: (id: string, program: string, address: string, name: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/label`, { method: "POST", body: jsonBody({ program, ...identity, address, name }) }),
   openAnalysisProgram: (id: string, path: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/open`, { method: "POST", body: jsonBody({ path }) }),
-  renameAnalysisVariable: (id: string, program: string, address: string, oldName: string, newName: string, fileId: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable/rename`, { method: "POST", body: jsonBody({ program, file_id: fileId, address, old_name: oldName, new_name: newName }) }),
-  setAnalysisVariableType: (id: string, program: string, address: string, variableName: string, newType: string, fileId: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable`, { method: "POST", body: jsonBody({ program, file_id: fileId, address, variable_name: variableName, new_type: newType }) }),
-  setAnalysisPrototype: (id: string, program: string, address: string, prototype: string, fileId: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/prototype`, { method: "POST", body: jsonBody({ program, file_id: fileId, address, prototype }) }),
-  saveAnalysisProgram: (id: string, program: string): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/save`, { method: "POST", body: jsonBody({ program }) }),
+  renameAnalysisVariable: (id: string, program: string, address: string, oldName: string, newName: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable/rename`, { method: "POST", body: jsonBody({ program, ...identity, address, old_name: oldName, new_name: newName }) }),
+  setAnalysisVariableType: (id: string, program: string, address: string, variableName: string, newType: string, expectedType: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable`, { method: "POST", body: jsonBody({ program, ...identity, address, variable_name: variableName, new_type: newType, expected_type: expectedType }) }),
+  setAnalysisPrototype: (id: string, program: string, address: string, prototype: string, expectedPrototype: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/prototype`, { method: "POST", body: jsonBody({ program, ...identity, address, prototype, expected_prototype: expectedPrototype }) }),
+  saveAnalysisProgram: (id: string, program: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/save`, { method: "POST", body: jsonBody({ program, ...identity }) }),
   analysisCoverage: (id: string, program: string, full = false): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/coverage?program=${encodeURIComponent(program)}&full=${full}`),
 }

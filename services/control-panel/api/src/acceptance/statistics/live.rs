@@ -92,7 +92,7 @@ async fn agent_change(f: &Fixture, project: &str) {
     assert_eq!(note["raw_name"], "CollectReadings");
     let args = json!({
         "project_id":project.rsplit('/').next().unwrap(),
-        "program":BOOT, "address":MAIN, "file_id":note["file_id"], "revision":note["revision"],
+        "session_generation":note["session_generation"],"program":BOOT, "address":MAIN, "file_id":note["file_id"], "revision":note["revision"],
         "name":"read_sensor_pair","description":"Read the sensor twice.",
         "expected_native_name":note["raw_name"],"confidence":"hypothesis",
         "evidence":{"kind":"manual","reference":"fixture"},"replace_existing_comment":false
