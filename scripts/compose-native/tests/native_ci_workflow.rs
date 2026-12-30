@@ -278,3 +278,123 @@ fn grafana_postgres_workflow_selects_current_disposable_tests() {
     assert!(commands.contains("policy_store::tests::postgres_ -- --ignored"));
     assert!(!commands.contains("postgres_legacy_transfer_and_independent_policy"));
 }
+
+#[test]
+fn disposable_postgres_fixtures_select_only_their_actual_consumers() {
+    for file in [
+        "coolify.yaml",
+        "waylane.yaml",
+        "source-control.yaml",
+        "gateway.yaml",
+        "server-panel-integration.yaml",
+        "grafana.yaml",
+        "signoz.yaml",
+        "owner-accounts.yaml",
+    ] {
+        let model = workflow(file);
+        for event in ["push", "pull_request"] {
+            check_provider_paths(file, workflow_paths(&model, event));
+        }
+    }
+}
+
+fn check_provider_paths(file: &str, paths: Vec<String>) {
+    let rules = paths
+        .into_iter()
+        .filter(|s| s.contains("shared/provider-accounts/"))
+        .collect::<Vec<_>>();
+    let mut expected = vec!["shared/provider-accounts/**"];
+    if file != "owner-accounts.yaml" {
+        expected.push("!shared/provider-accounts/tests/**");
+    }
+    if matches!(file, "signoz.yaml" | "grafana.yaml" | "waylane.yaml") {
+        expected.push("shared/provider-accounts/tests/support/**");
+    }
+    assert_eq!(rules, expected, "{file}");
+}
+
+#[test]
+fn dedicated_jobs_follow_real_contract_consumers() {
+    let graph = briareus_compose::audit::owners(&root()).unwrap();
+    let files = fs::read_dir(root().join(".github/workflows")).unwrap();
+    let inputs = files.map(|f| f.unwrap().path());
+    for file in inputs.filter(|p| is_workflow_file(p)) {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let model = workflow(name);
+        for event in ["push", "pull_request"] {
+            if !model["on"][event]["paths"].is_array() {
+                continue;
+            }
+            let paths = workflow_paths(&model, event);
+            for owner in graph.values() {
+                check_owner_inputs(name, owner, &paths);
+            }
+        }
+    }
+}
+
+fn check_owner_inputs(file: &str, owner: &briareus_compose::audit::Owner, paths: &[String]) {
+    let path = &owner.directory;
+    if !paths.contains(&format!("{path}/**")) && !paths.contains(&format!("{path}/src/**")) {
+        return;
+    }
+    for dep in &owner.dependencies {
+        if dep.starts_with("shared/") || dep.starts_with("contracts/") {
+            assert!(
+                paths.contains(&format!("{dep}/**")),
+                "{file}: missing {dep} for {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn grouped_ci_uses_native_closure_and_no_rename_loss() {
+    let select = run_commands(&workflow("select-hands.yaml"), "select");
+    assert!(select.contains("--no-renames -z"));
+    assert!(select.contains("--example affected_hands"));
+    assert!(!select.contains("-- shared/"));
+    let owner = workflow("owner-accounts.yaml");
+    for event in ["push", "pull_request"] {
+        assert!(
+            workflow_paths(&owner, event).contains(&"tests/fixtures/provider-extension/**".into())
+        );
+    }
+}
+
+#[test]
+fn cargo_cache_is_scoped_to_public_downloads() {
+    let path = root().join(".github/actions/cargo-registry/action.yml");
+    let action = parse(&fs::read_to_string(path).unwrap()).unwrap();
+    let cache = &action["runs"]["steps"][0]["with"];
+    let paths = cache["path"].as_str().unwrap().lines().collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        ["~/.cargo/registry/cache", "~/.cargo/registry/index"]
+    );
+    let key = cache["key"].as_str().unwrap();
+    assert!(key.contains("hashFiles(inputs.lockfiles)") && key.contains("runner.arch"));
+    let source_control = run_commands(&workflow("source-control.yaml"), "native-contracts");
+    assert!(!source_control.contains("CARGO_TARGET_DIR="));
+}
+
+#[test]
+fn appium_only_builds_the_image_for_appium_inputs() {
+    let model = workflow("appium.yaml");
+    let jobs = &model["jobs"];
+    assert_eq!(jobs["select"]["with"]["candidates"], "appium");
+    let integration = &jobs["appium-contracts"];
+    assert_eq!(integration["needs"], "select");
+    assert!(integration["if"].is_null());
+    let steps = integration["steps"].as_array().unwrap();
+    let image = &steps[step_index(steps, "Build native standalone Hand image")];
+    assert_eq!(
+        image["if"],
+        "contains(fromJSON(needs.select.outputs.owners), 'appium')"
+    );
+    for event in ["push", "pull_request"] {
+        let paths = workflow_paths(&model, event);
+        assert!(paths.contains(&".github/workflows/select-hands.yaml".into()));
+        assert!(paths.contains(&"shared/services/catalog/**".into()));
+    }
+}

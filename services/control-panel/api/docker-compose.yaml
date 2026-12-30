@@ -9,6 +9,7 @@ services:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       TZ: ${TZ:-Europe/Moscow}
       VALKEY_URL: redis://valkey:6379/0
+      BRIAREUS_TRUSTED_ROUTES_JSON: "${BRIAREUS_TRUSTED_ROUTES_JSON:-}"
       VALKEY_NAMESPACE: briareus:v1
       BRIAREUS_SERVICE_TOKEN: ${BRIAREUS_SERVICE_TOKEN:?}
       OTEL_SERVICE_NAME: briareus-control-panel-api

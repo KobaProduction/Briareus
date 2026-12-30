@@ -3194,5 +3194,36 @@
         "tags": []
       }
     }
+  },
+  {
+    "name": "read_project_workflow",
+    "title": "Read Briareus Hand workflow",
+    "description": "Read the locally packaged Briareus-specific workflow for this MCP Hand.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "outputSchema": {
+      "properties": {
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object",
+      "x-fastmcp-wrap-result": true
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": []
+      }
+    }
   }
 ]

@@ -14,7 +14,6 @@ COPY contracts/skills/src/ contracts/skills/src/
 COPY services/gateway/Cargo.toml services/gateway/Cargo.lock services/gateway/
 COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
 COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
-COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
 COPY services/gateway/src/ services/gateway/src/
 ARG TARGETARCH
 ARG CARGO_BUILD_JOBS=2

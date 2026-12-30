@@ -2,6 +2,8 @@
 # Compile only this Hand and its focused Rust shared dependency.
 FROM rust:1.95.0-slim-bookworm AS build
 WORKDIR /src
+COPY contracts/waylane/Cargo.toml contracts/waylane/Cargo.toml
+COPY contracts/waylane/src/ contracts/waylane/src/
 COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
 COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml

@@ -15,7 +15,6 @@ briareus-telemetry = { path = "../../../shared/telemetry" }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["metrics", "trace", "logs"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "logs"] }
 briareus-mcp-runtime = { path = "../../../shared/hand-required/mcp-runtime" }
-briareus-service-catalog = { path = "../../../shared/services/catalog" }
 briareus-skills-registry = { path = "../../../shared/skills-registry" }
 briareus-skills-contracts = { path = "../../../contracts/skills" }
 hmac = "0.12"

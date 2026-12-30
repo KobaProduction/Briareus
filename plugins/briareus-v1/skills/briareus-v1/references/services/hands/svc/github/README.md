@@ -4,6 +4,13 @@ Independent GitHub MCP Hand. Its production runtime resolves accounts
 and mutable Git policy from the `github_hand` PostgreSQL schema. It does not
 contact Control Panel API or access another Hand's schema to authorize a call.
 
+The [GitHub account adapter](https://github.com/KobaProduction/Briareus/blob/v1/services/hands/svc/github/src/accounts.rs) verifies a user token against
+`GET /user`. For a GitHub App it verifies the signed request against `GET /app`
+and checks the returned App ID against the configured ID. The
+[shared account store](https://github.com/KobaProduction/Briareus/blob/v1/shared/provider-accounts/README.md)
+owns credential handling and revision checks. GitHub-specific authentication
+changes belong in this Hand.
+
 Deploy this owner with `docker-compose.yaml` or the generated
 `docker-compose.coolify.yaml`. Use the common environment Destination/network.
 
@@ -14,7 +21,7 @@ Dockerfile-specific ignore file excludes all other repository content.
 ## MCP workflow guidance
 
 The GitHub Hand embeds `src/skills/github-repository-workflow/SKILL.md`
-with the shared publishing skill in `shared/git/src/skills`. The native MCP
+with its own copy of the publishing skill in `src/skills/source-control-publishing`. The native MCP
 runtime publishes the Skill text and manifest as resources, plus the
 `project_workflow` prompt and `read_project_workflow` read-only tool.
 Clients can read `skill://github-repository-workflow/SKILL.md` without a

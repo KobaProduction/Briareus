@@ -1,0 +1,17 @@
+name: Reuse Cargo registry downloads
+description: Cache public crate downloads only. Build outputs stay in the individual owner target directories.
+inputs:
+  lockfiles:
+    description: Lockfile path or glob for this job
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+        key: cargo-registry-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.lockfiles) }}
+        restore-keys: |
+          cargo-registry-v1-${{ runner.os }}-${{ runner.arch }}-

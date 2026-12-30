@@ -2,6 +2,7 @@ use super::*;
 
 fn fixture_auth_type(owner: ProviderHand) -> &'static str {
     match owner {
+        ProviderHand::Extension(_) => unreachable!("built-in fixtures only"),
         ProviderHand::Waylane => "waylane_api_key",
         ProviderHand::Coolify => "coolify_api_token",
         ProviderHand::Github => "github_token",
@@ -11,23 +12,28 @@ fn fixture_auth_type(owner: ProviderHand) -> &'static str {
     }
 }
 
+fn fixture_public(owner: ProviderHand) -> AccountPublic {
+    AccountPublic {
+        settings: None,
+        id: Uuid::new_v4().to_string(),
+        alias: "test-owner".into(),
+        provider: owner.provider().into(),
+        auth_type: fixture_auth_type(owner).into(),
+        base_url: "https://api.github.com".into(),
+        external_id: None,
+        verify_tls: true,
+        ca_cert_pem: None,
+        enabled: true,
+        created_at: "2026-12-07T01:00:00Z".into(),
+        updated_at: "2026-12-07T01:00:00Z".into(),
+        commit_identity: None,
+        revision: 1,
+    }
+}
+
 fn account(owner: ProviderHand) -> ImportAccount {
     ImportAccount {
-        public: AccountPublic {
-            id: Uuid::new_v4().to_string(),
-            alias: "test-owner".into(),
-            provider: owner.provider().into(),
-            auth_type: fixture_auth_type(owner).into(),
-            base_url: "https://api.github.com".into(),
-            external_id: None,
-            verify_tls: true,
-            ca_cert_pem: None,
-            enabled: true,
-            created_at: "2026-12-07T01:00:00Z".into(),
-            updated_at: "2026-12-07T01:00:00Z".into(),
-            commit_identity: None,
-            revision: 1,
-        },
+        public: fixture_public(owner),
         credential: Zeroizing::new("example-credential".to_string()),
     }
 }

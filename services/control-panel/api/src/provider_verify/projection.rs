@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 struct GitHubIdentity {
+    id: Option<u64>,
     login: Option<String>,
     slug: Option<String>,
     name: Option<String>,
@@ -22,6 +23,14 @@ struct GitLabIdentity {
     name: Option<String>,
 }
 
+fn matches_app_id(account: &AccountPublic, identity: &GitHubIdentity) -> bool {
+    account
+        .external_id
+        .as_deref()
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|id| id > 0 && Some(id) == identity.id)
+}
+
 fn github_verification_result(
     account: &crate::accounts::AccountPublic,
     response: Value,
@@ -29,6 +38,9 @@ fn github_verification_result(
     let identity: GitHubIdentity =
         serde_json::from_value(response).map_err(|_| VerifyErrorKind::InvalidResponse)?;
     let login = if account.auth_type == AuthType::GithubApp {
+        if !matches_app_id(account, &identity) {
+            return Err(VerifyErrorKind::InvalidResponse.into());
+        }
         &identity.slug
     } else {
         &identity.login

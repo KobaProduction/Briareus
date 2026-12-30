@@ -196,11 +196,12 @@ mod wire;
 use native::Native;
 use wire::WireFixture;
 fn service_identity(id: &str) -> ServiceIdentity {
-    briareus_service_catalog::builtin_services()
-        .unwrap()
-        .into_iter()
-        .find(|service| service.id == id)
-        .unwrap()
+    let name = match id {
+        "ghidra" => "Ghidra",
+        "analysis-g" => "Analyzer-G",
+        _ => panic!("unexpected fixture identity"),
+    };
+    ServiceIdentity::new(id, name, "analysis").unwrap()
 }
 
 const DIAGNOSTIC_FIXTURES: &[&str] = &[

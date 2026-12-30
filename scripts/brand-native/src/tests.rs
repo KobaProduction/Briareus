@@ -14,29 +14,24 @@ fn elements(root: &Element) -> Vec<&Element> {
 fn frontend_assets_match_canonical_brand_without_writes() {
     let config_path = brand().join("build.json");
     let count = sync_frontend_services(&config_path, true).unwrap();
-    assert_eq!(count, 15);
     let data: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
-    assert_brand_catalog(&data);
+    assert_brand_owners(&data, count);
     assert_upload_icons(&data);
 }
 
-fn assert_brand_catalog(data: &Value) {
-    let catalog: Vec<Value> = serde_json::from_slice(
-        &fs::read(root().join("shared/services/catalog/src/briareus_service_catalog/catalog.json"))
-            .unwrap(),
-    )
-    .unwrap();
-    let expected = data["services"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let names = catalog
-        .into_iter()
-        .map(|v| v["id"].as_str().unwrap().to_string())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(expected, names);
+fn assert_brand_owners(data: &Value, count: usize) {
+    let assets = data["services"].as_object().unwrap();
+    assert!(!assets.is_empty());
+    assert_eq!(count, assets.len());
+    let hands = root().join("services/hands");
+    for id in assets.keys() {
+        let direct = hands.join(id).join("docker-compose.yaml");
+        let grouped = fs::read_dir(&hands)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.path().join(id).join("docker-compose.yaml").is_file());
+        assert!(direct.is_file() || grouped, "brand without Hand: {id}");
+    }
 }
 
 fn assert_upload_icons(data: &Value) {

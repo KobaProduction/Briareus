@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderHand {
+    Extension(crate::Registration),
     Coolify,
     Waylane,
     Github,
@@ -25,6 +26,7 @@ impl ProviderHand {
     ];
     pub const fn provider(self) -> &'static str {
         match self {
+            Self::Extension(d) => d.id,
             Self::Coolify => "coolify",
             Self::Waylane => "waylane",
             Self::Github => "github",
@@ -36,6 +38,7 @@ impl ProviderHand {
     /// Closed schema names, never provided by an API caller or SQL input.
     pub const fn schema(self) -> &'static str {
         match self {
+            Self::Extension(d) => d.schema,
             Self::Coolify => "coolify_hand",
             Self::Waylane => "waylane_hand",
             Self::Github => "github_hand",
@@ -49,6 +52,7 @@ impl ProviderHand {
     /// URL, or user account alias may redirect administrative credentials.
     pub const fn private_host(self) -> &'static str {
         match self {
+            Self::Extension(d) => d.host,
             Self::Coolify => "coolify-mcp-hand",
             Self::Waylane => "waylane-mcp-hand",
             Self::Github => "github-mcp-hand",
@@ -59,6 +63,7 @@ impl ProviderHand {
     }
     pub const fn lock_suffix(self) -> i32 {
         match self {
+            Self::Extension(d) => d.lock,
             Self::Coolify => 736011,
             Self::Waylane => 736016,
             Self::Github => 736012,
@@ -69,6 +74,10 @@ impl ProviderHand {
     }
     fn accepts(self, auth: &str) -> bool {
         match self {
+            Self::Extension(d) => d
+                .adapter
+                .probe(auth)
+                .is_some_and(|p| p.checked(self, auth).is_ok()),
             Self::Coolify => auth == "coolify_api_token",
             Self::Waylane => auth == "waylane_api_key",
             Self::Github => matches!(auth, "github_app" | "github_token"),
@@ -175,6 +184,9 @@ pub struct AccountPublic {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_identity: Option<CommitIdentity>,
+    /// Public, schema-checked owner metadata only. Never place secrets here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Value>,
     pub revision: i64,
 }
 
@@ -225,6 +237,35 @@ impl AccountPublic {
             && self.valid_alias()
     }
 
+    pub fn typed_settings<T>(&self) -> Result<T, ProviderAccountError>
+    where
+        T: serde::de::DeserializeOwned + Serialize,
+    {
+        let input = self
+            .settings
+            .as_ref()
+            .ok_or(ProviderAccountError::Invalid)?;
+        let value: T =
+            serde_json::from_value(input.clone()).map_err(|_| ProviderAccountError::Invalid)?;
+        if serde_json::to_value(&value).ok().as_ref() != Some(input) {
+            return Err(ProviderAccountError::Invalid);
+        }
+        Ok(value)
+    }
+
+    fn valid_settings(&self, owner: ProviderHand) -> bool {
+        match &self.settings {
+            None => true,
+            Some(value) => {
+                value.is_object()
+                    && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 8192)
+                    && owner
+                        .extension()
+                        .is_some_and(|adapter| adapter.valid_settings(self))
+            }
+        }
+    }
+
     fn valid_metadata(&self) -> bool {
         self.base_url.len() <= 2048
             && self.external_id.as_deref().is_none_or(|s| s.len() <= 512)
@@ -255,18 +296,24 @@ impl AccountPublic {
                 .is_none_or(|id| Uuid::parse_str(id).is_ok())
     }
 
-    fn valid_endpoint(&self, owner: ProviderHand) -> bool {
-        let Ok(url) = url::Url::parse(&self.base_url) else {
-            return false;
-        };
-        let safe_origin = matches!(url.scheme(), "http" | "https")
+    fn safe_origin(url: &url::Url) -> bool {
+        matches!(url.scheme(), "http" | "https")
             && url.host_str().is_some()
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
-            && url.fragment().is_none();
-        safe_origin
+            && url.fragment().is_none()
+    }
+
+    fn valid_endpoint(&self, owner: ProviderHand) -> bool {
+        let Ok(url) = url::Url::parse(&self.base_url) else {
+            return false;
+        };
+        Self::safe_origin(&url)
             && match owner {
+                ProviderHand::Extension(d) => {
+                    url.scheme() == "https" && self.verify_tls && d.adapter.accepts(self)
+                }
                 ProviderHand::Waylane => self.valid_waylane_endpoint(&url),
                 ProviderHand::Github => self.valid_github_endpoint(),
                 _ => true,
@@ -290,6 +337,7 @@ impl AccountPublic {
     pub fn validate(&self, owner: ProviderHand) -> Result<(), ProviderAccountError> {
         if self.valid_identity(owner)
             && self.valid_metadata()
+            && self.valid_settings(owner)
             && self.valid_endpoint(owner)
             && self.valid_commit_identity(owner)
         {
@@ -305,6 +353,7 @@ impl AccountPublic {
         self.auth_type == next.auth_type
             && self.base_url == next.base_url
             && self.external_id == next.external_id
+            && self.settings == next.settings
             && self.verify_tls == next.verify_tls
             && self.ca_cert_pem == next.ca_cert_pem
             && (!next.enabled || self.enabled)
@@ -368,4 +417,5 @@ impl CredentialCipher {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/model.rs"]
 mod tests;

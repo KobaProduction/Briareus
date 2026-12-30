@@ -70,22 +70,31 @@ fn allowed_account_route(route: &str) -> bool {
     let Some(tail) = route.strip_prefix("accounts/") else {
         return false;
     };
-    let id = tail
-        .strip_suffix("/revoke")
-        .or_else(|| tail.strip_suffix("/verify"))
-        .or_else(|| tail.strip_suffix("/waylane-policy"))
-        .unwrap_or(tail);
+    let (id, suffix) = tail.split_once('/').unwrap_or((tail, ""));
     uuid::Uuid::parse_str(id).is_ok()
-        && (tail == id
-            || tail.ends_with("/revoke")
-            || tail.ends_with("/verify")
-            || tail.ends_with("/waylane-policy"))
+        && (matches!(suffix, "" | "revoke" | "verify") || valid_policy(suffix))
+}
+
+fn valid_policy(suffix: &str) -> bool {
+    suffix.strip_suffix("-policy").is_some_and(|name| {
+        (1..=54).contains(&name.len())
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    })
 }
 
 fn allowed_management_route(route: &str) -> bool {
     matches!(
         route,
-        "state" | "manifest" | "stage" | "activate" | "accounts" | "git-policy" | "signoz-policy"
+        "verify-candidate"
+            | "state"
+            | "manifest"
+            | "stage"
+            | "activate"
+            | "accounts"
+            | "git-policy"
+            | "signoz-policy"
     ) || allowed_account_route(route)
 }
 
@@ -280,39 +289,53 @@ impl ProviderAccountAdminClient {
         changed.validate()?;
         confirmed_policy_reply(changed, policy)
     }
-    fn waylane_route(&self, id: &str) -> Result<String, ProviderAccountError> {
-        if self.owner != ProviderHand::Waylane || uuid::Uuid::parse_str(id).is_err() {
+    fn policy_route(&self, id: &str, policy: &str) -> Result<String, ProviderAccountError> {
+        if policy != format!("{}-policy", self.owner.provider())
+            || uuid::Uuid::parse_str(id).is_err()
+        {
             return Err(ProviderAccountError::Invalid);
         }
-        Ok(format!("accounts/{id}/waylane-policy"))
+        Ok(format!("accounts/{id}/{policy}"))
     }
 
-    pub async fn waylane_policy(
+    pub async fn get_policy<T: DeserializeOwned>(
         &self,
         id: &str,
-    ) -> Result<crate::WaylanePolicy, ProviderAccountError> {
-        let path = self.waylane_route(id)?;
-        let policy: crate::WaylanePolicy = self.json(Method::GET, &path, None::<&()>).await?;
-        policy
-            .validate()
-            .map_err(|_| ProviderAccountError::Storage)?;
-        Ok(policy)
+        policy: &str,
+    ) -> Result<T, ProviderAccountError> {
+        self.json(Method::GET, &self.policy_route(id, policy)?, None::<&()>)
+            .await
     }
 
-    pub async fn update_waylane_policy(
+    pub async fn update_policy<T: Serialize, R: DeserializeOwned>(
         &self,
         id: &str,
-        input: &crate::WaylanePolicyUpdate,
-    ) -> Result<crate::WaylanePolicy, ProviderAccountError> {
-        let path = self.waylane_route(id)?;
-        let policy: crate::WaylanePolicy = self.json(Method::PUT, &path, Some(input)).await?;
-        policy
-            .validate()
-            .map_err(|_| ProviderAccountError::Storage)?;
-        if !input.matches_public(&policy) {
+        policy: &str,
+        input: &T,
+    ) -> Result<R, ProviderAccountError> {
+        self.json(Method::PUT, &self.policy_route(id, policy)?, Some(input))
+            .await
+    }
+
+    pub async fn verify_candidate(
+        &self,
+        input: &AccountMutation,
+    ) -> Result<serde_json::Value, ProviderAccountError> {
+        input.validate(self.owner)?;
+        let body = ImportBody {
+            public: &input.public,
+            credential: input
+                .credential
+                .as_deref()
+                .ok_or(ProviderAccountError::Credential)?,
+        };
+        let response: serde_json::Value = self
+            .json(Method::POST, "verify-candidate", Some(&body))
+            .await?;
+        if response["ok"] != true || response["provider"] != self.owner.provider() {
             return Err(ProviderAccountError::Storage);
         }
-        Ok(policy)
+        Ok(response)
     }
 
     pub async fn list(&self) -> Result<Vec<AccountPublic>, ProviderAccountError> {
@@ -383,93 +406,5 @@ impl ProviderAccountAdminClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_fixed_owner_management_destinations(owner: ProviderHand) {
-        let client = ProviderAccountAdminClient::new(owner, "private-fixture-token").unwrap();
-        let host = owner.private_host();
-        assert_eq!(
-            client.destination("state").unwrap().as_str(),
-            format!("http://{host}:8000/internal/owner-accounts/v1/state")
-        );
-        let id = uuid::Uuid::new_v4().to_string();
-        assert_eq!(
-            client
-                .destination(&format!("accounts/{id}/verify"))
-                .unwrap()
-                .as_str(),
-            format!("http://{host}:8000/internal/owner-accounts/v1/accounts/{id}/verify")
-        );
-    }
-
-    fn assert_management_routes_reject_injection(owner: ProviderHand) {
-        let client = ProviderAccountAdminClient::new(owner, "private-fixture-token").unwrap();
-        for route in [
-            "https://outside.example.test/steal",
-            "../accounts",
-            "/internal/accounts",
-            "accounts?next=http://outside.example.test",
-            "accounts#fragment",
-            "accounts\\backslash",
-        ] {
-            assert!(client.destination(route).is_err());
-        }
-    }
-
-    #[test]
-    fn management_tokens_reject_empty_untrimmed_or_multiline_values() {
-        for token in ["", "bad\nheader", " bad"] {
-            assert!(ProviderAccountAdminClient::new(ProviderHand::Coolify, token).is_err());
-        }
-    }
-
-    #[test]
-    fn management_destinations_are_exact_private_owner_hosts() {
-        for owner in ProviderHand::ALL {
-            assert_fixed_owner_management_destinations(owner);
-            assert_management_routes_reject_injection(owner);
-        }
-    }
-
-    #[tokio::test]
-    async fn unrepresentable_revocation_revision_is_rejected_before_network() {
-        let client =
-            ProviderAccountAdminClient::new(ProviderHand::Coolify, "private-fixture-token")
-                .unwrap();
-        let id = uuid::Uuid::new_v4().to_string();
-        assert_eq!(
-            client.revoke(&id, i64::MAX).await,
-            Err(ProviderAccountError::Invalid)
-        );
-    }
-
-    #[tokio::test]
-    async fn signoz_policy_overflow_is_rejected_before_network() {
-        let client =
-            ProviderAccountAdminClient::new(ProviderHand::Signoz, "fixture-token").unwrap();
-        let policy = SignozRuntimePolicy {
-            grants: Vec::new(),
-            revision: 1,
-        };
-        assert_eq!(
-            client.update_signoz_policy(i32::MAX, &policy).await,
-            Err(ProviderAccountError::Invalid)
-        );
-    }
-
-    #[tokio::test]
-    async fn policy_revision_overflow_is_rejected_without_network() {
-        let git = ProviderAccountAdminClient::new(ProviderHand::Github, "fixture-token").unwrap();
-        let policy = GitRuntimePolicy {
-            revision: 1,
-            local_first_guidance: true,
-            local_git_transport_enabled: false,
-            remote_source_mutations_enabled: false,
-        };
-        assert_eq!(
-            git.update_git_policy(i64::MAX, &policy).await,
-            Err(ProviderAccountError::Invalid)
-        );
-    }
-}
+#[path = "../tests/unit/client.rs"]
+mod tests;

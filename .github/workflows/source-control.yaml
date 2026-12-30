@@ -4,31 +4,39 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'services/hands/svc/github/**'
       - 'services/hands/svc/gitlab/**'
       - 'shared/git/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
-      - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
       - '.github/workflows/select-hands.yaml'
+      - 'scripts/compose-native/examples/affected_hands.rs'
+      - 'scripts/compose-native/src/audit/ci.rs'
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'services/hands/svc/github/**'
       - 'services/hands/svc/gitlab/**'
       - 'shared/git/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
-      - 'shared/services/catalog/**'
       - '.github/workflows/source-control.yaml'
       - '.github/workflows/select-hands.yaml'
+      - 'scripts/compose-native/examples/affected_hands.rs'
+      - 'scripts/compose-native/src/audit/ci.rs'
   workflow_dispatch:
 
 permissions:
@@ -51,8 +59,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Set shared target directory
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/briareus-source-control-target" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/svc/*/Cargo.lock'
       - name: Install pinned toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -65,6 +74,7 @@ jobs:
             cargo clippy --all-targets --manifest-path "$owner/Cargo.toml" -- -D warnings
           done
       - name: Format, test, lint and build affected providers
+        if: needs.select.outputs.owners != '[]'
         env:
           PROVIDERS: ${{ needs.select.outputs.owners }}
         run: |

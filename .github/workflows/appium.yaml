@@ -4,11 +4,14 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - "services/hands/appium/**"
       - "services/gateway/src/**"
       - "services/gateway/Cargo.toml"
       - "services/gateway/Cargo.lock"
       - "services/gateway/tests/native_mcp_sessions.rs"
+      - "services/gateway/tests/native_mcp_sessions/**"
       - "shared/oidc-verifier/**"
       - "contracts/skills/**"
       - "shared/telemetry/**"
@@ -16,14 +19,20 @@ on:
       - "shared/hand-required/service-discovery/**"
       - "shared/services/catalog/**"
       - ".github/workflows/appium.yaml"
+      - ".github/workflows/select-hands.yaml"
+      - "scripts/compose-native/examples/affected_hands.rs"
+      - "scripts/compose-native/src/audit/ci.rs"
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - "services/hands/appium/**"
       - "services/gateway/src/**"
       - "services/gateway/Cargo.toml"
       - "services/gateway/Cargo.lock"
       - "services/gateway/tests/native_mcp_sessions.rs"
+      - "services/gateway/tests/native_mcp_sessions/**"
       - "shared/oidc-verifier/**"
       - "contracts/skills/**"
       - "shared/telemetry/**"
@@ -31,6 +40,9 @@ on:
       - "shared/hand-required/service-discovery/**"
       - "shared/services/catalog/**"
       - ".github/workflows/appium.yaml"
+      - ".github/workflows/select-hands.yaml"
+      - "scripts/compose-native/examples/affected_hands.rs"
+      - "scripts/compose-native/src/audit/ci.rs"
   workflow_dispatch:
 
 permissions:
@@ -41,11 +53,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select:
+    uses: ./.github/workflows/select-hands.yaml
+    with:
+      directory: services/hands
+      candidates: appium
+
   appium-contracts:
+    needs: select
     name: Validate Appium and Gateway integration
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/appium/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -63,4 +85,5 @@ jobs:
           cargo fmt --check --manifest-path services/gateway/Cargo.toml
           cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_mcp_sessions authenticated_gateway_calls_real_appium_without_running_control_panel -- --ignored --nocapture
       - name: Build native standalone Hand image
+        if: contains(fromJSON(needs.select.outputs.owners), 'appium')
         run: docker build -f services/hands/appium/Dockerfile -t briareus-appium-ci .

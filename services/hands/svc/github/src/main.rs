@@ -1,4 +1,5 @@
-use briareus_git::runtime::{Mode, boolean, csv, run};
+mod accounts;
+use briareus_git::runtime::{Mode, boolean, csv, run_with_adapter};
 use briareus_github::provider::GitHub;
 
 type StartupError = Box<dyn std::error::Error + Send + Sync>;
@@ -51,5 +52,10 @@ async fn main() -> Result<(), StartupError> {
     let mode = Mode::from_args()?;
     let provider = configured_provider()?;
     let provider = fixture_origin(provider, mode)?;
-    run(configured_push(provider, mode)?, mode).await
+    run_with_adapter(
+        configured_push(provider, mode)?,
+        mode,
+        Some(&accounts::GitHubAccounts),
+    )
+    .await
 }

@@ -4,8 +4,12 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'contracts/waylane/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
+      - 'shared/provider-accounts/tests/support/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/contracts/guidance/**'
@@ -15,8 +19,12 @@ on:
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'contracts/waylane/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
+      - 'shared/provider-accounts/tests/support/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/contracts/guidance/**'
@@ -38,6 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/infrastructure/waylane/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -52,6 +63,8 @@ jobs:
       - name: Run WayLane and shared Rust tests and Clippy
         run: |
           cargo test --locked --manifest-path services/hands/infrastructure/waylane/Cargo.toml
+          test -x "$BRIAREUS_TEST_PG_BIN_DIR/pg_ctl"
+          cargo test --locked --manifest-path services/hands/infrastructure/waylane/Cargo.toml --test postgres -- --ignored
           cargo test --manifest-path shared/hand-required/hand-core/Cargo.toml
           cargo clippy --locked --all-targets --manifest-path services/hands/infrastructure/waylane/Cargo.toml -- -D warnings
       - name: Build WayLane

@@ -114,6 +114,7 @@ fn provider_account_projection(
     let provider = provider_account_name(public.provider)?;
     let commit_identity = projected_commit_identity(&public);
     Ok(ProviderAccountPublic {
+        settings: previous.and_then(|p| p.settings.clone()),
         id: public.id,
         alias: public.alias,
         provider,

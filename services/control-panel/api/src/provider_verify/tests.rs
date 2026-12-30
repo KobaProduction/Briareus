@@ -460,3 +460,18 @@ async fn bounded_http_diagnostics_do_not_forward_provider_bodies_or_redirect_cre
     server.abort();
     assert_connection_rejection(&http).await;
 }
+
+#[test]
+fn app_projection_rejects_mismatched_and_missing_ids() {
+    let mut account = preview_account(
+        Provider::Github,
+        AuthType::GithubApp,
+        "https://api.github.com".to_owned(),
+    );
+    account.external_id = Some("123".to_owned());
+    let check = |json| projection::provider_verification_result(&account, json);
+    assert!(check(json!({"id":123,"slug":"app"})).is_ok());
+    assert!(check(json!({"id":999,"slug":"app"})).is_err());
+    assert!(check(json!({"slug":"app"})).is_err());
+    assert!(check(json!({"id":123,"slug":" "})).is_err());
+}

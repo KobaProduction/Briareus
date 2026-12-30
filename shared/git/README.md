@@ -16,7 +16,7 @@ Cargo locks remain independent; there is no cross-provider source dependency.
   revisioned tables in the consuming Hand's schema in the node's shared
   PostgreSQL database; account directory fixtures are in-process and reject
   Panel callbacks; there is no runtime Panel policy HTTP fallback.
-- `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP handlers, embedded resources/prompts,
+- `mcp.rs`, `workflow.rs`, `runtime.rs`: native MCP dispatch, owner-supplied resources and prompts,
   explicit local/private launch, discovery and telemetry composition.
 
 Provider-specific REST/GraphQL behavior stays in the owning Hand. Shared HTTP,

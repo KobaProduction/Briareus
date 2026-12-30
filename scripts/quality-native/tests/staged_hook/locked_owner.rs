@@ -80,18 +80,31 @@ fn missing_second_lock_or_new_features_cannot_silently_reduce_coverage() {
 #[ignore = "real locked nested Cargo and Git; run on the approved SSD"]
 fn unknown_paths_and_changed_direct_dependency_fail_closed() {
     let repo = Repo::with_seed(seed);
+    check_unmapped_source(&repo);
+    check_dependency_removed(&repo);
+}
+
+fn check_unmapped_source(repo: &Repo) {
     let extra = "shared/git/src/unmapped.rs";
     repo.write(extra, "pub fn unowned() {}\n");
     repo.git_ok(&["add", extra]);
-    assert!(result(&repo, false).contains("No verified locked Clippy owner"));
+    let failure = result(repo, false);
+    assert!(
+        failure.contains("Staged Rust not covered by compiler target/dep-info"),
+        "{failure}"
+    );
+    assert!(failure.contains(extra));
     repo.git_ok(&["rm", "--cached", extra]);
     fs::remove_file(repo.root.join(extra)).unwrap();
-    candidate(&repo, "pub fn after() {}\n");
+}
+
+fn check_dependency_removed(repo: &Repo) {
+    candidate(repo, "pub fn after() {}\n");
     let path = "services/hands/svc/github/Cargo.toml";
     let data = fs::read_to_string(repo.root.join(path)).unwrap();
     repo.write(path, data.split("[dependencies]").next().unwrap());
     repo.git_ok(&["add", path]);
-    let fail = result(&repo, false);
+    let fail = result(repo, false);
     assert!(
         fail.contains("Locked provider metadata failed")
             || fail.contains("Expected package missing"),

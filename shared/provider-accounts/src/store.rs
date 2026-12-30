@@ -1,10 +1,10 @@
 //! All operational reads use one owner-local PostgreSQL schema. This module
 //! deliberately has no Panel URL, cache, external admin DB access or fallback.
+mod extension;
 mod mutations;
 mod policies;
 mod schema;
 mod staging;
-mod waylane;
 use crate::model::{
     AccountMutation, AccountPublic, CredentialCipher, GitRuntimePolicy, ImportAccount,
     ProviderAccountError, ProviderHand, RevisionedAccount, SignozRuntimePolicy,
@@ -22,6 +22,7 @@ const ORDERED_PROVIDER_ACCOUNTS_QUERY: &str = "SELECT id,alias,revision,enabled,
 pub struct ProviderAccountStore {
     pool: PgPool,
     cipher: CredentialCipher,
+    adapter: Option<&'static dyn crate::AccountAdapter>,
     owner: ProviderHand,
 }
 
@@ -201,9 +202,16 @@ impl ProviderAccountStore {
             return Err(ProviderAccountError::Invalid);
         }
         let resolved = self.resolve(id).await?;
-        crate::verify::verify(&resolved, self.owner).await
+        crate::verify::verify(&resolved, self.owner, self.adapter).await
     }
 
+    pub async fn verify_candidate(
+        &self,
+        candidate: ImportAccount,
+    ) -> Result<serde_json::Value, ProviderAccountError> {
+        self.require_active().await?;
+        crate::verify::verify_candidate(candidate, self.owner, self.adapter).await
+    }
     fn active_account_from_row(
         &self,
         row: ProviderAccountRow,
@@ -356,4 +364,5 @@ fn map_hand_error(e: ProviderAccountError) -> HandError {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/store.rs"]
 mod manifest_tests;

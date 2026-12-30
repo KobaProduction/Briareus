@@ -1,13 +1,11 @@
-//! Account and policy writers take the same owner fence, then the account
-//! row. A policy references both the account revision and its public timestamp.
-use super::{ProviderAccountStore, locked_account};
-use crate::{
-    AccountPublic, ProviderAccountError as Error, ProviderHand, WaylanePolicy, WaylanePolicyUpdate,
-    WaylaneRuntimePolicy,
-};
+//! Policy storage and authorization belong to WayLane.
+use super::profile::{ResolvePolicy, WaylaneRuntimePolicy};
 use briareus_hand_core::ResolvedAccount;
+use briareus_provider_accounts::{
+    AccountPublic, ProviderAccountError as Error, ProviderAccountStore, ProviderHand,
+};
+use briareus_waylane_contracts::{WaylanePolicy, WaylanePolicyUpdate};
 use sqlx::{Postgres, Transaction};
-use zeroize::Zeroizing;
 
 pub(super) const CREATE_POLICY: &str = "
     CREATE TABLE IF NOT EXISTS waylane_account_policy (
@@ -19,50 +17,17 @@ pub(super) const CREATE_POLICY: &str = "
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-fn matches_resolved(account: &AccountPublic, resolved: &ResolvedAccount) -> bool {
-    account.enabled
-        && resolved.enabled
-        && account.provider == resolved.provider
-        && account.updated_at == resolved.updated_at
-        && account.base_url == resolved.base_url
-        && account.external_id == resolved.external_id
-        && account.ca_cert_pem == resolved.ca_cert_pem
-        && account.verify_tls == resolved.verify_tls
-}
-
-impl ProviderAccountStore {
-    fn require_resolved(
+pub(crate) struct Profiles<'a>(pub &'a ProviderAccountStore);
+impl Profiles<'_> {
+    async fn begin(
         &self,
-        account: &AccountPublic,
-        resolved: &ResolvedAccount,
-        encrypted: &str,
-    ) -> Result<(), Error> {
-        if !matches_resolved(account, resolved)
-            || self.cipher.decrypt(encrypted)?.as_str() != resolved.credential
-        {
-            return Err(Error::Unavailable);
-        }
-        Ok(())
-    }
-
-    async fn policy_account(
-        &self,
-        tx: &mut Tx<'_>,
         id: &str,
-        runtime: Option<&ResolvedAccount>,
-    ) -> Result<AccountPublic, Error> {
-        if self.owner != ProviderHand::Waylane || uuid::Uuid::parse_str(id).is_err() {
-            return Err(Error::Invalid);
-        }
-        Self::require_active_in_tx(tx).await?;
-        let row = locked_account(tx, id).await?.ok_or(Error::Unavailable)?;
-        let account = row.public(self.owner)?;
-        if let Some(resolved) = runtime {
-            self.require_resolved(&account, resolved, &row.encrypted_credential)?;
-        }
-        Ok(account)
+        resolved: Option<&ResolvedAccount>,
+    ) -> Result<(Tx<'static>, AccountPublic), Error> {
+        self.0
+            .begin_policy(ProviderHand::Waylane, id, resolved)
+            .await
     }
-
     async fn load_waylane(
         &self,
         tx: &mut Tx<'_>,
@@ -93,13 +58,8 @@ impl ProviderAccountStore {
         encrypted: &str,
         mut empty: WaylaneRuntimePolicy,
     ) -> Result<WaylaneRuntimePolicy, Error> {
-        let plaintext = self.cipher.decrypt(encrypted)?;
-        let (bound_id, bound_revision, update): (String, i64, WaylanePolicyUpdate) =
-            serde_json::from_str(&plaintext).map_err(|_| Error::Storage)?;
-        if bound_id != account.id
-            || bound_revision != account.revision
-            || update.expected_revision.checked_add(1) != Some(revision)
-        {
+        let update: WaylanePolicyUpdate = self.0.open_policy(account, encrypted)?;
+        if update.expected_revision.checked_add(1) != Some(revision) {
             return Err(Error::Storage);
         }
         empty.revision = update.expected_revision;
@@ -114,36 +74,17 @@ impl ProviderAccountStore {
         &self,
         account: &ResolvedAccount,
     ) -> Result<WaylaneRuntimePolicy, Error> {
-        let mut tx = self.pool.begin().await?;
-        let public = self
-            .policy_account(&mut tx, &account.id, Some(account))
-            .await?;
+        let (mut tx, public) = self.begin(&account.id, Some(account)).await?;
         let policy = self.load_waylane(&mut tx, &public).await?;
         tx.commit().await?;
         Ok(policy)
     }
 
     pub async fn waylane_policy(&self, id: &str) -> Result<WaylanePolicy, Error> {
-        let mut tx = self.pool.begin().await?;
-        let account = self.policy_account(&mut tx, id, None).await?;
+        let (mut tx, account) = self.begin(id, None).await?;
         let policy = self.load_waylane(&mut tx, &account).await?;
         tx.commit().await?;
         Ok(policy.public())
-    }
-
-    fn encrypt_waylane(
-        &self,
-        account: &AccountPublic,
-        input: &WaylanePolicyUpdate,
-    ) -> Result<String, Error> {
-        let plaintext = Zeroizing::new(
-            serde_json::to_string(&(&account.id, account.revision, input))
-                .map_err(|_| Error::Invalid)?,
-        );
-        if plaintext.len() > 256 * 1024 {
-            return Err(Error::Invalid);
-        }
-        Ok(self.cipher.encrypt(&plaintext))
     }
 
     async fn persist_waylane(
@@ -153,7 +94,7 @@ impl ProviderAccountStore {
         input: &WaylanePolicyUpdate,
         revision: i32,
     ) -> Result<(), Error> {
-        let encrypted = self.encrypt_waylane(account, input)?;
+        let encrypted = self.0.seal_policy(account, input)?;
         let result = sqlx::query(
             "INSERT INTO waylane_account_policy(account_id,account_revision,revision,encrypted_payload)
              VALUES ($1,$2,$3,$4) ON CONFLICT (account_id) DO UPDATE SET
@@ -161,7 +102,10 @@ impl ProviderAccountStore {
              encrypted_payload=EXCLUDED.encrypted_payload WHERE waylane_account_policy.revision=$5"
         ).bind(&account.id).bind(account.revision).bind(revision)
             .bind(encrypted).bind(input.expected_revision).execute(&mut **tx).await?;
-        super::require_one_write(result)
+        if result.rows_affected() != 1 {
+            return Err(Error::Conflict);
+        }
+        Ok(())
     }
 
     pub async fn update_waylane_policy(
@@ -169,8 +113,7 @@ impl ProviderAccountStore {
         id: &str,
         mut input: WaylanePolicyUpdate,
     ) -> Result<WaylanePolicy, Error> {
-        let mut tx = self.pool.begin().await?;
-        let account = self.policy_account(&mut tx, id, None).await?;
+        let (mut tx, account) = self.begin(id, None).await?;
         if !account.enabled {
             return Err(Error::Unavailable);
         }

@@ -4,6 +4,7 @@
 //! credentials never leave the Hand; URLs come from owner-validated storage,
 //! redirects and environment proxies are prohibited, and provider response
 //! bodies are never returned verbatim.
+use crate::{AccountAdapter, AccountProbe, ProbeAuth};
 use std::time::Duration;
 
 use crate::{ProviderAccountError, ProviderHand, RevisionedAccount, http_body::bounded_bytes};
@@ -145,17 +146,39 @@ fn verification_client(account: &RevisionedAccount) -> Result<Client, ProviderAc
         .map_err(|_| ProviderAccountError::Storage)
 }
 
-fn verification_path(account: &RevisionedAccount, owner: ProviderHand) -> &'static str {
-    match (owner, account.public.auth_type.as_str()) {
-        (ProviderHand::Github, "github_app") => "/app",
-        (ProviderHand::Github, _) => "/user",
-        (ProviderHand::Gitlab, "job_token") => "/api/v4/job",
-        (ProviderHand::Gitlab, _) => "/api/v4/user",
-        (ProviderHand::Grafana, _) => "/api/search?limit=1",
-        (ProviderHand::Signoz, _) => "/api/v1/service_accounts/me",
-        (ProviderHand::Waylane, _) => "/api/admin",
-        (ProviderHand::Coolify, _) => "/api/v1/teams/current",
+fn probe_for(
+    account: &RevisionedAccount,
+    owner: ProviderHand,
+    adapter: Option<&dyn AccountAdapter>,
+) -> Result<AccountProbe, ProviderAccountError> {
+    let auth = account.public.auth_type.as_str();
+    if let Some(adapter) = adapter {
+        if adapter.provider() != owner.provider() || !adapter.accepts(&account.public) {
+            return Err(ProviderAccountError::Invalid);
+        }
+        return adapter
+            .probe(auth)
+            .ok_or(ProviderAccountError::Invalid)?
+            .checked(owner, auth);
     }
+    legacy_probe(owner, auth)
+}
+fn legacy_probe(owner: ProviderHand, auth: &str) -> Result<AccountProbe, ProviderAccountError> {
+    let (path, auth) = match (owner, auth) {
+        (ProviderHand::Gitlab, "job_token") => ("/api/v4/job", ProbeAuth::Header("JOB-TOKEN")),
+        (ProviderHand::Gitlab, "private_token") => {
+            ("/api/v4/user", ProbeAuth::Header("PRIVATE-TOKEN"))
+        }
+        (ProviderHand::Gitlab, _) => ("/api/v4/user", ProbeAuth::Bearer),
+        (ProviderHand::Grafana, _) => ("/api/search?limit=1", ProbeAuth::Bearer),
+        (ProviderHand::Signoz, _) => (
+            "/api/v1/service_accounts/me",
+            ProbeAuth::Header("SIGNOZ-API-KEY"),
+        ),
+        (ProviderHand::Coolify, _) => ("/api/v1/teams/current", ProbeAuth::Bearer),
+        _ => return Err(ProviderAccountError::Invalid),
+    };
+    Ok(AccountProbe { path, auth })
 }
 
 fn github_app_jwt(account: &RevisionedAccount) -> Result<Zeroizing<String>, ProviderAccountError> {
@@ -179,28 +202,27 @@ fn github_app_jwt(account: &RevisionedAccount) -> Result<Zeroizing<String>, Prov
 }
 
 fn with_credentials(
+    auth: ProbeAuth,
     request: RequestBuilder,
     account: &RevisionedAccount,
 ) -> Result<AuthenticatedRequest, ProviderAccountError> {
     let credential = account.credential.as_str();
-    let result = match account.public.auth_type.as_str() {
-        "github_app" => {
+    let result = match auth {
+        ProbeAuth::GitHubApp => {
             let jwt = github_app_jwt(account)?;
             AuthenticatedRequest {
                 request: request.bearer_auth(jwt.as_str()),
                 app_jwt: Some(jwt),
             }
         }
-        "private_token" => header_token(request, "PRIVATE-TOKEN", credential),
-        "job_token" => header_token(request, "JOB-TOKEN", credential),
-        "waylane_api_key" => header_token(request, "X-Api-Key", credential),
-        "signoz_api_key" => header_token(request, "SIGNOZ-API-KEY", credential),
-        _ => bearer_token(request, credential),
+        ProbeAuth::Header(name) => header_token(request, name, credential),
+        ProbeAuth::Bearer => bearer_token(request, credential),
     };
     Ok(result)
 }
 
 fn verified_request(
+    probe: AccountProbe,
     http: &Client,
     account: &RevisionedAccount,
     owner: ProviderHand,
@@ -208,7 +230,7 @@ fn verified_request(
     let url = format!(
         "{}{}",
         account.public.base_url.trim_end_matches('/'),
-        verification_path(account, owner)
+        probe.path
     );
     let request = http.get(url).header("Accept", "application/json");
     let request = if owner == ProviderHand::Github {
@@ -218,21 +240,17 @@ fn verified_request(
     } else {
         request
     };
-    with_credentials(request, account)
+    with_credentials(probe.auth, request, account)
 }
 
 fn valid_provider_reply(data: &Value, account: &RevisionedAccount, owner: ProviderHand) -> bool {
     match (owner, account.public.auth_type.as_str()) {
-        (ProviderHand::Github, "github_app") => !field(data, "slug").is_empty(),
-        (ProviderHand::Github, _) => !field(data, "login").is_empty(),
         (ProviderHand::Gitlab, "job_token") => {
             data["id"].as_u64().is_some_and(|id| id > 0) && !field(data, "status").is_empty()
         }
         (ProviderHand::Gitlab, _) => !field(data, "username").is_empty(),
         (ProviderHand::Grafana, _) => data.is_array(),
-        (ProviderHand::Waylane, _) => {
-            data["id"].as_u64().is_some_and(|id| id > 0) && data["role"].is_object()
-        }
+        (ProviderHand::Github | ProviderHand::Waylane | ProviderHand::Extension(_), _) => false,
         (ProviderHand::Signoz | ProviderHand::Coolify, _) => data.is_object(),
     }
 }
@@ -311,6 +329,13 @@ async fn provider_commit_identity(
     }
 }
 
+fn ensure_enabled(account: &RevisionedAccount) -> Result<(), ProviderAccountError> {
+    if !account.public.enabled || account.credential.is_empty() {
+        return Err(ProviderAccountError::Unavailable);
+    }
+    Ok(())
+}
+
 async fn verification_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ProviderAccountError>
 {
     tokio::time::timeout(Duration::from_secs(2), VERIFY_SLOTS.acquire())
@@ -319,26 +344,55 @@ async fn verification_slot() -> Result<tokio::sync::SemaphorePermit<'static>, Pr
         .map_err(|_| ProviderAccountError::Storage)
 }
 
-/// Never return credentials, provider-supplied error bodies, or unbounded
-/// provider JSON to the Panel. The object contains an allowlisted status and
-/// optional automatic Git commit identity only.
+/// Persisted credentials may only be tested while their account is active.
 pub(crate) async fn verify(
     a: &RevisionedAccount,
     owner: ProviderHand,
+    adapter: Option<&dyn AccountAdapter>,
 ) -> Result<Value, ProviderAccountError> {
+    ensure_enabled(a)?;
     a.public.validate(owner)?;
+    verify_provider(a, owner, adapter).await
+}
+
+/// A fresh secret belongs to the submitted draft only. The draft's enabled
+/// flag controls future resolution, not this explicit verification request.
+pub(crate) async fn verify_candidate(
+    input: crate::ImportAccount,
+    owner: ProviderHand,
+    adapter: Option<&dyn AccountAdapter>,
+) -> Result<Value, ProviderAccountError> {
+    input.validate(owner)?;
+    let candidate = RevisionedAccount {
+        public: input.public,
+        credential: input.credential,
+    };
+    verify_provider(&candidate, owner, adapter).await
+}
+
+/// Never return credentials, provider-supplied error bodies, or unbounded
+/// provider JSON to the Panel. The object contains an allowlisted status and
+/// optional automatic Git commit identity only.
+async fn verify_provider(
+    a: &RevisionedAccount,
+    owner: ProviderHand,
+    adapter: Option<&dyn AccountAdapter>,
+) -> Result<Value, ProviderAccountError> {
     let _slot = verification_slot().await?;
-    if !a.public.enabled || a.credential.is_empty() {
-        return Err(ProviderAccountError::Unavailable);
-    }
     let http = verification_client(a)?;
-    let data = verified_request(&http, a, owner)?.read().await?;
-    let identity = provider_commit_identity(&http, &data, a, owner).await?;
-    if !valid_provider_reply(&data, a, owner) {
+    let probe = probe_for(a, owner, adapter)?;
+    let data = verified_request(probe, &http, a, owner)?.read().await?;
+    let valid = adapter.map_or_else(
+        || valid_provider_reply(&data, a, owner),
+        |v| v.verified(&a.public, &data),
+    );
+    if !valid {
         return Err(ProviderAccountError::Storage);
     }
+    let identity = provider_commit_identity(&http, &data, a, owner).await?;
     Ok(verified_identity(a, owner, identity))
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/verify.rs"]
 mod tests;

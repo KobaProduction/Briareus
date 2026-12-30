@@ -29,7 +29,7 @@ const previewBootstrap: ControlPanelBootstrap = {
     {id:"analysis-r",name:"Analyzer-R",group:"analysis",connected:true,mcp_path:"/analysis/analysis-r/mcp"},
     {id:"ghidra",name:"Ghidra",group:"analysis",connected:true,mcp_path:"/analysis/ghidra/mcp"},
     {id:"radare2",name:"radare2",group:"analysis",connected:true,mcp_path:"/analysis/radare2/mcp"},
-  ],
+  ].map(service => ({ ...service, guidance_available: true })),
   checked_at: new Date().toISOString(),
   navigation: [
     { id: "overview", label: "Overview", enabled: true }, { id: "accounts", label: "Accounts", enabled: true },

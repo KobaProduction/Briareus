@@ -13,6 +13,7 @@ use briareus_hand_core::{
     ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::{PrivateMcpSettings, private_mcp_router};
+pub use briareus_provider_accounts::{AccountAdapter, AccountProbe, AccountPublic, ProbeAuth};
 use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
 use serde_json::{Value, json};
 
@@ -248,12 +249,17 @@ fn git_provider_hand(id: &str) -> Result<ProviderHand, HandError> {
 }
 
 async fn account_source(
+    adapter: Option<&'static dyn AccountAdapter>,
     owner: ProviderHand,
     mode: Mode,
     service_token: &str,
 ) -> RuntimeResult<(AccountSource, Option<axum::Router>)> {
     if mode == Mode::Private {
-        let store = ProviderAccountStore::from_env(owner).await?;
+        let store = match adapter {
+            Some(a) => ProviderAccountStore::from_adapter(owner, a).await?,
+            None if owner == ProviderHand::Gitlab => ProviderAccountStore::from_env(owner).await?,
+            None => return Err(HandError::Configuration.into()),
+        };
         let router = provider_accounts_router(store.clone(), service_token)?;
         return Ok((AccountSource::ProviderAccounts(store), Some(router)));
     }
@@ -334,8 +340,8 @@ async fn attach_git_guidance<P: SourceControlProvider + 'static>(
     let guidance = briareus_guidance::admin::GuidanceAdmin::from_environment(
         &format!("{}_hand", id),
         &token,
-        "Call get_help for source-control guidance.",
-        "Use get_help for the provider's source-control workflow and published tool schemas.",
+        handler.advice().overview,
+        handler.advice().schema_hint,
         handler.guidance_tools(),
     )
     .await?;
@@ -366,16 +372,18 @@ fn attach_git_routes(
 }
 
 impl GitHandSession {
-    async fn for_provider(id: &str, mode: Mode) -> RuntimeResult<Self> {
+    async fn for_provider(
+        id: &str,
+        display_name: &str,
+        mode: Mode,
+        adapter: Option<&'static dyn AccountAdapter>,
+    ) -> RuntimeResult<Self> {
         let settings = GitHandRuntimeSettings::load(mode)?;
         let owner = git_provider_hand(id)?;
         let token = value("BRIAREUS_SERVICE_TOKEN", "");
-        let (accounts, management) = account_source(owner, mode, &token).await?;
+        let (accounts, management) = account_source(adapter, owner, mode, &token).await?;
         let policy = account_policy(&accounts);
-        let identity = briareus_service_catalog::builtin_services()?
-            .into_iter()
-            .find(|service| service.id == id)
-            .ok_or(HandError::Configuration)?;
+        let identity = ServiceIdentity::new(id, display_name, "svc")?;
         Ok(Self {
             id: id.into(),
             settings,
@@ -430,7 +438,21 @@ impl GitHandSession {
 }
 
 pub async fn run<P: SourceControlProvider + 'static>(provider: P, mode: Mode) -> RuntimeResult<()> {
-    let runtime = GitHandSession::for_provider(provider.provider().id(), mode).await?;
+    run_with_adapter(provider, mode, None).await
+}
+
+pub async fn run_with_adapter<P: SourceControlProvider + 'static>(
+    provider: P,
+    mode: Mode,
+    adapter: Option<&'static dyn AccountAdapter>,
+) -> RuntimeResult<()> {
+    let runtime = GitHandSession::for_provider(
+        provider.provider().id(),
+        provider.presentation().display_name,
+        mode,
+        adapter,
+    )
+    .await?;
     runtime.serve(provider).await
 }
 

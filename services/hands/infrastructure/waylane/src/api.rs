@@ -1,17 +1,18 @@
 mod nodes;
+use crate::accounts::WaylaneRuntimePolicy;
 use crate::{
     panel::{self, Panel, Result},
     policy::WayLaneDirectory,
     projection::*,
 };
 use briareus_hand_core::HandError;
-use briareus_provider_accounts::WaylaneRuntimePolicy;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[cfg(test)]
+#[path = "../tests/units/api.rs"]
 pub(crate) mod tests;
 
 #[derive(Deserialize, JsonSchema)]

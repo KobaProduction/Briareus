@@ -34,9 +34,31 @@ This is the default `owner` profile. Do not add general shared directories, othe
 
 ### Opting one resource into scoped watches
 
-The default remains its own directory only. Keep the Coolify export unchanged. To enroll resources, run `audit ROOT SNAPSHOT BASE HEAD --watch-profiles PRIVATE_POLICY.json [--require-complete]` and explicitly select installed application UUIDs in the snapshot. The separate, privately maintained JSON array binds each enrolled row's `uuid`, `base_directory`, numeric `environment_id` and `destination_id`, `git_repository`, `git_branch` and `profile` ("owner", "packaged", "relocation" or "folders"). Name every selected resource exactly once; choose "owner" for unchanged resources. Do not store live identifiers in Git. Incorrect, unselected, duplicate or missing bindings are refused. Per-application profile hints inside the Coolify data do not establish trust. The trusted policy must be supplied on each enrolled release audit.
+The default remains its own directory only. Keep the Coolify export unchanged. To enroll resources, run `audit ROOT SNAPSHOT BASE HEAD --watch-profiles PRIVATE_POLICY.json [--require-complete]` and explicitly select installed application UUIDs in the snapshot. The separate, privately maintained JSON array binds each enrolled row's `uuid`, `base_directory`, numeric `environment_id` and `destination_id`, `git_repository`, `git_branch` and `profile` ("owner", "packaged", "relocation", "folders" or "runtime"). Name every selected resource exactly once; choose "owner" for unchanged resources. Do not store live identifiers in Git. Incorrect, unselected, duplicate or missing bindings are refused. Per-application profile hints inside the Coolify data do not establish trust. The trusted policy must be supplied on each enrolled release audit.
 
 The audit's `watch_expectation.expected_watch_paths` is the canonical ordered text for that source at the exact release SHA. A mismatch remains an error until the exact text is saved in Coolify and independently read back. An unsupported build layout has no approved package list; review it instead of widening a wildcard.
+
+### Runtime image watches
+
+Use the `runtime` profile for a reviewed single-image Rust owner or the Control Panel UI. From the repository root, print proposed Watch Paths with `cargo run --locked --manifest-path scripts/compose-native/Cargo.toml --example runtime_watches`. The output is a proposal keyed by owner directory, without live IDs. It does not update Coolify. Owners without an owner-local Dockerfile, including Dependencies and the separately packaged Chromium provider, need their existing dedicated policies.
+
+For each eligible image, the runtime profile selects the actual local Docker COPY inputs, the Dockerfile and its ignore file, and the deployed `docker-compose.coolify.yaml`. The UI uses its own build context and also watches `.dockerignore`. Shared Cargo sources and contracts are selected per consumer. A README or integration test outside the copied inputs triggers no image build. Rust images and runtime filters exclude `**/tests/**`, `**/tests.rs`, `**/*_tests.rs`, `**/*_tests/**`, `**/acceptance.rs` and `**/acceptance/**`. Keep tests out of executable modules. A path filter cannot distinguish inline test lines from runtime lines in a mixed file. For new unit suites use a separate `tests/` or `*_tests/` directory referenced under `#[cfg(test)]`. A change to a real shared runtime library can affect many owners. Keep CI coverage for test-only changes.
+
+Recalculate on every build recipe or dependency change. Review differences against a fresh export, verify the installed Coolify matcher with positive and negative paths, and bind the profile to the intended application and destination. After saving, read back the ordered rules and compare deployment IDs. Do not copy watches across nodes by name alone. Snapshot and restore the previous exact rules if verification fails. Changes to generic Compose or templates require regeneration of the production entrypoint. A change to a generated production entrypoint selects just that owner.
+
+During the account adapter migration, roll out the six account-owning Hands before the Control Panel API. Confirm that each owner supports `verify-candidate` before enabling credential changes through the updated API.
+
+### Adding a Hand
+
+Keep its identity, account adapter and tools under the new Compose owner. The Hand registers its own lease. Leave protected routes and other owners' Dockerfiles unchanged. Compare the generated runtime rules before and after the addition. Changes confined to the new owner must match zero existing applications. An actual edit to a shared crate must match each consuming image. Review the consumer list before changing a shared interface.
+
+During migration regenerate and verify the saved runtime filters on every node. Remove watches for the deleted JSON inventory. [Discovery](https://github.com/KobaProduction/Briareus/blob/v1/shared/services/catalog/README.md) updates need no image or process replacement. Additional privileged routes can be configured at startup for Gateway and Panel API alone.
+
+### Build cache verification
+
+Each Rust image locks a separate Cargo registry cache and an owner-, toolchain- and architecture-specific target cache. BuildKit retains them on the builder where the build ran. A new builder or cache eviction causes a cold build. The final image receives only the declared artifacts. A repeated identical build should reuse the build layer. On a changed input, Cargo can reuse registry dependencies. The recipes refresh source mtimes on cache misses to protect against stale binaries from older checkouts, so local path crates may recompile. Check with plain BuildKit logs and compare output behavior on a changed input and a rollback. A cache hit alone does not establish a successful release.
+
+### Other supported profiles
 
 The `packaged` profile adds concrete Cargo-dependent inputs actually copied by the owner's Dockerfile; it does not watch dependency README files or unit fixtures outside those copies. Verifying one app never enrolls its neighbors. The explicit local COPY subset requires one service, repository-root context, per-Dockerfile restricted context, no extra build contexts or repository mounts. The owner's own scope is unchanged. For example, a modification inside `shared/service-discovery/src/` affects Appium; an edit to that crate's standalone README or another Hand does not. Negative rules mirror ignored package inputs; retain their order. The owner rule comes last to preserve the established policy for its own directory.
 
@@ -96,8 +118,8 @@ explicitly verified if the provider omits it. Each history has
 `deployments` containing commit, status, is_webhook and is_api fields, and
 `complete` only when the release observation interval is fully covered.
 Each runtime observation has `before` and `after` arrays of
-`{container_id, image_id}` records and `window_verified`, based on actual
-node/container evidence. Never include secret values or raw environment data.
+`{container_id, image_id, revision}` records and `window_verified`, based on actual
+node/container evidence. For an expected update, report the full deployed commit SHA in each `after[].revision`. Missing proof leaves the update unverified even when the webhook finished. Never include secret values or raw environment data.
 
 The audit checks the net Git delta and the introduced commit paths separately.
 It includes both sides of renames and retains possible range-only matches

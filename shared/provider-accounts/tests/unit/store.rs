@@ -3,6 +3,7 @@ use crate::model::AccountPublic;
 
 fn fixture_public() -> AccountPublic {
     AccountPublic {
+        settings: None,
         id: "00000000-0000-4000-8000-000000000001".into(),
         alias: "test".into(),
         provider: "coolify".into(),

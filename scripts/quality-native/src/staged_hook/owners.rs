@@ -9,41 +9,27 @@ use std::process::Command;
 const SHARED: &str = "shared/git/Cargo.toml";
 const SKILLS: &str = "contracts/skills/Cargo.toml";
 const SKILLS_PKG: &str = "briareus-skills-contracts";
+const GATEWAY: (&str, &str) = ("services/gateway/Cargo.toml", "briareus-gateway");
+const PANEL: (&str, &str) = (
+    "services/control-panel/api/Cargo.toml",
+    "briareus-control-panel-api",
+);
 const SKILLS_OWNERS: [(&str, &str); 3] = [
-    ("services/gateway/Cargo.toml", "briareus-gateway"),
-    (
-        "services/control-panel/api/Cargo.toml",
-        "briareus-control-panel-api",
-    ),
+    GATEWAY,
+    PANEL,
     (
         "services/hands/skills-manager/Cargo.toml",
         "briareus-skills-manager",
     ),
 ];
-const SKILLS_SOURCES: [&str; 2] = [
-    "contracts/skills/src/lib.rs",
-    "contracts/skills/src/operator.rs",
-];
+const CATALOG: &str = "shared/services/catalog/Cargo.toml";
+const CATALOG_PKG: &str = "briareus-service-catalog";
+const CATALOG_OWNERS: [(&str, &str); 2] = [GATEWAY, PANEL];
 const REPLAY: &str = "shared/git/tests/support/replay.rs";
 const PROVIDERS: [&str; 2] = [
     "services/hands/svc/github/Cargo.toml",
     "services/hands/svc/gitlab/Cargo.toml",
 ];
-const SOURCES: [&str; 12] = [
-    "src/accounts.rs",
-    "src/ci.rs",
-    "src/collaboration.rs",
-    "src/domain.rs",
-    "src/local_git.rs",
-    "src/mcp.rs",
-    "src/mutation.rs",
-    "src/provision.rs",
-    "src/review.rs",
-    "src/runtime.rs",
-    "src/workflow.rs",
-    "tests/mcp_contract.rs",
-];
-
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Plan {
     pub manifest: PathBuf,
@@ -64,9 +50,14 @@ pub(super) fn grouped(
 }
 
 fn routes(root: &Path, name: &str) -> Result<Vec<Plan>> {
+    // Provider extension contracts are compiled by the account integration
+    // suite. The staged coverage check still requires a real rustc dep-info hit.
+    if name.starts_with("tests/fixtures/provider-extension/") {
+        return Ok(vec![Plan::direct("shared/provider-accounts/Cargo.toml")]);
+    }
     let primary = owner(root, name)?;
-    if name.starts_with("contracts/skills/") {
-        return skills_plans(&primary, name);
+    if let Some((_, hosts)) = locked_contract(&primary) {
+        return contract_plans(&primary, name, hosts);
     }
     let Some(relative) = name.strip_prefix("shared/git/") else {
         return Ok(vec![Plan::direct(&primary)]);
@@ -83,18 +74,33 @@ fn git_routes(primary: &Path, name: &str, relative: &str) -> Result<Vec<Plan>> {
         return Ok(PROVIDERS.iter().map(Plan::direct).collect());
     }
     ensure!(
-        SOURCES.contains(&relative),
+        ["src/", "tests/", "test_support/"]
+            .iter()
+            .any(|d| relative.starts_with(d)),
         "No verified locked Clippy owner for staged {name}"
     );
     Ok(provider_plans(primary))
 }
 
-fn skills_plans(primary: &Path, name: &str) -> Result<Vec<Plan>> {
+type Hosts = &'static [(&'static str, &'static str)];
+
+fn locked_contract(path: &Path) -> Option<(&'static str, Hosts)> {
+    if path == Path::new(SKILLS) {
+        Some((SKILLS_PKG, &SKILLS_OWNERS))
+    } else if path == Path::new(CATALOG) {
+        Some((CATALOG_PKG, &CATALOG_OWNERS))
+    } else {
+        None
+    }
+}
+
+fn contract_plans(primary: &Path, name: &str, hosts: Hosts) -> Result<Vec<Plan>> {
+    let source = primary.with_file_name("src");
     ensure!(
-        primary == Path::new(SKILLS) && SKILLS_SOURCES.contains(&name),
+        Path::new(name).starts_with(source),
         "No verified locked Clippy owner for staged {name}"
     );
-    Ok(SKILLS_OWNERS
+    Ok(hosts
         .iter()
         .map(|(owner, _)| Plan {
             manifest: (*owner).into(),
@@ -114,16 +120,17 @@ fn provider_plans(primary: &Path) -> Vec<Plan> {
 }
 
 impl Plan {
-    pub(super) fn skills(&self) -> bool {
-        self.primary == Path::new(SKILLS)
+    pub(super) fn is_contract(&self) -> bool {
+        locked_contract(&self.primary).is_some()
     }
 
-    fn skills_host(&self) -> Result<&'static str> {
-        SKILLS_OWNERS
+    fn contract_packages(&self) -> Result<(&'static str, &'static str)> {
+        let (package, hosts) = locked_contract(&self.primary).context("Unknown contract")?;
+        let (_, host) = hosts
             .iter()
             .find(|(path, _)| self.manifest == Path::new(path))
-            .map(|(_, name)| *name)
-            .context("Undeclared Skills owner")
+            .context("Undeclared contract owner")?;
+        Ok((host, package))
     }
 
     fn direct(path: impl AsRef<Path>) -> Self {
@@ -150,14 +157,9 @@ impl Plan {
         }
         let workspace = Workspace::open(snapshot, self)?;
         cmd.arg(workspace.manifest());
-        if self.skills() {
-            cmd.args([
-                "--package",
-                self.skills_host()?,
-                "--package",
-                SKILLS_PKG,
-                "--all-features",
-            ]);
+        if self.is_contract() {
+            let (host, package) = self.contract_packages()?;
+            cmd.args(["--package", host, "--package", package, "--all-features"]);
         } else {
             cmd.args(["--package", "briareus-git", "--all-features"]);
         }
@@ -183,22 +185,23 @@ impl Plan {
     }
 
     fn require_identity(&self, host: &Value, bound: &Value) -> Result<()> {
-        if !self.skills() {
+        if !self.is_contract() {
             require_host(host, &self.manifest)?;
             return require_featureless(bound, "briareus-git");
         }
+        let (consumer, package) = self.contract_packages()?;
         ensure!(
-            host["name"] == self.skills_host()?,
-            "Unexpected Skills owner identity"
+            host["name"] == consumer,
+            "Unexpected contract owner identity"
         );
         let dependencies = bound["dependencies"]
             .as_array()
-            .context("Missing Skills dependencies")?;
+            .context("Missing contract dependencies")?;
         ensure!(
             dependencies.iter().all(|dep| dep["kind"] != "dev"),
-            "Unverified Skills dev dependency"
+            "Unverified contract dev dependency"
         );
-        require_featureless(bound, SKILLS_PKG)
+        require_featureless(bound, package)
     }
 }
 
@@ -276,20 +279,28 @@ mod tests {
         let manifest = root.path().join(SKILLS);
         fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         fs::write(manifest, "").unwrap();
-        for path in SKILLS_SOURCES {
+        for path in [
+            "contracts/skills/src/lib.rs",
+            "contracts/skills/src/operator.rs",
+        ] {
             let owners = routes(root.path(), path).unwrap();
             assert_eq!(owners.len(), 3);
-            assert!(
-                owners
-                    .iter()
-                    .zip(SKILLS_OWNERS)
-                    .all(|(plan, (manifest, package))| {
-                        plan.manifest == Path::new(manifest)
-                            && plan.skills_host().unwrap() == package
-                    })
-            );
+            for (plan, (manifest, package)) in owners.iter().zip(SKILLS_OWNERS) {
+                assert_eq!(plan.manifest, Path::new(manifest));
+                assert_eq!(plan.contract_packages().unwrap().0, package);
+            }
         }
-        assert!(routes(root.path(), "contracts/skills/src/unknown.rs").is_err());
+        assert!(routes(root.path(), "contracts/skills/unknown.rs").is_err());
+    }
+
+    #[test]
+    fn external_extension_fixture_uses_locked_account_suite() {
+        let root = package_layout();
+        let routes = routes(root.path(), "tests/fixtures/provider-extension/mod.rs").unwrap();
+        assert_eq!(
+            routes,
+            [Plan::direct("shared/provider-accounts/Cargo.toml")]
+        );
     }
 
     #[test]
@@ -303,8 +314,27 @@ mod tests {
     fn shared_domain_and_local_git_use_both_locked_shared_package_checks() {
         let root = package_layout();
         let expected = provider_plans(Path::new(SHARED));
-        for file in ["shared/git/src/domain.rs", "shared/git/src/local_git.rs"] {
+        for file in [
+            "shared/git/src/domain.rs",
+            "shared/git/src/local_git.rs",
+            "shared/git/src/application.rs",
+            "shared/git/test_support/denial.rs",
+            "shared/git/tests/support/catalog_provider.rs",
+        ] {
             assert_eq!(routes(root.path(), file).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn catalog_sources_require_both_real_hosts() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().join(CATALOG);
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(manifest, "").unwrap();
+        let bound = routes(root.path(), "shared/services/catalog/src/lib.rs").unwrap();
+        assert_eq!(bound.len(), 2);
+        for plan in bound {
+            assert_eq!(plan.contract_packages().unwrap().1, CATALOG_PKG);
         }
     }
 
@@ -312,8 +342,8 @@ mod tests {
     fn neighboring_shared_git_paths_have_no_implicit_provider_route() {
         let root = package_layout();
         for file in [
-            "shared/git/src/unreviewed.rs",
-            "shared/git/tests/support/other.rs",
+            "shared/git/src-other/unreviewed.rs",
+            "shared/git/tests-other/support/other.rs",
         ] {
             let error = routes(root.path(), file).unwrap_err();
             assert!(

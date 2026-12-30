@@ -40,12 +40,8 @@ fn classify_github_agent_denial(provider: Provider, error: HandError) -> HandErr
     }
 }
 
-fn catalog(provider: Provider) -> Vec<Tool> {
-    let source = match provider {
-        Provider::GitHub => include_str!("github_tools.json"),
-        Provider::GitLab => include_str!("gitlab_tools.json"),
-    };
-    serde_json::from_str(source).expect("static source-control catalog is valid")
+fn catalog(hand: &workflow::Presentation) -> Vec<Tool> {
+    serde_json::from_str(hand.catalog).expect("static source-control catalog is valid")
 }
 
 pub struct SourceControlMcp<D, P> {
@@ -80,12 +76,14 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         }
     }
 
+    pub(crate) fn advice(&self) -> &'static workflow::Advice {
+        &self.application.presentation().advice
+    }
+
     pub fn guidance_tools(&self) -> Vec<briareus_guidance::instructions::ToolChoice> {
-        let provider = self.application.provider();
-        catalog(provider)
+        catalog(self.application.presentation())
             .into_iter()
             .filter(|tool| self.supported_operations().any(|name| name == tool.name))
-            .chain(std::iter::once(workflow::tool()))
             .map(|tool| briareus_guidance::help::choice(&tool))
             .collect()
     }
@@ -125,7 +123,10 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         if arguments.as_object().is_none_or(|value| !value.is_empty()) {
             return Err(HandError::Invalid("workflow takes no arguments".into()));
         }
-        let guidance = workflow::guidance(self.application.workflow_skill());
+        let guidance = workflow::guidance(
+            self.application.presentation(),
+            self.application.workflow_skill(),
+        );
         Ok(serde_json::json!({"result":guidance}))
     }
 
@@ -152,36 +153,7 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
                     .await
             }
             FORK => self.fork(arguments).await,
-            name => {
-                self.dispatch_provider_operation(provider, name, arguments)
-                    .await
-            }
-        }
-    }
-
-    async fn dispatch_provider_operation(
-        &self,
-        provider: Provider,
-        name: &str,
-        arguments: Value,
-    ) -> Result<Value, HandError> {
-        match name {
-            name if Collaboration::tools(provider).contains(&name) => {
-                self.application.collaborate(name, arguments).await
-            }
-            name if CiOperation::tools(provider).contains(&name) => {
-                self.application.ci(name, arguments).await
-            }
-            name if ReviewOperation::tools(provider).contains(&name) => {
-                self.application.review(name, arguments).await
-            }
-            name if AccountOperation::tools(provider).contains(&name) => {
-                self.application.account(name, arguments).await
-            }
-            name if MutationOperation::tools(provider).contains(&name) => {
-                self.application.mutate(name, arguments).await
-            }
-            name => self.application.read(name, arguments).await,
+            name => self.application.execute(provider, name, arguments).await,
         }
     }
 
@@ -200,7 +172,7 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
             ));
         }
         if let Some(denial) = policy.denial(provider, name) {
-            return Err(HandError::Invalid(denial.message(provider).into()));
+            return Err(HandError::Invalid(denial.message(self.advice()).into()));
         }
         self.dispatch(name, arguments, policy)
             .await
@@ -248,7 +220,7 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControlMcp<D, P> {
         name: &str,
     ) {
         let Some(guidance) = policy
-            .guidance(provider, name)
+            .guidance(provider, name, self.advice())
             .filter(|_| self.policy.is_some())
         else {
             return;
@@ -296,23 +268,16 @@ async fn git_help_tools<D: AccountDirectory + 'static, P: SourceControlProvider 
     hand: &SourceControlMcp<D, P>,
 ) -> Vec<Tool> {
     let provider = hand.application.provider();
-    let mut tools: Vec<Tool> = catalog(provider)
+    let mut tools: Vec<Tool> = catalog(hand.application.presentation())
         .into_iter()
         .filter(|tool| hand.supported_operations().any(|name| name == tool.name))
         .collect();
     if hand.policy.is_some() {
         let policy = hand.current_policy(None).await.unwrap_or_default();
-        apply_policy_descriptions(&mut tools, &policy, provider);
+        apply_policy_descriptions(&mut tools, &policy, provider, hand.advice());
     }
-    tools.push(workflow::tool());
-    tools
-}
 
-fn workflow_uri(provider: Provider) -> &'static str {
-    match provider {
-        Provider::GitHub => "skill://github-repository-workflow/SKILL.md",
-        Provider::GitLab => "skill://gitlab-repository-workflow/SKILL.md",
-    }
+    tools
 }
 
 async fn resolve_git_guidance<D: AccountDirectory + 'static, P: SourceControlProvider + 'static>(
@@ -343,13 +308,14 @@ async fn git_help<D: AccountDirectory + 'static, P: SourceControlProvider + 'sta
     args: serde_json::Map<String, Value>,
     context: &RequestContext<RoleServer>,
 ) -> Result<Value, ErrorData> {
-    let provider = hand.application.provider();
     let tools = git_help_tools(hand).await;
-    let uri = workflow_uri(provider);
+    let uri = hand.application.presentation().uri;
     let mut response = resolve_git_guidance(hand, uri, args.clone(), context, &tools).await?;
     if args.is_empty() {
-        response["guide"] =
-            serde_json::json!(workflow::guidance(hand.application.workflow_skill()));
+        response["guide"] = serde_json::json!(workflow::guidance(
+            hand.application.presentation(),
+            hand.application.workflow_skill()
+        ));
     }
     Ok(response)
 }
@@ -385,7 +351,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
                 .build(),
         )
         .with_server_info(Implementation::new(provider.id(), self.version.clone()))
-        .with_instructions(workflow::instructions(provider))
+        .with_instructions(self.application.presentation().instructions)
     }
     async fn list_resources(
         &self,
@@ -393,7 +359,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         Ok(ListResourcesResult::with_all_items(workflow::resources(
-            self.application.provider(),
+            self.application.presentation(),
         )))
     }
     async fn list_resource_templates(
@@ -402,7 +368,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         Ok(ListResourceTemplatesResult::with_all_items(
-            workflow::templates(self.application.provider()),
+            workflow::templates(self.application.presentation()),
         ))
     }
     async fn read_resource(
@@ -411,7 +377,7 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let content = workflow::read(
-            self.application.provider(),
+            self.application.presentation(),
             self.application.workflow_skill(),
             &request.uri,
         )
@@ -440,7 +406,10 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
         }
         Ok(GetPromptResult::new(vec![PromptMessage::new_text(
             Role::User,
-            workflow::guidance(self.application.workflow_skill()),
+            workflow::guidance(
+                self.application.presentation(),
+                self.application.workflow_skill(),
+            ),
         )])
         .with_description(workflow::PROMPT_DESCRIPTION)
         .into())
@@ -453,14 +422,14 @@ impl<D: AccountDirectory + 'static, P: SourceControlProvider + 'static> ServerHa
     ) -> Result<ListToolsResult, ErrorData> {
         let provider = self.application.provider();
         let policy = self.current_policy(None).await.unwrap_or_default();
-        let mut tools: Vec<Tool> = catalog(provider)
+        let mut tools: Vec<Tool> = catalog(self.application.presentation())
             .into_iter()
             .filter(|tool| self.supported_operations().any(|name| name == tool.name))
             .collect();
         if self.policy.is_some() {
-            apply_policy_descriptions(&mut tools, &policy, provider);
+            apply_policy_descriptions(&mut tools, &policy, provider, self.advice());
         }
-        tools.push(workflow::tool());
+
         tools.push(unified_help::tool());
         Ok(ListToolsResult::with_all_items(tools))
     }
@@ -492,9 +461,14 @@ fn tool_account(arguments: &Value) -> &str {
         .unwrap_or_default()
 }
 
-fn apply_policy_descriptions(tools: &mut [Tool], policy: &RuntimePolicy, provider: Provider) {
+fn apply_policy_descriptions(
+    tools: &mut [Tool],
+    policy: &RuntimePolicy,
+    provider: Provider,
+    advice: &workflow::Advice,
+) {
     for tool in tools {
-        if let Some(prefix) = policy.description_prefix(provider, &tool.name) {
+        if let Some(prefix) = policy.description_prefix(provider, &tool.name, advice) {
             let description = tool.description.as_deref().unwrap_or_default();
             tool.description = Some(format!("{prefix} {description}").into());
         }
@@ -502,27 +476,5 @@ fn apply_policy_descriptions(tools: &mut [Tool], policy: &RuntimePolicy, provide
 }
 
 #[cfg(test)]
-mod denial_tests {
-    use super::*;
-
-    #[test]
-    fn github_agent_permission_denial_is_a_rejection_not_a_hand_failure() {
-        let denial = classify_github_agent_denial(Provider::GitHub, HandError::Forbidden);
-        assert!(denial.is_caller_rejection());
-        assert!(matches!(denial.root_cause(), HandError::Forbidden));
-        assert_eq!(denial.to_string(), HandError::Forbidden.to_string());
-
-        for error in [
-            HandError::Transport,
-            HandError::UpstreamStatus(503),
-            HandError::InvalidResponse,
-            HandError::Unauthorized,
-        ] {
-            assert!(!classify_github_agent_denial(Provider::GitHub, error).is_caller_rejection());
-        }
-        assert!(
-            !classify_github_agent_denial(Provider::GitLab, HandError::Forbidden)
-                .is_caller_rejection()
-        );
-    }
-}
+#[path = "../test_support/denial.rs"]
+mod denial_tests;

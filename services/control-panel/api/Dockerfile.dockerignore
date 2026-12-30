@@ -1,5 +1,9 @@
 **
 !shared/
+!contracts/waylane/
+!contracts/waylane/Cargo.toml
+!contracts/waylane/src/
+!contracts/waylane/src/**
 !shared/contracts/
 !shared/contracts/guidance/
 !shared/contracts/guidance/Cargo.toml
@@ -32,8 +36,6 @@
 !shared/services/catalog/Cargo.toml
 !shared/services/catalog/src/
 !shared/services/catalog/src/lib.rs
-!shared/services/catalog/src/briareus_service_catalog/
-!shared/services/catalog/src/briareus_service_catalog/catalog.json
 !contracts/skills/
 !contracts/skills/Cargo.toml
 !contracts/skills/src/
@@ -67,3 +69,9 @@
 **/*.key
 **/secrets/**
 **/target/**
+**/tests/**
+**/tests.rs
+**/*_tests.rs
+**/*_tests/**
+**/acceptance.rs
+**/acceptance/**

@@ -15,13 +15,6 @@
 !shared/hand-required/hand-core/Cargo.toml
 !shared/hand-required/hand-core/src/
 !shared/hand-required/hand-core/src/**
-!shared/services/
-!shared/services/catalog/
-!shared/services/catalog/Cargo.toml
-!shared/services/catalog/src/
-!shared/services/catalog/src/lib.rs
-!shared/services/catalog/src/briareus_service_catalog/
-!shared/services/catalog/src/briareus_service_catalog/catalog.json
 !shared/hand-required/service-discovery/
 !shared/hand-required/service-discovery/Cargo.toml
 !shared/hand-required/service-discovery/src/
@@ -51,3 +44,9 @@
 **/*.key
 **/secrets/**
 **/target/**
+**/tests/**
+**/tests.rs
+**/*_tests.rs
+**/*_tests/**
+**/acceptance.rs
+**/acceptance/**

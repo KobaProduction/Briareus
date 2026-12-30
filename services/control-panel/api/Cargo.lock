@@ -295,6 +295,7 @@ dependencies = [
  "briareus-skills-contracts",
  "briareus-skills-registry",
  "briareus-telemetry",
+ "briareus-waylane-contracts",
  "cap-std",
  "chrono",
  "fernet",
@@ -468,6 +469,18 @@ name = "briareus-tool-permissions"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "briareus-waylane-contracts"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "thiserror",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

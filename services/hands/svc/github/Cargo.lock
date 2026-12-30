@@ -215,7 +215,6 @@ dependencies = [
  "briareus-hand-core",
  "briareus-mcp-runtime",
  "briareus-provider-accounts",
- "briareus-service-catalog",
  "regex",
  "reqwest 0.12.28",
  "rmcp",
@@ -309,15 +308,6 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "briareus-service-catalog"
-version = "0.1.0"
-dependencies = [
- "briareus-service-discovery-rs",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]

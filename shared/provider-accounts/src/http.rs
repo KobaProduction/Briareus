@@ -83,8 +83,8 @@ fn policy_routes() -> Router<ProviderAccountStore> {
             get(signoz_policy).put(update_signoz_policy),
         )
         .route(
-            &format!("{PROVIDER_ACCOUNT_ADMIN_PATH}/accounts/{{id}}/waylane-policy"),
-            get(waylane_policy).put(update_waylane_policy),
+            &format!("{PROVIDER_ACCOUNT_ADMIN_PATH}/verify-candidate"),
+            post(verify_candidate),
         )
 }
 
@@ -128,10 +128,20 @@ pub fn provider_accounts_router(
     store: ProviderAccountStore,
     service_token: &str,
 ) -> Result<Router, ProviderAccountError> {
+    provider_accounts_router_with_routes(store, service_token, Router::new())
+}
+
+/// The Hand supplies its private routes before the shared authorization layers are installed.
+pub fn provider_accounts_router_with_routes(
+    store: ProviderAccountStore,
+    service_token: &str,
+    routes: Router<ProviderAccountStore>,
+) -> Result<Router, ProviderAccountError> {
     let expected = private_admission(&store, service_token)?;
     Ok(ownership_routes()
         .merge(policy_routes())
         .merge(account_routes())
+        .merge(routes)
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(expected, authorize))
         .with_state(store))
@@ -243,20 +253,12 @@ async fn update_signoz_policy(
             .await?,
     ))
 }
-async fn waylane_policy(
+async fn verify_candidate(
     State(store): State<ProviderAccountStore>,
-    Path(id): Path<String>,
-) -> Result<Json<crate::WaylanePolicy>, ProviderAccountError> {
-    Ok(Json(store.waylane_policy(&id).await?))
-}
-
-async fn update_waylane_policy(
-    State(store): State<ProviderAccountStore>,
-    Path(id): Path<String>,
-    input: Result<Json<crate::WaylanePolicyUpdate>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<crate::WaylanePolicy>, ProviderAccountError> {
-    let Json(update) = input.map_err(|_| ProviderAccountError::Invalid)?;
-    Ok(Json(store.update_waylane_policy(&id, update).await?))
+    input: Result<Json<ImportAccount>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>, ProviderAccountError> {
+    let Json(input) = input.map_err(|_| ProviderAccountError::Invalid)?;
+    Ok(Json(store.verify_candidate(input).await?))
 }
 
 async fn stage(

@@ -1,5 +1,8 @@
 //! Audited source inputs and scoped positive folder watches for enrolled resources.
+mod exclusions;
+mod runtime;
 use super::Owner;
+use exclusions::{Exclusion, drop_patterns};
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -11,11 +14,13 @@ pub enum Profile {
     Packaged,
     Relocation,
     Folders,
+    Runtime,
 }
 
 #[derive(Clone, Debug)]
 pub struct Inputs {
     files: BTreeSet<String>,
+    runtime: Option<BTreeSet<String>>,
     folders: Option<BTreeSet<String>>,
     python_ignores: bool,
     relocation_safe: bool,
@@ -55,20 +60,28 @@ impl Inputs {
 
     pub(super) fn discover(root: &Path, owner: &Owner) -> Option<Self> {
         let dir = root.join(&owner.directory);
-        if !eligible_compose(root, &dir, owner) {
-            return None;
+        if owner.directory == runtime::UI {
+            return runtime::ui(root, &dir, owner);
         }
+        eligible_compose(root, &dir, owner).then_some(())?;
+        Self::rust(root, &dir, owner)
+    }
+
+    fn rust(root: &Path, dir: &Path, owner: &Owner) -> Option<Self> {
         let dockerfile = fs::read_to_string(dir.join("Dockerfile")).ok()?;
         let ignores = fs::read_to_string(dir.join("Dockerfile.dockerignore")).ok()?;
-        let python_ignores = exclusion_policy(&ignores)?;
-        let files = copy_sources(&dockerfile, owner)?;
+        let policy = exclusion_policy(&ignores)?;
+        let copies = copy_sources(&dockerfile, owner)?;
+        let (local, files) = runtime::split(copies, owner);
+        let runtime = runtime::rust(root, owner, local, &ignores, policy.tests);
         let folders = package_folders(root, owner, &files);
         (plan_eligible(root, owner, &files)
             && files.iter().all(|p| exposed_by_include(p, &ignores)))
         .then_some(Self {
             files,
+            runtime,
             folders,
-            python_ignores,
+            python_ignores: policy.python,
             relocation_safe: exclusive_renames(root),
         })
     }
@@ -132,7 +145,13 @@ fn root_recipe(build: &serde_json::Value, root: &Path, dir: &Path, owner: &Owner
         && build["dockerfile"].as_str() == Some(format!("{}/Dockerfile", owner.directory).as_str())
 }
 
-fn exclusion_policy(source: &str) -> Option<bool> {
+#[derive(Debug, PartialEq)]
+struct IgnorePolicy {
+    python: bool,
+    tests: bool,
+}
+
+fn exclusion_policy(source: &str) -> Option<IgnorePolicy> {
     let rules: Vec<_> = source
         .lines()
         .map(str::trim)
@@ -143,11 +162,21 @@ fn exclusion_policy(source: &str) -> Option<bool> {
     }
     let tail = &rules[1..];
     let start = tail.iter().position(|s| !s.starts_with('!'))?;
-    let exclusions = &tail[start..];
-    if exclusions == EXCLUDES {
-        return Some(false);
-    }
-    (exclusions == [PYTHON, EXCLUDES].concat()).then_some(true)
+    checked_exclusions(&tail[start..])
+}
+
+pub(super) fn known_exclusion(line: &str) -> bool {
+    EXCLUDES.contains(&line) || PYTHON.contains(&line) || exclusions::RUST_TESTS.contains(&line)
+}
+
+fn checked_exclusions(tail: &[&str]) -> Option<IgnorePolicy> {
+    let rules = tail.strip_suffix(exclusions::RUST_TESTS);
+    let common = rules.unwrap_or(tail);
+    let base = common.strip_prefix(PYTHON);
+    (base.unwrap_or(common) == EXCLUDES).then_some(IgnorePolicy {
+        python: base.is_some(),
+        tests: rules.is_some(),
+    })
 }
 
 fn copy_sources(source: &str, owner: &Owner) -> Option<BTreeSet<String>> {
@@ -201,10 +230,9 @@ fn add_copy(path: &str, owner: &Owner, files: &mut BTreeSet<String>) -> Option<(
     if !valid_source(path) {
         return None;
     }
-    if descendant(path, &owner.directory) {
-        return Some(());
-    }
-    if !under_dependency(path, owner) {
+    let local = (owner.directory == runtime::UI).then(|| format!("{}/{path}", owner.directory));
+    let path = local.as_deref().unwrap_or(path);
+    if !descendant(path, &owner.directory) && !under_dependency(path, owner) {
         return None;
     }
     files.insert(if path.ends_with('/') {
@@ -293,7 +321,7 @@ fn regular_repo_directory(root: &Path, dir: &str) -> bool {
 
 #[derive(Debug)]
 pub struct Rules {
-    owner: String,
+    owner: Option<String>,
     includes: BTreeSet<String>,
     exclusions: Vec<Exclusion>,
 }
@@ -301,18 +329,28 @@ pub struct Rules {
 impl Rules {
     fn own_directory(owner: &Owner) -> Self {
         Self {
-            owner: owner.directory.clone(),
+            owner: Some(owner.directory.clone()),
             includes: BTreeSet::new(),
             exclusions: vec![],
         }
     }
 
     pub fn from_owner(owner: &Owner, profile: Profile) -> Option<Self> {
-        let mut rules = Self::own_directory(owner);
+        let rules = Self::own_directory(owner);
         if profile == Profile::Owner {
             return Some(rules);
         }
         let inputs = owner.watch_inputs.as_ref()?;
+        if profile == Profile::Runtime {
+            return runtime::rules(inputs, owner);
+        }
+        Self::legacy(rules, inputs, profile)
+    }
+
+    fn legacy(mut rules: Self, inputs: &Inputs, profile: Profile) -> Option<Self> {
+        if inputs.files.is_empty() {
+            return None;
+        }
         if profile == Profile::Folders {
             rules.includes = inputs.folders.clone()?;
             return Some(rules);
@@ -339,13 +377,13 @@ impl Rules {
             .iter()
             .cloned()
             .chain(self.exclusions.iter().flat_map(Exclusion::lines))
-            .chain(std::iter::once(format!("{}/**", self.owner)))
+            .chain(self.owner.iter().map(|dir| format!("{dir}/**")))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
     pub fn hits(&self, path: &str) -> bool {
-        if descendant(path, &self.owner) {
+        if self.owner.as_ref().is_some_and(|dir| descendant(path, dir)) {
             return true;
         }
         self.includes.iter().any(|rule| matches_input(rule, path))
@@ -381,72 +419,6 @@ fn matches_input(rule: &str, path: &str) -> bool {
         .map_or(path == rule, |dir| descendant(path, dir))
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Exclusion {
-    Name(&'static str),
-    Prefix(&'static str),
-    Suffix(&'static str),
-    Directory(&'static str),
-    PythonBytecode,
-}
-impl Exclusion {
-    fn glob(&self) -> String {
-        match self {
-            Self::Name(s) | Self::Directory(s) => s.to_string(),
-            Self::Prefix(s) => format!("{s}*"),
-            Self::Suffix(s) => format!("*{s}"),
-            Self::PythonBytecode => "*.py[cod]".into(),
-        }
-    }
-
-    fn lines(&self) -> Vec<String> {
-        // Coolify v4.7.12 consumes the slash following **, so use a literal slash class.
-        let base = format!("!**[/]{}", self.glob());
-        let nested = format!("{base}/**");
-        if matches!(self, Self::Directory(_)) {
-            vec![nested]
-        } else {
-            vec![base, nested]
-        }
-    }
-
-    fn hits(&self, path: &str) -> bool {
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
-            if self.matches_part(part, parts.peek().is_some()) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn matches_part(&self, part: &str, has_child: bool) -> bool {
-        match self {
-            Self::Name(s) => part == *s,
-            Self::Prefix(s) => part.starts_with(s),
-            Self::Suffix(s) => part.ends_with(s),
-            Self::Directory(s) => has_child && part == *s,
-            Self::PythonBytecode => [".pyc", ".pyo", ".pyd"].iter().any(|s| part.ends_with(s)),
-        }
-    }
-}
-
-fn drop_patterns(python: bool) -> Vec<Exclusion> {
-    use Exclusion::{Directory, Name, Prefix, PythonBytecode, Suffix};
-    let mut list = vec![
-        Name(".env"),
-        Prefix(".env."),
-        Suffix(".pem"),
-        Suffix(".key"),
-        Directory("secrets"),
-        Directory("target"),
-    ];
-    if python {
-        list.extend([Name("__pycache__"), PythonBytecode]);
-    }
-    list
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +426,7 @@ mod tests {
     fn grouped_inputs() -> Inputs {
         Inputs {
             files: BTreeSet::new(),
+            runtime: None,
             folders: Some(BTreeSet::from([
                 "shared/hand-required/hand-core/**".into(),
                 "shared/hand-required/mcp-runtime/**".into(),

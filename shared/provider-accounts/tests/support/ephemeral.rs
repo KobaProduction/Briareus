@@ -31,9 +31,13 @@ pub enum SignozGrantMode {
     RulesAndNotifications,
 }
 
-pub struct PgTestFixture {
+pub(super) struct Cluster {
     root: tempfile::TempDir,
     bin: PathBuf,
+}
+
+pub struct PgTestFixture {
+    _cluster: Cluster,
     port: u16,
     key: Zeroizing<String>,
     _pool: PgPool,
@@ -53,7 +57,7 @@ impl PgTestFixture {
         bin
     }
 
-    fn temporary_cluster() -> (tempfile::TempDir, PathBuf, PathBuf, u16) {
+    fn temporary_cluster() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::Builder::new()
             .prefix("briareus-owner-fixture-")
             .tempdir_in("/tmp")
@@ -61,20 +65,18 @@ impl PgTestFixture {
         let data = root.path().join("data");
         let socket = root.path().join("socket");
         std::fs::create_dir(&socket).unwrap();
-        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = reservation.local_addr().unwrap().port();
-        drop(reservation);
-        (root, data, socket, port)
+        (root, data, socket)
     }
 
     fn initdb(bin: &std::path::Path, data: &std::path::Path) {
         let result = Command::new(bin.join("initdb"))
             .args([
                 "--no-instructions",
+                "--no-sync",
+                "--lc-messages=C",
                 "--auth-local=trust",
                 "--auth-host=trust",
-                "-U",
-                "postgres",
+                "--username=postgres",
                 "-D",
             ])
             .arg(data)
@@ -96,6 +98,7 @@ impl PgTestFixture {
     ) -> Command {
         let mut command = Command::new(bin.join("pg_ctl"));
         command
+            .env("LC_ALL", "C")
             .arg("-D")
             .arg(data)
             .arg("-o")
@@ -104,26 +107,54 @@ impl PgTestFixture {
                 socket.display()
             ))
             .arg("-l")
-            .arg(root.join("postgres.log"))
+            .arg(root.join(format!("postgres-{port}.log")))
             .args(["-w", "start"]);
         command
     }
 
-    fn launch_postgres(
-        bin: &std::path::Path,
-        root: &std::path::Path,
-        socket: &std::path::Path,
-        data: &std::path::Path,
-        port: u16,
-    ) {
-        let result = Self::startup_command(bin, root, socket, data, port)
-            .output()
-            .expect("cannot launch disposable PostgreSQL");
-        assert!(
-            result.status.success(),
-            "disposable postgres failed: {}",
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    pub(super) fn start_cluster(first: Option<u16>) -> (Cluster, u16) {
+        let bin = Self::postgres_bins();
+        let (root, data, socket) = Self::temporary_cluster();
+        Self::initdb(&bin, &data);
+        let cluster = Cluster { root, bin };
+        let mut port = first.unwrap_or_else(Self::free_port);
+        for attempt in 1..=3 {
+            let cmd =
+                Self::startup_command(&cluster.bin, cluster.root.path(), &socket, &data, port);
+            if Self::try_start(cmd, &cluster, port, attempt) {
+                return (cluster, port);
+            }
+            port = Self::free_port();
+        }
+        unreachable!("last failed startup panics")
+    }
+
+    fn try_start(mut cmd: Command, cluster: &Cluster, port: u16, attempt: u8) -> bool {
+        let result = cmd.output().expect("cannot launch disposable PostgreSQL");
+        if result.status.success() {
+            return true;
+        }
+        let root = cluster.root.path();
+        let log =
+            std::fs::read_to_string(root.join(format!("postgres-{port}.log"))).unwrap_or_default();
+        let collision = log.lines().any(|line| {
+            line.contains("could not bind IPv4 address") && line.contains("Address already in use")
+        });
+        if collision && attempt < 3 && !root.join("data/postmaster.pid").exists() {
+            return false;
+        }
+        panic!(
+            "disposable postgres failed: {}\n{log}",
             String::from_utf8_lossy(&result.stderr)
-        );
+        )
     }
 
     async fn owner_pool(owner: ProviderHand, port: u16) -> PgPool {
@@ -162,6 +193,7 @@ impl PgTestFixture {
 
     pub(super) fn auth_type(owner: ProviderHand) -> &'static str {
         match owner {
+            ProviderHand::Extension(_) => unreachable!("built-in fixtures only"),
             ProviderHand::Waylane => "waylane_api_key",
             ProviderHand::Coolify => "coolify_api_token",
             ProviderHand::Github => "github_token",
@@ -173,6 +205,7 @@ impl PgTestFixture {
 
     fn imported_public(owner: ProviderHand, account: &Account<'_>) -> AccountPublic {
         AccountPublic {
+            settings: None,
             id: account.id.into(),
             alias: account.alias.into(),
             provider: owner.provider().into(),
@@ -250,15 +283,11 @@ impl PgTestFixture {
     }
 
     pub async fn start(owner: ProviderHand, account: Option<Account<'_>>) -> Self {
-        let bin = Self::postgres_bins();
-        let (root, data, socket, port) = Self::temporary_cluster();
-        Self::initdb(&bin, &data);
-        Self::launch_postgres(&bin, root.path(), &socket, &data, port);
+        let (cluster, port) = Self::start_cluster(None);
         let pool = Self::owner_pool(owner, port).await;
         let (key, store) = Self::loaded_provider_accounts(owner, &pool, account).await;
         Self {
-            root,
-            bin,
+            _cluster: cluster,
             port,
             key,
             _pool: pool,
@@ -294,7 +323,7 @@ impl PgTestFixture {
     }
 }
 
-impl Drop for PgTestFixture {
+impl Drop for Cluster {
     fn drop(&mut self) {
         let _ = Command::new(self.bin.join("pg_ctl"))
             .arg("-D")

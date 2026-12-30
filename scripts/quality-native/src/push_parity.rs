@@ -75,14 +75,21 @@ fn gateway_selected(model: &Value, paths: &[String]) -> Result<bool> {
     let patterns = model["on"]["push"]["paths"]
         .as_array()
         .context("Gateway push workflow path selectors missing")?;
-    let mut selected = false;
+    let mut selected = BTreeSet::new();
     for pattern in patterns {
         let pattern = pattern.as_str().context("Invalid Gateway path selector")?;
+        // Only this reviewed test-only exclusion is supported. Preserve mixed pushes.
+        if pattern == "!shared/provider-accounts/tests/**" {
+            selected.retain(|p: &&str| !p.starts_with("shared/provider-accounts/tests/"));
+            continue;
+        }
         for path in paths {
-            selected |= matches_path(path, pattern)?;
+            if matches_path(path, pattern)? {
+                selected.insert(path.as_str());
+            }
         }
     }
-    Ok(selected)
+    Ok(!selected.is_empty())
 }
 
 // Full hosted CI is independent of the affected-owner local formatter.
@@ -120,12 +127,17 @@ fn discovery_manifest(root: &Path) -> &'static str {
     }
 }
 
-fn fmt_manifests(root: &Path, paths: &[String]) -> Result<BTreeSet<&'static str>> {
+fn format_plan(root: &Path, paths: &[String]) -> Result<(bool, bool)> {
     let plan = ci_plan::plan(root, paths, false)?;
     let full = plan["full"].as_bool().context("Invalid CI full plan")?;
     let postgres = plan["postgres"]
         .as_bool()
         .context("Invalid CI PostgreSQL plan")?;
+    Ok((full, postgres))
+}
+
+fn fmt_manifests(root: &Path, paths: &[String]) -> Result<BTreeSet<&'static str>> {
+    let (full, postgres) = format_plan(root, paths)?;
     let workflow = briareus_compose::read(&root.join(GATEWAY_WORKFLOW))?;
     let mut selected = BTreeSet::from([QUALITY]);
     if full || gateway_selected(&workflow, paths)? {
@@ -250,6 +262,17 @@ mod tests {
         );
         let unknown = json!({"on":{"push":{"paths":["!services/gateway/**"]}}});
         assert!(gateway_selected(&unknown, &["services/gateway/src/main.rs".into()]).is_err());
+    }
+
+    #[test]
+    fn gateway_filters_provider_fixtures_per_file_in_a_mixed_push() {
+        let workflow = json!({"on":{"push":{"paths":[
+            "shared/provider-accounts/**", "!shared/provider-accounts/tests/**"
+        ]}}});
+        let mut paths = vec!["shared/provider-accounts/tests/support/ephemeral.rs".into()];
+        assert!(!gateway_selected(&workflow, &paths).unwrap());
+        paths.push("shared/provider-accounts/src/lib.rs".into());
+        assert!(gateway_selected(&workflow, &paths).unwrap());
     }
 
     fn fixture_root() -> &'static Path {

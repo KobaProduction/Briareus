@@ -1,4 +1,5 @@
 //! Private provider discovery and MCP transport. The API does not own provider state.
+use briareus_service_catalog::MAX_ROUTES;
 use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryReader, ServiceIdentity};
 use futures_util::{StreamExt, stream};
 use rmcp::{
@@ -38,6 +39,7 @@ pub struct Availability {
     pub identity: ServiceIdentity,
     pub mcp_path: String,
     pub connected: bool,
+    pub guidance_available: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,37 +135,26 @@ impl Directory {
             .collect()
     }
 
-    fn extend_candidates(
-        candidates: &mut BTreeMap<String, ServiceIdentity>,
-        inventory: Vec<ServiceIdentity>,
-    ) {
-        for service in inventory {
-            if !briareus_service_catalog::is_retired_service_id(&service.id) {
-                candidates.entry(service.id.clone()).or_insert(service);
-            }
-        }
-    }
-
     async fn discovery_candidates(&self) -> (BTreeMap<String, ServiceIdentity>, BTreeSet<String>) {
         let mut candidates = self.known_candidates();
         let mut active = BTreeSet::new();
         if let Some(reader) = &self.reader
-            && let (Ok(ready), Ok(inventory)) =
-                tokio::join!(reader.active_services(), reader.inventory())
+            && let Ok((ready, inventory)) = reader.live_snapshot().await
         {
             active = ready;
-            Self::extend_candidates(&mut candidates, inventory);
+            briareus_service_catalog::extend_live(&mut candidates, inventory, &active);
         }
         (candidates, active)
     }
 
     async fn refresh_snapshot(&self) -> Vec<Availability> {
         let (candidates, active) = self.discovery_candidates().await;
-        let mut availability: Vec<_> = stream::iter(candidates.into_values().take(1024))
+        let mut availability: Vec<_> = stream::iter(candidates.into_values().take(MAX_ROUTES))
             .map(|identity| async {
                 let connected = active.contains(&identity.id) && self.probe(&identity).await;
                 Availability {
                     mcp_path: identity.mcp_path(),
+                    guidance_available: self.known.contains(&identity),
                     identity,
                     connected,
                 }
@@ -183,6 +174,7 @@ impl Directory {
             .map(|identity| Availability {
                 mcp_path: identity.mcp_path(),
                 connected: active.contains(&identity.id),
+                guidance_available: true,
                 identity,
             })
             .collect()

@@ -27,6 +27,11 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'scripts/compose-native/Cargo.lock'
+      - name: Install selection toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
       - id: paths
         shell: bash
         env:
@@ -35,18 +40,18 @@ jobs:
           DIRECTORY: ${{ inputs.directory }}
           CANDIDATES: ${{ inputs.candidates }}
         run: |
-          # Missing history, manual runs and shared changes keep full group coverage.
+          set -euo pipefail
           read -ra all <<< "$CANDIDATES"
-          selected=()
+          changes="$RUNNER_TEMP/hand-inputs"
+          : > "$changes"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             BEFORE=$(git merge-base "$BEFORE" "$AFTER" || true)
           fi
-          if [[ -n "$BEFORE" ]] && git diff --quiet --no-renames "$BEFORE" "$AFTER" -- shared/ .github/workflows/; then
-            for owner in "${all[@]}"; do
-              if ! git diff --quiet --no-renames "$BEFORE" "$AFTER" -- "$DIRECTORY/$owner/"; then
-                selected+=("$owner")
-              fi
-            done
+          # Missing history and manual dispatch select the entire group. A NUL
+          # stream preserves filenames, including both sides of a rename.
+          if [[ -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            git diff --name-only --no-renames -z "$BEFORE" "$AFTER" > "$changes"
           fi
-          if (( ${#selected[@]} == 0 )); then selected=("${all[@]}"); fi
-          printf 'owners=%s\n' "$(jq -cn --args '$ARGS.positional' "${selected[@]}")" >> "$GITHUB_OUTPUT"
+          selected=$(cargo +1.95.0 run --quiet --locked --manifest-path scripts/compose-native/Cargo.toml \
+            --example affected_hands -- "$DIRECTORY" "${all[@]}" < "$changes")
+          printf 'owners=%s\n' "$selected" >> "$GITHUB_OUTPUT"

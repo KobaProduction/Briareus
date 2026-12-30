@@ -1,6 +1,5 @@
 //! MCP-native workflow resources, matching the existing Hand wire contract.
-use crate::domain::Provider;
-use rmcp::model::{Prompt, Resource, ResourceContents, ResourceTemplate, Tool};
+use rmcp::model::{Prompt, Resource, ResourceContents, ResourceTemplate};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -8,60 +7,61 @@ pub const TOOL: &str = "read_project_workflow";
 pub const PROMPT: &str = "project_workflow";
 pub const PROMPT_DESCRIPTION: &str =
     "Load the locally packaged Briareus workflow, independent of external Git.";
-const SHARED: &str = include_str!("skills/source-control-publishing/SKILL.md");
-fn own(provider: Provider) -> &'static str {
-    match provider {
-        Provider::GitHub => "github-repository-workflow",
-        Provider::GitLab => "gitlab-repository-workflow",
-    }
+/// The Hand packages its own instructions, tool metadata and resources.
+pub struct Presentation {
+    pub advice: Advice,
+    pub display_name: &'static str,
+    pub instructions: &'static str,
+    pub catalog: &'static str,
+    pub publishing: &'static str,
+    pub skill: &'static str,
+    pub uri: &'static str,
 }
-fn skills(provider: Provider) -> [&'static str; 2] {
-    [own(provider), "source-control-publishing"]
+
+pub struct Advice {
+    pub local_first: &'static str,
+    pub remote_disabled: &'static str,
+    pub local_disabled: &'static str,
+    pub checkout: &'static str,
+    pub after_checkout: Option<&'static str>,
+    pub overview: &'static str,
+    pub schema_hint: &'static str,
+}
+
+pub trait HandPresentation {
+    fn presentation(&self) -> &'static Presentation;
+}
+
+fn skills(hand: &Presentation) -> [&'static str; 2] {
+    [hand.skill, "source-control-publishing"]
 }
 fn typed<T: serde::de::DeserializeOwned>(v: Value) -> T {
     serde_json::from_value(v).expect("static workflow wire contract")
 }
-pub fn instructions(provider: Provider) -> &'static str {
-    match provider {
-        Provider::GitHub => {
-            "Call get_help({}) for GitHub repository discovery, checkout, review and publishing guidance. Check accounts and existing Server projects first. Prefer direct push to main when permitted; use PR only on confirmed block or request. Use canonical projects/<repo>, never projects/<task>/repo."
-        }
-        Provider::GitLab => {
-            "Call get_help({}) for GitLab project discovery, checkout, review and publishing guidance. Check account access and existing Server projects. Prefer direct push to main when permitted; use MR only on confirmed block or request. Use canonical projects/<repo>, never dated or duplicate clones."
-        }
-    }
+pub fn guidance(hand: &Presentation, own_text: &str) -> String {
+    format!("{}\n---\n\n{own_text}", hand.publishing)
 }
-pub fn guidance(own_text: &str) -> String {
-    format!("{SHARED}\n---\n\n{own_text}")
-}
-pub fn tool() -> Tool {
-    typed(json!({"name":TOOL,"title":"Read Briareus Hand workflow",
-        "description":"Read the locally packaged Briareus-specific workflow for this MCP Hand.",
-        "inputSchema":{"type":"object","additionalProperties":false,"properties":{}},
-        "outputSchema":{"properties":{"result":{"type":"string"}},"required":["result"],"type":"object","x-fastmcp-wrap-result":true},
-        "annotations":{"readOnlyHint":true,"openWorldHint":false},"_meta":{"fastmcp":{"tags":[]}}}))
-}
-pub fn resources(provider: Provider) -> Vec<Resource> {
-    skills(provider).into_iter().flat_map(|name|[
+pub fn resources(hand: &Presentation) -> Vec<Resource> {
+    skills(hand).into_iter().flat_map(|name|[
         typed(json!({"name":format!("{name}/SKILL.md"),"uri":format!("skill://{name}/SKILL.md"),"description":format!("Skill: {name}"),"mimeType":"text/markdown","_meta":{"fastmcp":{"tags":[],"skill":{"name":name,"is_manifest":false}}}})),
         typed(json!({"name":format!("{name}/_manifest"),"uri":format!("skill://{name}/_manifest"),"description":format!("File listing for {name}"),"mimeType":"application/json","_meta":{"fastmcp":{"tags":[],"skill":{"name":name,"is_manifest":true}}}})),
     ]).collect()
 }
-pub fn templates(provider: Provider) -> Vec<ResourceTemplate> {
-    skills(provider).into_iter().map(|name|typed(json!({"name":format!("{name}_files"),"uriTemplate":format!("skill://{name}/{{path*}}"),"description":format!("Access files within {name}"),"mimeType":"application/octet-stream","_meta":{"fastmcp":{"tags":[]}}}))).collect()
+pub fn templates(hand: &Presentation) -> Vec<ResourceTemplate> {
+    skills(hand).into_iter().map(|name|typed(json!({"name":format!("{name}_files"),"uriTemplate":format!("skill://{name}/{{path*}}"),"description":format!("Access files within {name}"),"mimeType":"application/octet-stream","_meta":{"fastmcp":{"tags":[]}}}))).collect()
 }
 pub fn prompts() -> Vec<Prompt> {
     vec![typed(
         json!({"name":PROMPT,"title":"Briareus Hand workflow","description":PROMPT_DESCRIPTION,"arguments":[],"_meta":{"fastmcp":{"tags":[]}}}),
     )]
 }
-pub fn read(provider: Provider, own_text: &str, uri: &str) -> Option<ResourceContents> {
+pub fn read(hand: &Presentation, own_text: &str, uri: &str) -> Option<ResourceContents> {
     // Exact allowlist, not a filesystem or arbitrary URI resolver.
-    skills(provider).into_iter().find_map(|name| {
-        let content = if name == own(provider) {
+    skills(hand).into_iter().find_map(|name| {
+        let content = if name == hand.skill {
             own_text
         } else {
-            SHARED
+            hand.publishing
         };
         read_skill(name, content, uri)
     })
@@ -107,16 +107,11 @@ mod resource_contract {
 
     #[test]
     fn manifest_counts_bytes_of_the_exact_packaged_text() {
-        let manifest = read(
-            Provider::GitHub,
-            "é",
-            "skill://github-repository-workflow/_manifest",
-        )
-        .unwrap();
+        let manifest = read_skill("sample", "é", "skill://sample/_manifest").unwrap();
         let resource = serde_json::to_value(manifest).unwrap();
         let listing: Value = serde_json::from_str(resource["text"].as_str().unwrap()).unwrap();
         assert_eq!(listing["files"][0]["path"], "SKILL.md");
         assert_eq!(listing["files"][0]["size"], 2);
-        assert!(read(Provider::GitHub, "é", "skill://unlisted/SKILL.md").is_none());
+        assert!(read_skill("sample", "é", "skill://unlisted/SKILL.md").is_none());
     }
 }

@@ -14,7 +14,7 @@ Dockerfile-specific ignore file excludes all other repository content.
 ## MCP workflow guidance
 
 The GitLab Hand embeds `src/skills/gitlab-repository-workflow/SKILL.md`
-with the shared publishing skill in `shared/git/src/skills`. The native MCP
+with its own copy of the publishing skill in `src/skills/source-control-publishing`. The native MCP
 runtime publishes the Skill text and manifest as resources, plus the
 `project_workflow` prompt and `read_project_workflow` read-only tool.
 Clients can read `skill://gitlab-repository-workflow/SKILL.md` without a

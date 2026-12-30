@@ -71,8 +71,7 @@ impl Radare2 {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|origin| {
                 let origin = origin.trim();
-                origin.eq_ignore_ascii_case("analysis-r")
-                    || briareus_service_catalog::is_retired_service_id(&origin.to_ascii_lowercase())
+                origin.eq_ignore_ascii_case("analysis-r") || origin.eq_ignore_ascii_case("analysis")
             })
     }
 

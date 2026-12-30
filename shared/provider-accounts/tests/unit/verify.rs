@@ -18,23 +18,28 @@ fn verification_router() -> axum::Router {
     )
 }
 
+fn fixture_public(base_url: String) -> crate::AccountPublic {
+    crate::AccountPublic {
+        settings: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        alias: "fixture".into(),
+        provider: "gitlab".into(),
+        auth_type: "private_token".into(),
+        base_url,
+        external_id: None,
+        verify_tls: true,
+        ca_cert_pem: None,
+        enabled: true,
+        created_at: "2026-12-05T05:26:33Z".into(),
+        updated_at: "2026-12-05T05:26:33Z".into(),
+        commit_identity: None,
+        revision: 1,
+    }
+}
+
 fn gitlab_fixture_account(base_url: String) -> RevisionedAccount {
     RevisionedAccount {
-        public: crate::AccountPublic {
-            id: uuid::Uuid::new_v4().to_string(),
-            alias: "fixture".into(),
-            provider: "gitlab".into(),
-            auth_type: "private_token".into(),
-            base_url,
-            external_id: None,
-            verify_tls: true,
-            ca_cert_pem: None,
-            enabled: true,
-            created_at: "2026-12-05T05:26:33Z".into(),
-            updated_at: "2026-12-05T05:26:33Z".into(),
-            commit_identity: None,
-            revision: 1,
-        },
+        public: fixture_public(base_url),
         credential: Zeroizing::new("fixture-private-token".into()),
     }
 }
@@ -47,10 +52,7 @@ async fn start_verification_fixture() -> (String, tokio::task::JoinHandle<()>) {
     (base_url, task)
 }
 
-const VERIFICATION_ROUTES: [(ProviderHand, &str, &str); 8] = [
-    (ProviderHand::Waylane, "waylane_api_key", "/api/admin"),
-    (ProviderHand::Github, "github_app", "/app"),
-    (ProviderHand::Github, "github_token", "/user"),
+const VERIFICATION_ROUTES: [(ProviderHand, &str, &str); 5] = [
     (ProviderHand::Gitlab, "job_token", "/api/v4/job"),
     (ProviderHand::Gitlab, "private_token", "/api/v4/user"),
     (
@@ -75,7 +77,7 @@ fn provider_paths_keep_authentication_and_owner_boundaries() {
     let mut account = gitlab_fixture_account("http://fixture.test".into());
     for (owner, auth, path) in VERIFICATION_ROUTES {
         account.public.auth_type = auth.into();
-        assert_eq!(verification_path(&account, owner), path);
+        assert_eq!(probe_for(&account, owner, None).unwrap().path, path);
     }
 }
 
@@ -132,7 +134,7 @@ fn github_bot_identity_requires_matching_login_and_positive_id() {
 async fn private_verification_uses_owner_token_and_returns_no_provider_body() {
     let (base_url, server) = start_verification_fixture().await;
     let account = gitlab_fixture_account(base_url);
-    let result = verify(&account, ProviderHand::Gitlab).await.unwrap();
+    let result = verify(&account, ProviderHand::Gitlab, None).await.unwrap();
     assert_eq!(result["ok"], true);
     assert_eq!(
         result["default_commit_identity"]["email"],

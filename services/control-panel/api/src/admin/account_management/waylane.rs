@@ -4,7 +4,8 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use briareus_provider_accounts::{ProviderAccountAdminClient, WaylanePolicy, WaylanePolicyUpdate};
+use briareus_provider_accounts::ProviderAccountAdminClient;
+use briareus_waylane_contracts::{WaylanePolicy, WaylanePolicyUpdate};
 use serde_json::json;
 
 fn owner(state: &AdminState) -> Result<&ProviderAccountAdminClient, ApiError> {
@@ -26,7 +27,9 @@ pub(super) async fn read(
     Path(id): Path<String>,
 ) -> Result<Json<WaylanePolicy>, ApiError> {
     let id = account_id(&id)?;
-    Ok(Json(owner(&state)?.waylane_policy(&id).await?))
+    let policy: WaylanePolicy = owner(&state)?.get_policy(&id, "waylane-policy").await?;
+    policy.validate().map_err(|_| ApiError::unavailable())?;
+    Ok(Json(policy))
 }
 
 pub(super) async fn update(
@@ -35,7 +38,13 @@ pub(super) async fn update(
     Input(input): Input<WaylanePolicyUpdate>,
 ) -> Result<Json<WaylanePolicy>, ApiError> {
     let id = account_id(&id)?;
-    let policy = owner(&state)?.update_waylane_policy(&id, &input).await?;
+    let policy: WaylanePolicy = owner(&state)?
+        .update_policy(&id, "waylane-policy", &input)
+        .await?;
+    policy.validate().map_err(|_| ApiError::unavailable())?;
+    if !input.matches_public(&policy) {
+        return Err(ApiError::unavailable());
+    }
     state
         .publish(
             "management.events",

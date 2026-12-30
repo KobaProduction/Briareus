@@ -4,8 +4,8 @@ Briareus V1 publishes this optional Hand at `/infrastructure/waylane/mcp` throug
 
 ## Deployment and enrollment
 
-1. Build this directory's Compose owner from the repository root context. Use the private node network, existing node encryption and service secrets, PostgreSQL, Valkey and environment variables in [Compose](docker-compose.yaml). Do not publish port 8000. Rebuild the Gateway, Control Panel API and UI when introducing this provider.
-2. On a new installation run `docker compose run --rm waylane-mcp-hand --provision-empty` once from this directory with the node environment available. This provisions only `waylane_hand` in the shared PostgreSQL database and refuses to activate nonempty staged state. Normal startup does not create, migrate or reset accounts.
+1. Build this directory's Compose owner from the repository root context. Use the private node network, existing node encryption and service secrets, PostgreSQL, Valkey and environment variables in [Compose](docker-compose.yaml). Do not publish port 8000.
+2. On first startup the Hand creates its missing `waylane_hand` schema under a PostgreSQL transaction lock. Concurrent startups reuse that schema. Existing credentials, account IDs, profiles and policies stay in place. Staged data remains inactive until explicit migration approval. The manual `--provision-empty` command remains available for explicit provisioning.
 3. Start the Hand and verify its private `/health/discovery` identity. In Infrastructure → WayLane add an alias, the HTTPS origin without `/api`, a restricted API key and, optionally, the internal UUID of a disposable test subscription. Use a dedicated WayLane administrator with inheritance disabled on the key. Test the connection and save. The connectivity check uses only `GET /api/admin`. Keep verification enabled and supply a custom root CA if required.
 4. Connect an MCP client to the Gateway's published endpoint using the node's OAuth. Call `waylane_accounts` and use the exact returned UUID for `account_id`. Check `waylane_access` before selecting a tool. Account resolution reads the owner's current encrypted record on every call. Disabled accounts fail closed.
 

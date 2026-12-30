@@ -25,6 +25,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'scripts/*/Cargo.lock'
       - name: Install native Compose toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -78,12 +81,15 @@ jobs:
               cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --ci-plan --force-full --github-output "$GITHUB_OUTPUT"
               ;;
             pull_request)
-              mapfile -t changed < <(git diff --name-only "$PR_BASE_SHA" "$PR_HEAD_SHA")
+              base=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")
+              git diff --no-renames --name-only -z "$base" "$PR_HEAD_SHA" > "$RUNNER_TEMP/changed"
+              mapfile -d '' -t changed < "$RUNNER_TEMP/changed"
               cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --ci-plan --github-output "$GITHUB_OUTPUT" "${changed[@]}"
               ;;
             push)
               if [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
-                mapfile -t changed < <(git diff --name-only "$PUSH_BEFORE_SHA" "$PUSH_AFTER_SHA")
+                git diff --no-renames --name-only -z "$PUSH_BEFORE_SHA" "$PUSH_AFTER_SHA" > "$RUNNER_TEMP/changed"
+                mapfile -d '' -t changed < "$RUNNER_TEMP/changed"
                 cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --ci-plan --github-output "$GITHUB_OUTPUT" "${changed[@]}"
               else
                 cargo run --locked --manifest-path scripts/quality-native/Cargo.toml -- --ci-plan --force-full --github-output "$GITHUB_OUTPUT"
@@ -131,6 +137,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'scripts/*/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
