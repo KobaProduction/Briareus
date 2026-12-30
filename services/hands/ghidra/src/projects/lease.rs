@@ -97,6 +97,7 @@ impl ProjectLease<'_> {
         }
         routes.assignments.remove(old_id);
         self.worker.rebind();
+        self.worker.engine.bind_project(None);
         self.pool.forget_project(old_id);
         *self.state = Slot::Idle;
         let mut value = result?;
@@ -439,6 +440,9 @@ impl ProjectPool {
         // while waiting drops the future without dispatching a native request.
 
         let _waiting = Waiting::new(&worker.queued)?;
+        if worker.releasing.try_lock().is_err() {
+            return Err(EngineError::CallerRejected("Project is closing".into()));
+        }
         let mut clear = (!managed).then(|| worker.clear.subscribe());
 
         tokio::select! {

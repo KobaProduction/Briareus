@@ -354,10 +354,12 @@ fn decorate_project(entry: &mut Value, project: Project, workers: &[Worker]) {
 }
 
 fn sort_projects(projects: &mut [Value]) {
-    projects.sort_by_key(|project| {
+    projects.sort_by_cached_key(|project| {
         (
+            std::cmp::Reverse(project["last_used_ms"].as_u64().unwrap_or_default()),
             project["group"].as_str().unwrap_or("").to_lowercase(),
             project["name"].as_str().unwrap_or("").to_lowercase(),
+            project["project_id"].as_str().unwrap_or("").to_owned(),
         )
     });
 }
@@ -386,3 +388,22 @@ pub fn analysis_summary(v: Value) -> Value {
 
 mod coverage;
 pub use coverage::coverage;
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+    #[test]
+    fn most_recent_project_precedes_active_and_missing_times_sort_last() {
+        let mut rows = [
+            json!({"name":"A","session":"active","last_used_ms":100}),
+            json!({"name":"B"}),
+            json!({"name":"Z","session":"available","last_used_ms":300}),
+            json!({"name":"C","last_used_ms":100}),
+        ];
+        sort_projects(&mut rows);
+        assert_eq!(
+            rows.map(|row| row["name"].as_str().unwrap().to_owned()),
+            ["Z", "A", "C", "B"]
+        );
+    }
+}

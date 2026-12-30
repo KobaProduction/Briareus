@@ -82,6 +82,23 @@ fn write_fifo_command(file: &mut cap_std::fs::File, text: &str) -> Result<(), En
     Ok(())
 }
 
+pub(crate) struct CommandChannel(#[cfg(unix)] cap_std::fs::File);
+
+impl CommandChannel {
+    pub(crate) fn send(self, index: usize, command: Command) -> Result<(), EngineError> {
+        #[cfg(unix)]
+        {
+            let mut file = self.0;
+            write_fifo_command(&mut file, &command_text(index, command))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (index, command);
+            Err(unavailable())
+        }
+    }
+}
+
 impl Supervisor {
     pub fn new(path: &Path) -> Result<Self, EngineError> {
         if !path.is_absolute() {
@@ -145,15 +162,15 @@ impl Supervisor {
         }
     }
 
-    pub(crate) fn send(&self, index: usize, command: Command) -> Result<(), EngineError> {
+    // Open the FIFO before recording a dispatch. An absent reader is a
+    // definite pre-dispatch failure and must not quarantine a healthy worker.
+    pub(crate) fn command_channel(&self) -> Result<CommandChannel, EngineError> {
         #[cfg(unix)]
         {
-            let mut file = self.command_fifo()?;
-            write_fifo_command(&mut file, &command_text(index, command))
+            self.command_fifo().map(CommandChannel)
         }
         #[cfg(not(unix))]
         {
-            let _ = (index, command);
             Err(unavailable())
         }
     }

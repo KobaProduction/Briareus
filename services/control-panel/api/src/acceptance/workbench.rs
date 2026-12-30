@@ -144,7 +144,7 @@ async fn check_save_and_release(f: &Fixture) {
     f.mutate(
         reqwest::Method::POST,
         &format!("{PROJECT}/release"),
-        json!({}),
+        json!({"session_generation":status["session_generation"]}),
         StatusCode::OK,
     )
     .await;
@@ -153,7 +153,7 @@ async fn check_save_and_release(f: &Fixture) {
         calls
             .iter()
             .any(|(name, args)| name == "release_project_session"
-                && args == &json!({"project_id":"ghp_fixture","close_project":true}))
+                && args == &json!({"project_id":"ghp_fixture","close_project":true,"session_generation":"confirmed"}))
     );
     assert!(calls.iter().all(|(name, _)| name != "diagnostics"));
 }

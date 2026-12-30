@@ -13,7 +13,9 @@ export function useOverview(apply: (next: AnalysisState) => void) {
     apply(next)
   }, () => { failed.value = true; stale.value = true })
   let unsubscribe: (() => void) | undefined
+  const refresh = () => { void reader.load() }
   onMounted(() => {
+    window.addEventListener("focus", refresh)
     unsubscribe = eventBus.subscribe("management.events", event => {
       if (["analysis.overview.changed", "snapshot", "reconcile"].includes(event.type)) void reader.load()
     })
@@ -24,6 +26,6 @@ export function useOverview(apply: (next: AnalysisState) => void) {
     if (ready) void reader.load()
     else stale.value = true
   })
-  onBeforeUnmount(() => { reader.close(); unsubscribe?.() })
+  onBeforeUnmount(() => { window.removeEventListener("focus", refresh); reader.close(); unsubscribe?.() })
   return { stale, failed, reload: reader.load }
 }

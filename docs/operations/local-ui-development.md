@@ -83,6 +83,37 @@ visual diagnosis, with the real top bar, sidebar, routing and theme. Existing
 **not** the operator-facing diagnostic interface. Do not open those as the
 main UI or interpret their missing navigation as an application defect.
 
+### Local Ghidra project
+
+The local Ghidra Hand requires a persistent, writable job journal even on
+loopback. Set `GHIDRA_MCP_JOB_ROOT` to an existing private directory for this
+instance, or use the supervisor's `GHIDRA_WORKER_CONTROL_DIR`. Only one Hand
+can own the journal. Check the project's queue before reviewing job history.
+
+Set `BRIAREUS_LOCAL_GHIDRA_PORT` on the local API process to the port of a
+separate Ghidra Hand running on 127.0.0.1. Set the API's
+`BRIAREUS_LOCAL_GHIDRA_SERVICE_TOKEN` to that local Hand's private
+`BRIAREUS_SERVICE_TOKEN` for policy and restart requests. Keep it out of Vite.
+Use a supervised worker with `GHIDRA_WORKER_CONTROL_DIR` for settings and
+restart, and local PostgreSQL and Valkey for autosave. Use a dedicated local project
+directory with independently imported binaries. The panel calls the normal
+Hand and Java worker, including real writes to that directory. Never point
+this at a forwarded production port. With the variable unset, Ghidra stays
+disconnected. Other local fixtures and session checks remain in effect.
+Open `/admin/#services/ghidra/projects` through the Vite server.
+
+For live statistics use a disposable loopback Valkey with the default user
+and database 0. Set `BRIAREUS_LOCAL_GHIDRA_VALKEY_PORT`,
+`BRIAREUS_LOCAL_GHIDRA_VALKEY_PASSWORD` and
+`BRIAREUS_LOCAL_GHIDRA_VALKEY_NAMESPACE` on the local API to match the
+local Hand with `DEPLOYMENT_ENVIRONMENT=local`. Only the statistics
+subscriber uses this connection. The other fixtures remain isolated.
+
+On WSL checkouts that cannot enforce Unix file modes, set
+`BRIAREUS_LOCAL_UI_STATE_ROOT` to an existing private absolute directory
+on the Linux filesystem. The API stores `.local/ui-dev` under that directory
+and still requires the encryption key to be private.
+
 For deterministic local scenarios, the feature-gated rig accepts
 `POST /api/local-ui/diagnostics` with the current local session's
 `X-Briareus-CSRF` header and a JSON string action:

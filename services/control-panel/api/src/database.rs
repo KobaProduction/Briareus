@@ -93,6 +93,20 @@ impl Database {
             .map_err(|_| anyhow!("PostgreSQL connection unavailable"))
     }
 
+    fn sqlite_pool(memory: bool) -> SqlitePoolOptions {
+        let pool = SqlitePoolOptions::new().acquire_timeout(Duration::from_secs(20));
+        if memory {
+            // Recycling the only connection drops the entire in-memory schema.
+            // Avoid an async ping that could also lose it on a cancelled acquire.
+            pool.max_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+                .test_before_acquire(false)
+        } else {
+            pool.max_connections(5)
+        }
+    }
+
     async fn connect_sqlite(path: PathBuf) -> Result<SqlitePool> {
         // Memory SQLite is single-connection, so all requests see the same database.
         let memory = path.to_str() == Some(":memory:");
@@ -101,9 +115,7 @@ impl Database {
             .in_memory(memory)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(15));
-        SqlitePoolOptions::new()
-            .max_connections(if memory { 1 } else { 5 })
-            .acquire_timeout(Duration::from_secs(20))
+        Self::sqlite_pool(memory)
             .connect_with(options)
             .await
             .map_err(|_| anyhow!("SQLite connection unavailable"))
@@ -127,5 +139,32 @@ impl Database {
             Self::Postgres(pool) => pool.close().await,
             Self::Sqlite(pool) => pool.close().await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn memory_sqlite_keeps_the_schema_between_requests() -> Result<()> {
+        let pool = Database::connect_sqlite(":memory:".into()).await?;
+        let options = pool.options();
+        assert_eq!(options.get_max_connections(), 1);
+        assert_eq!(options.get_idle_timeout(), None);
+        assert_eq!(options.get_max_lifetime(), None);
+        assert!(!options.get_test_before_acquire());
+        sqlx::query("CREATE TABLE probe (id INTEGER)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO probe VALUES (1)")
+            .execute(&pool)
+            .await?;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM probe")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(id, 1);
+        pool.close().await;
+        Ok(())
     }
 }

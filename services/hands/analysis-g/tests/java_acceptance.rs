@@ -110,6 +110,76 @@ async fn real_java_project_rename() {
     client.close().await;
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated local Analyzer-G, Ghidra Hand and Java worker with project storage"]
+async fn real_java_program_selection_errors_preserve_session() {
+    let client = JavaMcpClient::connect(JavaEndpoint::AnalyzerG).await;
+    let name = format!("test-selection-{}", Uuid::new_v4());
+    let created = client
+        .call(
+            "project_create",
+            json!({"operation":"create_project","name":name}),
+        )
+        .await;
+    let id = created["project_id"].as_str().unwrap();
+    let session = json!({"operation":"project_session_info","project_id":id});
+    let before = client.call("project_read", session.clone()).await;
+    let errors = selection_failures(&client, id).await;
+    let after = client.call("project_read", session).await;
+    remove_selection_fixture(client, id).await;
+    assert_eq!(before["session"], "active");
+    assert!(before["session_generation"].is_string());
+    assert_eq!(after["session_generation"], before["session_generation"]);
+    assert_selection_errors(errors);
+}
+
+async fn remove_selection_fixture(client: JavaMcpClient, id: &str) {
+    client
+        .call(
+            "project_delete",
+            json!({"operation":"delete_project","project_id":id}),
+        )
+        .await;
+    client.close().await;
+}
+
+async fn selection_failures(client: &JavaMcpClient, id: &str) -> (CallToolResult, CallToolResult) {
+    let missing = client
+        .invoke(
+            "program_session",
+            json!({
+                "operation":"open_project_program","project_id":id,
+                "path":"/missing.elf","auto_analyze":false
+            }),
+        )
+        .await;
+    let closed = client
+        .invoke(
+            "program_session",
+            json!({
+                "operation":"switch_program","project_id":id,"program":"/missing.elf"
+            }),
+        )
+        .await;
+    (missing, closed)
+}
+
+fn assert_selection_errors((missing, closed): (CallToolResult, CallToolResult)) {
+    for (response, category) in [(missing, "program_not_found"), (closed, "program_not_open")] {
+        assert_eq!(response.is_error, Some(true));
+        assert_eq!(
+            response.structured_content.unwrap()["failure_category"],
+            category
+        );
+        let hint = response.content.iter().any(|block| {
+            block
+                .as_text()
+                .is_some_and(|text| text.text.contains("auto_analyze=false"))
+        });
+        assert_eq!(hint, category == "program_not_open");
+    }
+}
+
 async fn rename_after_close(client: &JavaMcpClient, id: &str, new_name: &str) -> String {
     let request = json!({"operation":"rename_project","project_id":id,"new_name":new_name});
     client.expect_error("project_rename", request.clone()).await;
@@ -139,12 +209,17 @@ async fn check_rename_result(
     assert_eq!(renamed["name"], new_name);
     let next = renamed["project_id"].as_str().unwrap();
     assert_ne!(next, id);
-    client
-        .expect_error(
+    let stale = client
+        .invoke(
             "project_session",
             json!({"operation":"open_project","project_id":id}),
         )
         .await;
+    assert_eq!(stale.is_error, Some(true));
+    assert_eq!(
+        stale.structured_content.unwrap()["failure_category"],
+        "project_not_found"
+    );
     next.to_owned()
 }
 

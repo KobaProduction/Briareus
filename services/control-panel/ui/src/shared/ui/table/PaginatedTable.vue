@@ -42,7 +42,7 @@ const emit = defineEmits<{
   sortHeader: [column: string]
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 // A supplied total means the caller owns server paging.
 const local = computed(() => props.totalRows === undefined)
 const query = ref("")
@@ -89,7 +89,7 @@ function setPageSize(value: string) {
     <div v-if="local" class="flex flex-wrap gap-2 border-b p-2">
       <input v-model="query" type="search" class="h-8 min-w-0 flex-[1_1_13rem] rounded-md border bg-background px-3 text-xs focus-visible:outline-ring"
         :placeholder="searchPlaceholder || t('panelMessages.tableSearch')" :aria-label="searchPlaceholder || t('panelMessages.tableSearch')" />
-      <Select v-if="filters?.length" v-model="filter">
+      <Select v-if="filters?.length" :key="locale" v-model="filter">
         <SelectTrigger size="sm" class="min-w-36 text-xs" :aria-label="t('panelMessages.tableFilter')"><SelectValue /></SelectTrigger>
         <SelectContent position="popper">
           <SelectItem value="all">{{ t("panelMessages.tableAll") }}</SelectItem>
@@ -122,7 +122,7 @@ function setPageSize(value: string) {
     <div v-if="!hidePagination" class="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
       <div class="flex items-center gap-2">
         <span aria-live="polite" class="tabular-nums">{{ totalRows ? (page - 1) * pageSize + 1 : 0 }}–{{ Math.min(page * pageSize, totalRows) }} / {{ totalRows }}</span>
-        <div class="w-16"><Select :model-value="pageSizeSelect" @update:model-value="setPageSize(String($event))">
+        <div class="w-20"><Select :model-value="pageSizeSelect" @update:model-value="setPageSize(String($event))">
           <SelectTrigger size="sm" :aria-label="t('panelMessages.pageSize')" class="w-full min-w-0">
             <SelectValue />
           </SelectTrigger>

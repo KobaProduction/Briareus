@@ -12,7 +12,7 @@ function component(path: string): string {
 const terminal = component("infrastructure/server/ServerTerminalPage.vue")
 const ghidra = component("analysis/ghidra/GhidraProjects.vue")
 const ghidraSettings = component("analysis/ghidra/GhidraSettings.vue")
-const ghidraWorkers = component("analysis/ghidra/GhidraWorkers.vue")
+const ghidraWorkers = readFileSync(fileURLToPath(new URL("../src/pages/services/analysis/ghidra/project-restart.ts", import.meta.url)), "utf8")
 
 describe("Terminal/Ghidra administration live locale and write states (#598)", () => {
   test("Ghidra exposes the project policy and distinguishes queued saves", () => {
@@ -54,8 +54,8 @@ describe("Terminal/Ghidra administration live locale and write states (#598)", (
     expect(ghidra).not.toContain('v-model:open="createOpen"')
     expect(ghidraSettings).toContain('v-if="error" role="alert"')
     expect(ghidraSettings).toContain('if (!settings.value || busy.value) return')
-    expect(ghidraSettings).toContain("<GhidraWorkers />")
-    expect(ghidraWorkers).toContain("if (ghidraBusy.value !== null) return")
+    expect(ghidraSettings).not.toContain("GhidraWorkers")
+    expect(ghidraWorkers).toContain("current?.index !== index || current.token !== token")
     expect(ghidra).toContain('v-if="error" role="alert"')
   })
   test("both locales include all introduced fallback errors", () => {

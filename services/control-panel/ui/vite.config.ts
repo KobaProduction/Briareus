@@ -22,6 +22,13 @@ export default defineConfig(({ mode }) => {
           target: backend,
           changeOrigin: false,
           ws: true,
+          configure(proxy) {
+            // Loopback cookies belong to other apps on this host. The local
+            // API authenticates with its own session and CSRF header.
+            if (!/^http:\/\/127\.0\.0\.1:[0-9]{2,5}$/.test(backend)) return
+            proxy.on("proxyReq", (request) => request.removeHeader("cookie"))
+            proxy.on("proxyReqWs", (request) => request.removeHeader("cookie"))
+          },
         },
       },
     },

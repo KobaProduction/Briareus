@@ -1,4 +1,5 @@
 mod guidance_wire;
+mod reconnect;
 mod vocabulary_wire;
 
 use super::*;
@@ -202,6 +203,51 @@ fn service_identity(id: &str) -> ServiceIdentity {
         .unwrap()
 }
 
+const DIAGNOSTIC_FIXTURES: &[&str] = &[
+    "project_locked",
+    "read_only",
+    "engine_rejected",
+    "save_failed",
+    "queue_timeout",
+    "program_not_open",
+    "program_not_found",
+    "journal_unavailable",
+    "shutting_down",
+    "request_too_large",
+    "cancelled",
+    "transfer_incomplete",
+    "invalid_argument",
+    "configuration",
+    "function_not_found",
+    "untrusted /fixture",
+];
+
+#[test]
+fn diagnostics_only_export_known_failure_labels() {
+    let runtime = Err(HandError::Runtime("upstream failure"));
+    let batch = CallToolResult::structured_error(json!({"save_error": "fixture"}));
+    assert_eq!(failure_category(&batch, &runtime), "save_failed");
+    for &category in DIAGNOSTIC_FIXTURES {
+        let result = CallToolResult::structured_error(json!({"failure_category": category}));
+        let expected = if category.contains('/') {
+            "native_failure"
+        } else {
+            category
+        };
+        assert_eq!(failure_category(&result, &runtime), expected);
+    }
+}
+
+#[test]
+fn reopen_hint_is_only_for_an_unopened_handle() {
+    for (category, expected) in [("program_not_open", true), ("program_not_found", false)] {
+        let mut result = CallToolResult::structured_error(json!({"failure_category":category}));
+        let count = result.content.len();
+        append_program_hint(&mut result, VocabularyMode::Command);
+        assert_eq!(result.content.len() > count, expected);
+    }
+}
+
 fn fixture_telemetry() -> Telemetry {
     Telemetry::start(TelemetryConfig {
         endpoint: String::new(),
@@ -241,19 +287,36 @@ async fn start_delayed_native(address: std::net::SocketAddr) -> JoinHandle<()> {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
 }
 
+fn probe_catalog(backend: Backend) -> JoinHandle<anyhow::Result<()>> {
+    tokio::spawn(async move {
+        crate::runtime::await_catalog(&backend, &fixture_telemetry(), Duration::from_millis(20))
+            .await
+    })
+}
+
+async fn assert_catalog_recovered(probe: JoinHandle<anyhow::Result<()>>) {
+    tokio::time::timeout(Duration::from_secs(8), probe)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn startup_retries_unavailable_catalog_until_upstream_ready() {
     let reservation = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
     let backend = Backend::new(format!("http://{address}/mcp")).unwrap();
-    let probe = tokio::spawn({
-        let backend = backend.clone();
-        async move { crate::runtime::await_catalog(&backend, Duration::from_secs(8)).await }
-    });
+    let probe = probe_catalog(backend.clone());
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !probe.is_finished(),
+        "transient outages must not terminate startup"
+    );
     let native = start_delayed_native(address).await;
-    assert!(probe.await.unwrap().is_ok());
+    assert_catalog_recovered(probe).await;
+    assert!(backend.catalog().await.is_ok());
     backend.close().await;
     native.abort();
 }

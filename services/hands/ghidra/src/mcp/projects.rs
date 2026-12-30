@@ -118,16 +118,32 @@ impl Ghidra {
         }
     }
 
+    pub(super) fn guard<'a>(
+        args: &'a Arguments,
+        name: &str,
+    ) -> Result<Option<&'a str>, EngineError> {
+        args.contains_key(name)
+            .then(|| string_arg(args, name, true))
+            .transpose()
+    }
+
     async fn release_owned_project(&self, args: &Arguments) -> Result<Value, EngineError> {
-        local_args(args, &["project_id", "close_project"])?;
+        local_args(args, &["project_id", "close_project", "session_generation"])?;
+        let generation = Self::guard(args, "session_generation")?;
         if !bool_arg(args, "close_project", Some(true))? {
             return Err(EngineError::Invalid(
                 "cannot release ownership while the native project remains open",
             ));
         }
-        self.projects
-            .close_project(string_arg(args, "project_id", true)?)
-            .await
+        let id = string_arg(args, "project_id", true)?;
+        let _reservation = match &self.jobs {
+            Some(jobs) => Some(
+                jobs.reserve_idle_close(id)?
+                    .ok_or_else(|| EngineError::CallerRejected("Project is busy".into()))?,
+            ),
+            None => None,
+        };
+        self.projects.release_checked(id, generation).await
     }
 
     async fn project_mutation_misc(
@@ -139,9 +155,10 @@ impl Ghidra {
             LocalTool::CreateProject => self.create_project_misc(args).await,
             LocalTool::RenameProject => self.rename_project_misc(args).await,
             LocalTool::DeleteProject => {
-                local_args(args, &["project_id"])?;
+                local_args(args, &["project_id", "closed_repository"])?;
+                let expected = Self::guard(args, "closed_repository")?;
                 self.projects
-                    .delete_project(string_arg(args, "project_id", true)?)
+                    .delete_checked(string_arg(args, "project_id", true)?, expected)
                     .await
             }
             _ => self.release_owned_project(args).await,

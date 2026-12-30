@@ -112,6 +112,7 @@ const MANAGEMENT_SPECS: &[ToolSpec] = &[
         &[
             ("project_id", "string", true),
             ("close_project", "boolean", false),
+            ("session_generation", "string", false),
         ],
     ),
     (
@@ -142,8 +143,11 @@ const STORAGE_SPECS: &[ToolSpec] = &[
     (
         LocalTool::DeleteProject,
         "delete_project",
-        "Permanently delete the selected saved native project; requires an idle worker and verified project storage.",
-        &[("project_id", "string", true)],
+        "Permanently delete the selected saved native project; requires an idle worker and verified project storage. Pass closed_repository to require a closed project matching its repository_identity.",
+        &[
+            ("project_id", "string", true),
+            ("closed_repository", "string", false),
+        ],
     ),
 ];
 

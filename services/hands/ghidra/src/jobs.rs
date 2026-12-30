@@ -447,6 +447,7 @@ struct Work {
     script: bool,
     source: Option<crate::scripts::ScriptIdentity>,
     project_analysis: Option<ProjectAnalysisJob>,
+    expected_generation: Option<String>,
     dependency_selection: Option<DependencySelection>,
     transfers: Option<crate::transfer::Transfers>,
     resume: Option<ResumePlan>,

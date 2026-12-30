@@ -31,8 +31,9 @@ fn project_routes() -> Router<AdminState> {
         .route("/admin/api/analysis/projects/{id}/coverage", get(coverage))
 }
 fn worker_routes() -> Router<AdminState> {
+    let jobs = get(project_jobs).post(super::analysis_jobs::start);
     Router::new()
-        .route("/admin/api/analysis/projects/{id}/jobs", get(project_jobs))
+        .route("/admin/api/analysis/projects/{id}/jobs", jobs)
         .route("/admin/api/analysis/jobs/{id}/cancel", post(cancel_job))
         .route(
             "/admin/api/analysis/jobs/capacity",
@@ -78,7 +79,7 @@ struct Folder {
     #[serde(default = "root")]
     folder: String,
 }
-fn project_programs(value: Value) -> Result<Value, ApiError> {
+pub(super) fn project_programs(value: Value) -> Result<Value, ApiError> {
     if value.is_array() {
         return Ok(value);
     }
@@ -138,7 +139,7 @@ async fn read_active_programs(s: &AdminState, id: &str) -> (Value, Option<&'stat
     }
 }
 
-async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
+pub(super) async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
     object(
         s.hands
             .call("ghidra", "project_session_info", json!({"project_id":id}))
@@ -200,34 +201,8 @@ async fn open_project(
     )
     .await
 }
-async fn release_project(
-    State(s): State<AdminState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    change(
-        &s,
-        "ghidra",
-        "release_project_session",
-        json!({"project_id":id,"close_project":true}),
-        PublishedMutation::new("management.events", "analysis.project.released"),
-    )
-    .await
-}
-async fn delete_project(
-    State(s): State<AdminState>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    change(
-        &s,
-        "ghidra",
-        "delete_project",
-        json!({"project_id":id}),
-        PublishedMutation::new("management.events", "analysis.project.deleted"),
-    )
-    .await
-}
+mod guarded;
+use guarded::{delete_project, release_project};
 async fn job_capacity(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(object(
         s.hands
@@ -266,7 +241,7 @@ async fn set_job_capacity(
 }
 
 async fn workers(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let v = snapshots::overview(&s.hands).await?;
+    let v = super::project_policy::assignments(&s).await?;
     let workers = array(&v, "workers")?;
     Ok(Json(
         json!({"count":workers.as_array().unwrap().len(),"workers":workers}),

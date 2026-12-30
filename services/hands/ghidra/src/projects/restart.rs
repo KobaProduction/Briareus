@@ -17,13 +17,27 @@ pub(super) fn busy() -> EngineError {
 }
 
 impl Worker {
+    pub(super) async fn restart_slot(
+        &self,
+        wait: bool,
+    ) -> Result<tokio::sync::MutexGuard<'_, Slot>, EngineError> {
+        if !wait {
+            return self.state.try_lock().map_err(|_| busy());
+        }
+        tokio::time::timeout(Duration::from_secs(25), self.state.lock())
+            .await
+            .map_err(|_| busy())
+    }
+
     pub(super) fn rebind(&self) {
         *self.assignment.lock().unwrap_or_else(|e| e.into_inner()) = uuid::Uuid::new_v4();
     }
 
     pub(super) fn assignment_token(&self, session: &str) -> String {
         let token = self.assignment.lock().unwrap_or_else(|e| e.into_inner());
-        format!("{token}-{session}")
+        // A running call does not constitute a new assignment.
+        let phase = if session == "busy" { "active" } else { session };
+        format!("{token}-{phase}")
     }
 }
 
@@ -76,7 +90,8 @@ async fn restart(
         index,
         action: "recover",
         heap: None,
-        timeout: Duration::from_secs(30),
+        // A cold JVM can spend over 30 seconds scanning classes before the idle probe succeeds.
+        timeout: MANAGEMENT_TIMEOUT,
     };
     let value = pool
         .control_checked(spec, Some(&input), jobs.as_ref())

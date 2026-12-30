@@ -151,6 +151,23 @@ impl ProjectStorage {
         ))
     }
 
+    // Headless Ghidra rewrites project.prp when opening a project. Inventory
+    // must not open a project or read its contents just to order the list.
+    pub(crate) fn last_open_ms(&self, project: &Project) -> Option<i64> {
+        if self.presence(project).ok()? != (true, true) {
+            return None;
+        }
+        let marker = Path::new(&project.path).strip_prefix(&self.root).ok()?;
+        let path = marker.with_extension("rep").join("project.prp");
+        let meta = self.dir.symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return None;
+        }
+        let modified = meta.modified().ok()?.into_std();
+        let elapsed = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(elapsed.as_millis()).ok()
+    }
+
     /// Project IDs are path hashes. A repository directory survives a Ghidra rename,
     /// but a new project at the same path must not inherit its copy receipts.
     pub(crate) fn repository_identity(&self, project: &Project) -> Option<String> {

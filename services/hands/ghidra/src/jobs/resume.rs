@@ -112,6 +112,7 @@ pub(super) fn analysis_work(
         script: false,
         source: None,
         project_analysis: Some(args.clone()),
+        expected_generation: None,
         dependency_selection: None,
         transfers,
         resume: None,

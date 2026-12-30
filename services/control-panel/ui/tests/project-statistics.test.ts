@@ -24,6 +24,21 @@ test("remaining ignores special functions and progress needs the same complete m
   expect(coverageDelta(a,b)).toBeNull()
 })
 
+test("annotated exports count in project and module progress without inflating eligible coverage", () => {
+  const old = fixture(2), next = fixture(2)
+  for (const counts of [next.totals, next.modules[0]!.counts]) {
+    counts.strong_hypothesis += 2
+    counts.unclassified -= 2
+  }
+  expect(coverageDelta(old, next)).toBe(2)
+  const row = moduleRows(next)[0]!
+  expect(row.all_covered).toBe(4)
+  expect(row.special_covered).toBe(2)
+  expect(row.all_coverage_percent).toBe(40)
+  expect(row.coverage_percent).toBe(25)
+  expect(changedStatistics(old, next).keys.has("all_covered")).toBe(true)
+})
+
 test("project folder and deduplication pass through with distinct exclusion paths", () => {
   expect(scopeFor("/Boot",true," /Boot/old\n/Boot/ref\r\n/Boot/old\n")).toEqual({
     tree:"/Boot", deduplicate:true, exclude:"/Boot/old\n/Boot/ref",
@@ -46,12 +61,26 @@ test("open programs are keyed by absolute path even when names match", () => {
   expect(programPaths([{name:"same"},{name:"same"}])).toEqual([])
 })
 
+test("the native current path opens first without guessing an ambiguous name", () => {
+  const boot = { name: "same", path: "/Boot/same" }
+  const ref = { name: "same", path: "/Ref/same", is_current: true }
+  expect(programPaths([boot, ref])).toEqual(["/Ref/same", "/Boot/same"])
+  expect(programPaths([boot, ref, { name: "same", is_current: true }])).toEqual(["/Boot/same", "/Ref/same"])
+  expect(programPaths([boot, { name: "same", is_current: true }])).toEqual(["/Boot/same"])
+})
+
 test("an unavailable program list preserves the workbench only for the same session", () => {
   const previous = { session: { session: "active", session_generation: "id" }, programs: ["/a"], files:{}, folder:"/" }
   const partial = { ...previous, programs:[], warnings:["programs_unavailable"] }
   expect(projectRefresh(previous, partial).programs).toEqual(["/a"])
   expect(projectRefresh(previous, {...partial, session:{session_generation:"new"}}).programs).toEqual([])
   expect(projectRefresh(previous, {...partial, warnings:[]}).programs).toEqual([])
+  const listing = { ...previous, files: { folders: ["Boot"] } }
+  const failed = { ...partial, warnings:["project_files_unavailable"] }
+  expect(projectRefresh(listing, failed).files).toEqual(listing.files)
+  expect(projectRefresh(listing, {...failed,folder:"/Boot"}).files).toEqual({})
+  expect(projectRefresh(listing, {...failed,session:{session_generation:"new"}}).files).toEqual({})
+  expect(projectRefresh(listing, {...partial,session:{session:"busy",session_generation:"id"}}).programs).toEqual(["/a"])
   expect(isOpenSession("busy")).toBe(true)
   expect(isOpenSession("available")).toBe(false)
 })
@@ -65,9 +94,15 @@ test("patches replace only requested rows and use the native denominator and rou
     if (!key.endsWith("percent")) base.totals[key]! *= 2
   }
   patch.modules[0]!.counts.eligible = 7
+  const change = { path: "/Boot/main", observed_ms: 28, changes: [{ field: "hypothesis" as const, before: 2, after: 4 }] }
+  base.recent_changes = [change, { ...change, path: other.path, observed_ms: 26 }]
+  patch.recent_changes = [change]
+  expect(validSnapshot({ ...patch, recent_changes: [{ ...change, path: "/wrong" }] }, "a")).toBe(false)
   const next = patchStatistics(base, patch, ["/Boot/main"])!
+  expect(next.recent_changes).toEqual(base.recent_changes)
   expect(next.modules[1]).toBe(other)
   expect(next.totals.covered).toBe(6)
+  expect(next.totals).toMatchObject({all_covered:6, special_covered:0, all_coverage_percent:30})
   expect(next.totals.eligible).toBe(15)
   expect(next.totals.coverage_percent).toBe(40)
   expect(next.totals.named_percent).toBe(80)

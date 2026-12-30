@@ -16,6 +16,11 @@ calculation. Analyzer-G maps the same operations to its selected vocabulary.
   `reference_paths` and use `deduplicate` for identical executables. Check
   `complete` and `unavailable`. Coverage counts eligible functions with
   valid managed annotations. `named_percent` includes other semantic names.
+  For both project and module totals, `all_covered` and `all_coverage_percent`
+  include valid annotations on entries and forwarders. `special_covered`
+  counts these additional functions once. The existing `coverage_percent`
+  still uses only eligible functions. The panel defaults to the whole project
+  unless folder scope is explicitly enabled.
 - Use `read_function_evidence` to inspect the existing name and evidence.
   For an authorized edit use `annotate_function`. Supply `project_id`,
   `program`, `address`, `expected_native_name`, unsuffixed semantic
@@ -231,6 +236,9 @@ permits a new request with a fresh UUID. Reuse an existing UUID to look up
 the original receipt. SigNoz receives job_queue_wait and
 job_execute timings without job IDs or program names as labels.
 
+The job journal is required even on loopback with scripts disabled.
+Set GHIDRA_WORKER_CONTROL_DIR or GHIDRA_MCP_JOB_ROOT to an existing writable
+directory. The service fails before binding its port if it cannot open the journal.
 When the supervisor directory is mounted, the job journal is stored in its
 `analyzer-jobs` subdirectory. A separate existing directory can be selected
 with `GHIDRA_MCP_JOB_ROOT`. One process holds the journal's exclusive lock.
@@ -806,9 +814,18 @@ the MCP listener. A previously recorded supervisor command is observed
 rather than resent. An ordinary unresolved HTTP operation requires a
 confirmed supervisor recovery and idle readback, not merely a different
 PID. Recovery may discard unsaved analysis. A command that cannot be
-confirmed remains blocked for operator inspection. The normal startup
-still requires idle, available workers and never adopts an old session
-by project name alone.
+confirmed remains blocked for operator inspection. A pending operation with
+a recorded project ID reserves that project across Hand restarts. Other
+healthy workers can serve unrelated projects. Legacy markers without IDs
+remain quarantined. No existing session is adopted by project name alone.
+Manual restarts of active workers require a successful save receipt.
+Other project sessions remain accessible while the target saves and restarts.
+If the supervisor FIFO has no reader, the Hand rejects the request before
+recording a restart. Restore the supervisor and retry with fresh worker state.
+If a recorded restart outlives the Hand, the same restart request checks
+the original PID and the replacement worker's idle state without dispatching
+a second command.
+Do not delete lock files or clear pending operations to force a reopen.
 
 ## Ownership cutover and acceptance
 

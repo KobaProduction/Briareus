@@ -94,12 +94,49 @@ impl Events {
         }
     }
 
+    #[cfg(any(test, feature = "local-ui-dev"))]
+    fn statistics_subscriber(&self, config: &super::DiscoveryConfig) -> anyhow::Result<Self> {
+        let mut subscriber = Self::new(config)?;
+        subscriber.sender = self.sender.clone();
+        subscriber.statistics_online = self.statistics_online.clone();
+        Ok(subscriber)
+    }
+
+    #[cfg(feature = "local-ui-dev")]
+    fn local_config(port: std::ffi::OsString) -> anyhow::Result<super::DiscoveryConfig> {
+        anyhow::ensure!(
+            std::env::var_os("BRIAREUS_LOCAL_GHIDRA_PORT").is_some(),
+            "Local statistics require a local Ghidra Hand"
+        );
+        let port = port.to_string_lossy().parse::<std::num::NonZeroU16>()?;
+        let config = super::DiscoveryConfig {
+            enabled: false,
+            valkey_url: format!("redis://127.0.0.1:{port}/0"),
+            username: "default".into(),
+            password: std::env::var("BRIAREUS_LOCAL_GHIDRA_VALKEY_PASSWORD")?,
+            namespace: std::env::var("BRIAREUS_LOCAL_GHIDRA_VALKEY_NAMESPACE")?,
+            environment: "local".into(),
+        };
+        anyhow::ensure!(!config.namespace.trim_end_matches(':').is_empty());
+        Ok(config)
+    }
+
+    #[cfg(feature = "local-ui-dev")]
+    pub(crate) fn start_local_statistics(&self) -> anyhow::Result<()> {
+        let Some(port) = std::env::var_os("BRIAREUS_LOCAL_GHIDRA_VALKEY_PORT") else {
+            return Ok(());
+        };
+        let config = Self::local_config(port)?;
+        tokio::spawn(self.statistics_subscriber(&config)?.listen_statistics());
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) async fn fixture_statistics_subscription(self, config: super::DiscoveryConfig) {
-        let mut subscriber = Self::new(&config).unwrap();
-        subscriber.sender = self.sender;
-        subscriber.statistics_online = self.statistics_online;
-        subscriber.listen_statistics().await;
+        self.statistics_subscriber(&config)
+            .unwrap()
+            .listen_statistics()
+            .await;
     }
 }
 

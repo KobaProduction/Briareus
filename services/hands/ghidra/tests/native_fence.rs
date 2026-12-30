@@ -44,15 +44,26 @@ fn supervisor_fixture_directory() -> TempDir {
     dir
 }
 
-async fn mock_native_worker(state: Arc<Fixture>) -> (String, tokio::task::JoinHandle<()>) {
-    let app = Router::new()
+fn native_routes(state: Arc<Fixture>) -> Router {
+    Router::new()
         .route(
             "/get_project_info",
             get(|| async { Json(json!({"has_project":false})) }),
         )
         .route("/mcp/schema", get(|| async { Json(json!({"tools": []})) }))
+        .route(
+            "/list_projects",
+            get(|| async {
+                Json(json!({"projects":[{"name":"sample","path":"/projects/sample.gpr"}]}))
+            }),
+        )
+        .route("/open_project", post(fixture_mutation))
         .route("/mutate", post(fixture_mutation))
-        .with_state(state);
+        .with_state(state)
+}
+
+async fn mock_native_worker(state: Arc<Fixture>) -> (String, tokio::task::JoinHandle<()>) {
+    let app = native_routes(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -251,6 +262,80 @@ async fn reconcile_persisted_command(reopened: &Engine, dir: &Path) {
     reopened.ensure_worker_ready().unwrap();
 }
 
+fn restart_spec(supervisor: &Supervisor) -> briareus_ghidra::projects::WorkerControl<'_> {
+    briareus_ghidra::projects::WorkerControl {
+        supervisor,
+        index: 0,
+        action: "recover",
+        heap: None,
+        timeout: Duration::from_secs(2),
+    }
+}
+
+async fn assert_offline_refusal(worker: &Engine) {
+    assert!(matches!(
+        worker.recover_offline(Duration::from_secs(1)).await,
+        Err(EngineError::Rejected(_))
+    ));
+    assert!(!worker.has_pending_operation().unwrap());
+    worker.ensure_worker_ready().unwrap();
+}
+
+#[tokio::test]
+async fn absent_supervisor_reader_does_not_create_a_phantom_restart() {
+    let (dir, _state, url, server) = setup().await;
+    let worker = engine(dir.path(), &url);
+    let supervisor = Supervisor::new(dir.path()).unwrap();
+    let pool = ProjectPool::connect(vec![worker.clone()]).await.unwrap();
+    let initial = pool.workers().await;
+    let error = pool.control_worker(restart_spec(&supervisor), None).await;
+    assert!(matches!(error, Err(EngineError::Rejected(_))));
+    assert_eq!(initial, pool.workers().await);
+    assert!(!worker.has_pending_operation().unwrap());
+    assert_offline_refusal(&worker).await;
+    let mut fifo = reader(dir.path());
+    send_once_before_recovery(&worker, &mut fifo).await;
+    reconcile_persisted_command(&worker, dir.path()).await;
+    server.abort();
+}
+
+async fn check_recovered_worker(supervisor: &Supervisor, pool: &ProjectPool, worker: &Engine) {
+    let mut wrong = restart_spec(supervisor);
+    wrong.action = "stop";
+    assert!(pool.control_worker(wrong, None).await.is_err());
+    assert!(worker.has_pending_operation().unwrap());
+    let receipt = pool
+        .control_worker(restart_spec(supervisor), None)
+        .await
+        .unwrap();
+    assert_eq!(receipt["previous_pid"], 100);
+    assert_eq!(receipt["pid"], 101);
+    assert_eq!(receipt["enabled"], true);
+    assert_eq!(pool.workers().await["workers"][0]["state"], "idle");
+}
+
+#[tokio::test]
+async fn online_restart_reconciles_original_pid_after_hand_restart() {
+    let (dir, _state, url, server) = setup().await;
+    let mut fifo = reader(dir.path());
+    let first = engine(dir.path(), &url);
+    send_once_before_recovery(&first, &mut fifo).await;
+    drop(first);
+    std::fs::write(dir.path().join("workers/worker-0.pid"), "101\n").unwrap();
+    let worker = engine(dir.path(), &url);
+    let (_other_dir, _other, other_url, other_server) = setup().await;
+    let healthy = Engine::new(&other_url, "", &[]).unwrap();
+    let supervisor = Supervisor::new(dir.path()).unwrap();
+    let pool = ProjectPool::connect(vec![worker.clone(), healthy])
+        .await
+        .unwrap();
+    check_recovered_worker(&supervisor, &pool, &worker).await;
+    assert_no_supervisor_replay(dir.path());
+    worker.ensure_worker_ready().unwrap();
+    server.abort();
+    other_server.abort();
+}
+
 #[tokio::test]
 async fn persisted_supervisor_command_is_reconciled_without_replay() {
     let (dir, _state, url, server) = setup().await;
@@ -264,14 +349,11 @@ async fn persisted_supervisor_command_is_reconciled_without_replay() {
     server.abort();
 }
 
-#[tokio::test]
-async fn unresolved_worker_is_quarantined_without_disabling_healthy_worker() {
-    let (dir, state, url, server) = setup().await;
-    let first = engine(dir.path(), &url);
-    let marker = dir.path().join("analyzer-worker-0.json");
-    interrupt_mutation(&first, &state, &marker).await;
+async fn quarantined_worker(dir: &Path, state: &Fixture, url: &str, marker: &Path) -> Engine {
+    let first = engine(dir, url);
+    interrupt_mutation(&first, state, marker).await;
     drop(first);
-    let blocked = engine(dir.path(), &url);
+    let blocked = engine(dir, url);
     assert!(blocked.has_pending_operation().unwrap());
     assert!(
         blocked.schema().await.is_err(),
@@ -281,24 +363,88 @@ async fn unresolved_worker_is_quarantined_without_disabling_healthy_worker() {
         blocked.probe_schema().await.is_ok(),
         "metadata-only schema remains available"
     );
+    blocked
+}
 
-    let other_state = Arc::new(Fixture {
-        calls: AtomicUsize::new(0),
-        started: Notify::new(),
-        release: Notify::new(),
-    });
-    let (other_url, other_server) = mock_native_worker(other_state).await;
-    let healthy = Engine::new(&other_url, "", &[]).unwrap();
-    let pool = ProjectPool::connect(vec![blocked.clone(), healthy.clone()])
-        .await
-        .expect("one unresolved worker must not prevent pool startup");
+async fn check_quarantine(pool: &ProjectPool, marker: &Path, blocked: &Engine) {
     assert!(
         marker.exists(),
         "startup must retain the durable operation journal"
     );
     assert!(blocked.ensure_worker_ready().is_err());
+    assert!(
+        matches!(
+            pool.open_project("missing").await,
+            Err(EngineError::Rejected(message)) if message.contains("No idle eligible worker")
+        ),
+        "an unavailable inventory must not be reported as a deleted project"
+    );
+}
+
+#[tokio::test]
+async fn unresolved_worker_is_quarantined_without_disabling_healthy_worker() {
+    let (dir, state, url, server) = setup().await;
+    let marker = dir.path().join("analyzer-worker-0.json");
+    let blocked = quarantined_worker(dir.path(), &state, &url, &marker).await;
+    let (_other_dir, _state, other_url, other_server) = setup().await;
+    let healthy = Engine::new(&other_url, "", &[]).unwrap();
+    let pool = ProjectPool::connect(vec![blocked.clone(), healthy.clone()])
+        .await
+        .expect("one unresolved worker must not prevent pool startup");
+    check_quarantine(&pool, &marker, &blocked).await;
     assert_clean_read_does_not_leave_fence(&healthy, &dir.path().join("healthy-no-journal")).await;
     drop(pool);
+    server.abort();
+    other_server.abort();
+}
+
+async fn interrupt_open(pool: ProjectPool, state: &Fixture) -> String {
+    let listing = pool.list_projects("", "").await.unwrap();
+    let id = listing["projects"][0]["project_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let open = tokio::spawn({
+        let id = id.clone();
+        async move { pool.open_project(&id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), state.started.notified())
+        .await
+        .unwrap();
+    open.abort();
+    assert!(open.await.unwrap_err().is_cancelled());
+    id
+}
+
+async fn assert_interrupted_assignment(restored: &ProjectPool, id: &str, other: &Fixture) {
+    let workers = restored.workers().await;
+    assert_eq!(workers["workers"][0]["project_id"], id);
+    assert_eq!(workers["workers"][0]["recovery_required"], true);
+    assert_eq!(workers["workers"][1]["state"], "idle");
+    let result = tokio::time::timeout(Duration::from_secs(1), restored.open_project(id))
+        .await
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(other.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn interrupted_open_reserves_only_its_project_across_router_restart() {
+    let (dir, state, url, server) = setup().await;
+    let pool = ProjectPool::connect(vec![engine(dir.path(), &url)])
+        .await
+        .unwrap();
+    let id = interrupt_open(pool, &state).await;
+    let (_other_dir, other, other_url, other_server) = setup().await;
+    let restored = ProjectPool::connect(vec![
+        engine(dir.path(), &url),
+        Engine::new(&other_url, "", &[]).unwrap(),
+    ])
+    .await
+    .unwrap();
+    assert_interrupted_assignment(&restored, &id, &other).await;
+    assert!(dir.path().join("analyzer-worker-0.json").exists());
+    state.release.notify_one();
     server.abort();
     other_server.abort();
 }

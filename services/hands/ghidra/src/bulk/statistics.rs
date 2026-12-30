@@ -121,6 +121,13 @@ fn classify_remainder(counts: &mut Counts) -> Result<(), EngineError> {
 
 fn metrics(counts: &Counts) -> Value {
     let mut output = json!(counts);
+    let functions = counts["functions"];
+    let annotated = counts["hypothesis"] + counts["strong_hypothesis"] + counts["traced"];
+    output["all_covered"] = json!(annotated);
+    output["special_covered"] = json!(annotated.saturating_sub(counts["covered"]));
+    output["all_coverage_percent"] = json!(
+        (functions > 0).then(|| (10000.0 * annotated as f64 / functions as f64).round() / 100.0)
+    );
     let denominator = counts["eligible"];
     if denominator > 0 {
         let percent = |n: u64| (10000.0 * n as f64 / denominator as f64).round() / 100.0;
@@ -378,6 +385,22 @@ mod tests {
         assert_eq!(result["complete"], false);
         assert_eq!(result["totals"]["programs"], 1);
         assert!(metrics(&empty())["coverage_percent"].is_null());
+    }
+
+    #[test]
+    fn valid_export_annotations_advance_all_function_coverage_only() {
+        let mut counts = empty();
+        counts.insert("functions", 10);
+        counts.insert("eligible", 8);
+        counts.insert("covered", 3);
+        counts.insert("hypothesis", 4);
+        counts.insert("strong_hypothesis", 1);
+        let result = metrics(&counts);
+        assert_eq!(result["all_covered"], 5);
+        assert_eq!(result["special_covered"], 2);
+        assert_eq!(result["all_coverage_percent"], 50.0);
+        assert_eq!(result["coverage_percent"], 37.5);
+        assert!(metrics(&empty())["all_coverage_percent"].is_null());
     }
 
     fn page(part: u64, done: bool, n: u64) -> Value {

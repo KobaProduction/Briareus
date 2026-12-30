@@ -1,5 +1,37 @@
 use super::*;
 
+fn inventory_query(filter: Value) -> NativeSchema {
+    serde_json::from_value(json!({"tools":[{
+        "path":"/list_functions_enhanced","method":"GET","params":[
+            {"name":"offset","type":"integer","source":"query"},
+            {"name":"limit","type":"integer","source":"query"},
+            {"name":"program","type":"string","source":"query"},filter
+        ]
+    }]}))
+    .unwrap()
+}
+
+#[test]
+fn sweep_accepts_only_an_optional_empty_inventory_filter() {
+    let filter = json!({"name":"filter","type":"string","source":"query","default":""});
+    let mut schema = inventory_query(filter.clone());
+    jobs::unfiltered_inventory(&mut schema);
+    assert_eq!(schema.tools[0].params.len(), 3);
+    for (key, value) in [
+        ("default", json!("main")),
+        ("source", json!("body")),
+        ("type", json!("integer")),
+        ("name", json!("other")),
+        ("required", json!(true)),
+    ] {
+        let mut bad = filter.clone();
+        bad[key] = value;
+        let mut incompatible = inventory_query(bad);
+        jobs::unfiltered_inventory(&mut incompatible);
+        assert_eq!(incompatible.tools[0].params.len(), 4);
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn decompiler_contract_allows_only_optional_structured_query_extension() {

@@ -35,7 +35,15 @@ fn private_router(
         telemetry,
         guidance,
     };
-    let router = private_mcp_router(
+    let router = public_routes(options, handler, enabled);
+    Ok(match management {
+        Some(admin) => router.merge(admin),
+        None => router,
+    })
+}
+
+fn public_routes(options: RouterOptions, handler: Analyzer, enabled: bool) -> Router {
+    private_mcp_router(
         handler,
         options.identity,
         options.environment,
@@ -44,11 +52,7 @@ fn private_router(
     .route(
         "/health/observability",
         get(move || async move { observability_snapshot(enabled) }),
-    );
-    Ok(match management {
-        Some(admin) => router.merge(admin),
-        None => router,
-    })
+    )
 }
 
 fn observability_snapshot(enabled: bool) -> axum::Json<serde_json::Value> {
@@ -77,24 +81,38 @@ fn management_router(
         .map(|router| Some(router.merge(guidance.router(backend.clone(), &options.service_token))))
 }
 
-const CATALOG_READY_GRACE: Duration = Duration::from_secs(90);
 const CATALOG_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// During a coordinated rollout, Ghidra may be unavailable briefly.
-/// Retry only transport unavailability, never a rejected/ambiguous catalog.
-pub(super) async fn await_catalog(backend: &Backend, max_wait: Duration) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + max_wait;
+/// Liveness is independent of the upstream. Only a validated catalog may
+/// enable discovery. Never retry a tool invocation or accept ambiguous tools.
+pub(super) async fn await_catalog(
+    backend: &Backend,
+    telemetry: &Telemetry,
+    initial_delay: Duration,
+) -> anyhow::Result<()> {
+    let mut delay = initial_delay;
+    let mut reported = false;
     loop {
         match backend.catalog().await {
             Ok(_) => return Ok(()),
-            Err(error) if error.message.as_ref() == "Ghidra MCP unavailable" => {}
-            Err(_) => anyhow::bail!("Ghidra MCP catalog rejected"),
+            Err(error) if error.message.as_ref() == crate::backend::UNAVAILABLE => {
+                report_unavailable(telemetry, &mut reported);
+            }
+            Err(_) => {
+                telemetry.record_background_failure("ghidra_catalog", "rejected");
+                anyhow::bail!("Ghidra MCP catalog rejected");
+            }
         }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            anyhow::bail!("Ghidra MCP catalog unavailable after startup grace");
-        }
-        tokio::time::sleep(remaining.min(CATALOG_RETRY_DELAY)).await;
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn report_unavailable(telemetry: &Telemetry, reported: &mut bool) {
+    if !*reported {
+        telemetry.record_background_failure("ghidra_catalog", "unavailable");
+        eprintln!("Ghidra MCP unavailable, waiting for catalog before discovery");
+        *reported = true;
     }
 }
 
@@ -115,7 +133,6 @@ impl RuntimeResources {
         } else {
             Backend::with_mode(url, mode)?
         };
-        await_catalog(&backend, CATALOG_READY_GRACE).await?;
         let telemetry =
             tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;
         Ok(Self { backend, telemetry })
@@ -197,14 +214,42 @@ impl AnalyzerRuntime {
         providers.shutdown().await;
     }
 
+    async fn activate(
+        providers: &RuntimeResources,
+        discovery: Option<DiscoveryRegistry>,
+        receiver: watch::Receiver<bool>,
+    ) -> anyhow::Result<Option<JoinHandle<()>>> {
+        await_catalog(
+            &providers.backend,
+            &providers.telemetry,
+            CATALOG_RETRY_DELAY,
+        )
+        .await?;
+        Self::announce(discovery, receiver).await
+    }
+
+    async fn serve(
+        server: impl Future<Output = std::io::Result<()>>,
+        activate: impl Future<Output = anyhow::Result<Option<JoinHandle<()>>>>,
+    ) -> (anyhow::Result<()>, Option<JoinHandle<()>>) {
+        tokio::pin!(server);
+        tokio::select! {
+            result = &mut server => (result.map_err(anyhow::Error::from), None),
+            activation = activate => match activation {
+                Ok(task) => (server.await.map_err(anyhow::Error::from), task),
+                Err(error) => (Err(error), None),
+            }
+        }
+    }
+
     pub(super) async fn run(self) -> anyhow::Result<()> {
         let (stop, receiver) = watch::channel(false);
-        let registration = Self::announce(self.discovery, receiver).await?;
-        let result = axum::serve(self.listener, self.router)
+        let server = axum::serve(self.listener, self.router)
             .with_graceful_shutdown(super::shutdown_signal())
-            .await;
+            .into_future();
+        let activate = Self::activate(&self.providers, self.discovery, receiver);
+        let (result, registration) = Self::serve(server, activate).await;
         Self::release(stop, registration, self.providers).await;
-        result?;
-        Ok(())
+        result
     }
 }

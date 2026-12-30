@@ -1,5 +1,5 @@
 //! MCP transport only. Ghidra owns every project lease, job and worker.
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -15,6 +15,9 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 
 use crate::{catalog::Catalog, vocabulary::VocabularyMode};
 
+pub(crate) const UNAVAILABLE: &str = "Ghidra MCP unavailable";
+pub(crate) const UNKNOWN_OUTCOME: &str =
+    "Ghidra MCP request outcome unknown; inspect project or job state before retrying";
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 // Native direct calls have a bounded 1815s budget; never shorten it in the facade.
 const CALL_TIMEOUT: Duration = Duration::from_secs(1860);
@@ -27,6 +30,7 @@ pub struct Backend {
     session: Arc<Mutex<Option<Arc<Connection>>>>,
     calls: Arc<Semaphore>,
     mode: Arc<RwLock<VocabularyMode>>,
+    metric_names: Arc<std::sync::RwLock<BTreeSet<String>>>,
 }
 
 /// Validate exactly one native Ghidra MCP endpoint; never permit URL-supplied
@@ -73,7 +77,22 @@ impl Backend {
             session: Arc::new(Mutex::new(None)),
             calls: Arc::new(Semaphore::new(32)),
             mode: Arc::new(RwLock::new(mode)),
+            metric_names: Default::default(),
         })
+    }
+
+    // Keep only validated public names during an outage. These labels
+    // cannot supply a schema, authorize a request or route a tool call.
+    fn remember_metrics(&self, catalog: &Catalog) {
+        if let Ok(mut names) = self.metric_names.write() {
+            *names = catalog.metric_names();
+        }
+    }
+
+    pub(crate) fn known_metric(&self, name: &str) -> bool {
+        self.metric_names
+            .read()
+            .is_ok_and(|names| names.contains(name))
     }
 
     async fn connect(&self) -> Result<Arc<Connection>, ErrorData> {
@@ -88,6 +107,7 @@ impl Backend {
             .map_err(|_| unavailable())?;
         let mode = *self.mode.read().await;
         let catalog = read_catalog(&session, mode).await?;
+        self.remember_metrics(&catalog);
         Ok(Arc::new(Connection {
             session,
             catalog: RwLock::new(catalog),
@@ -120,6 +140,7 @@ impl Backend {
         let guard = self.mode.read().await;
         let result = read_catalog(&connection.session, *guard).await;
         if let Ok(catalog) = &result {
+            self.remember_metrics(catalog);
             *connection.catalog.write().await = catalog.clone();
         }
         drop(guard);
@@ -143,8 +164,20 @@ impl Backend {
     }
 
     pub async fn activate_mode(&self, projected: PreparedMode) {
+        // Connection setup takes these locks in the same order. A reconnect
+        // during the settings transaction may have replaced the validated session.
+        let mut slot = self.session.lock().await;
         let mut current = self.mode.write().await;
-        *projected.connection.catalog.write().await = projected.catalog;
+        self.remember_metrics(&projected.catalog);
+        if slot
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &projected.connection))
+        {
+            *projected.connection.catalog.write().await = projected.catalog;
+        } else {
+            // The replacement needs its own catalog projected in the new mode.
+            *slot = None;
+        }
         *current = projected.mode;
     }
 
@@ -166,11 +199,21 @@ impl Backend {
         Ok((connection, catalog))
     }
 
+    fn attach_trace(request: &mut CallToolRequestParams) {
+        if let Some(parent) = briareus_hand_core::Telemetry::traceparent("analysis-g") {
+            request
+                .meta
+                .get_or_insert_default()
+                .insert("traceparent".into(), serde_json::Value::String(parent));
+        }
+    }
+
     pub async fn call(
         &self,
         connection: &Arc<Connection>,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
     ) -> Result<CallToolResult, ErrorData> {
+        Self::attach_trace(&mut request);
         // Hold one permit for the native exchange without serializing workers.
         let _permit = self.calls.try_acquire().map_err(|_| {
             ErrorData::internal_error("Analyzer-G request capacity exhausted", None)
@@ -193,10 +236,7 @@ impl Backend {
     ) -> Result<CallToolResult, ErrorData> {
         self.invalidate(connection).await;
         // A dispatched Ghidra mutation may already have committed: no replay.
-        Err(ErrorData::internal_error(
-            "Ghidra MCP request outcome unknown; inspect project or job state before retrying",
-            None,
-        ))
+        Err(ErrorData::internal_error(UNKNOWN_OUTCOME, None))
     }
 
     pub async fn close(&self) {
@@ -240,7 +280,7 @@ async fn read_catalog(session: &Session, mode: VocabularyMode) -> Result<Catalog
 }
 
 fn unavailable() -> ErrorData {
-    ErrorData::internal_error("Ghidra MCP unavailable", None)
+    ErrorData::internal_error(UNAVAILABLE, None)
 }
 
 #[cfg(test)]

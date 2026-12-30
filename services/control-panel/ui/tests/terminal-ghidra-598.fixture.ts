@@ -37,8 +37,9 @@ const terminal: TerminalState = {
 }
 const analysis: AnalysisState = { overview: { projects: [{ project_id: "fixture-project", name: "Fixture project", group: "fixture", session: "active", worker_index: 0, path: "/test" }], workers: [{ worker_index: 0, enabled: true, running: false, queued: 0, project_id: "fixture-project" }] }, meta: {} }
 const fixture = {
-  invalidSnapshot: false, programReads: 0, selectedSave: "", partialPrograms: false,
-  restarts: [] as number[],
+  started: [] as Array<{id: string; folder: string}>,
+  queueOffline: false, invalidSnapshot: false, programReads: 0, selectedSave: "", partialPrograms: false,
+  restarts: [] as number[], stall: false, aborted: false, releases: [] as string[],
   session: "test-session", pending: true, checks: 0,
   saves: 0, creates: 0, settingsLoads: 0, failSave: false, deferSave: false, releaseSave: () => undefined,
   failCreate: false, deferCreate: false, releaseCreate: () => undefined,
@@ -58,14 +59,23 @@ controlPanelApi.updateSettings = async payload => {
 controlPanelApi.terminal = async () => clone(terminal)
 controlPanelApi.terminalJob = async (): Promise<TerminalJobState> => ({ job: clone(terminal.jobs[0]!), tail: { job_id: "fixture-job", cursor: 0, next_cursor: 0, output: "synthetic output", total_output_bytes: 16, state: "completed", eof: true, output_truncated: false } })
 controlPanelApi.analysis = async () => clone(analysis)
-const sampleJobs = Array.from({ length: 14 }, (_, i) => ({
+const sampleJobs: import("@/shared/api/analysis").QueueJob[] = Array.from({ length: 14 }, (_, i) => ({
   job_id: "00000000-0000-4000-8000-" + String(i).padStart(12, "0"), program: "sample-" + i + ".elf",
   operation: "behavior", state: i === 0 ? "running" : i < 4 ? "accepted" : i === 4 ? "outcome_unknown" : "succeeded",
   created_at_ms: Date.now() - 15000, started_at_ms: i > 0 && i < 4 ? null : Date.now() - 12000,
   updated_at_ms: Date.now() - 2000, worker_index: 0, terminal: i >= 4, cancel_requested: false,
   recovery_required: i === 4, restored: false, error_code: i === 4 ? "outcome_unknown" : null, retryable: false,
 }))
-controlPanelApi.analysisJobs = async () => ({ jobs: clone(sampleJobs), count: sampleJobs.length, next_offset: null, journal_healthy: true })
+controlPanelApi.analysisJobs = async () => {
+  if (fixture.queueOffline) throw Error("provider request failed")
+  return { jobs: clone(sampleJobs), count: sampleJobs.length, next_offset: null, journal_healthy: true }
+}
+controlPanelApi.startProjectAnalysis = async (id, job_id, folder, generation) => {
+  if (generation !== "confirmed" || !job_id) throw new Error("Unverified job")
+  fixture.started.push({id, folder})
+  sampleJobs.unshift({ ...sampleJobs[0]!, job_id, program:"", folder, operation:"project_analysis", verified:1, total:3 })
+  return { job_id, state:"accepted" }
+}
 controlPanelApi.cancelAnalysisJob = async id => {
   const item = sampleJobs.find(row => row.job_id === id)
   if (!item || item.terminal) throw new Error("Invalid cancellation")
@@ -80,19 +90,26 @@ controlPanelApi.createAnalysisProject = async (name) => {
   ;(analysis.overview.projects as Array<typeof result>).push(result)
   return { ...result }
 }
-controlPanelApi.analysisProject = async (_,folder="/") => ({ session: { session: "active" }, files: { folders: folder === "/" ? ["Boot"] : [] }, programs: [], folder })
-controlPanelApi.openAnalysisProject = async id => ({project_id:id})
+controlPanelApi.analysisProject = async (_,folder="/") => ({ session: { session: "active", session_generation: "confirmed" }, files: { folders: folder === "/" ? ["Boot"] : [] }, programs: [], folder })
+controlPanelApi.openAnalysisProject = async id => {
+  Object.assign(window, { openedProject: id })
+  return {project_id:id}
+}
 let scans = 0
 controlPanelApi.projectStatistics = async (id, scope) => {
+  Object.assign(window, { lastStatisticsTree: scope.tree })
   if (fixture.invalidSnapshot) return {project_id:id, modules:[], totals:{}} as never
   const covered = 2 + (++scans % 3)
   const counts = {functions:12, eligible:10, covered, coverage_percent:covered*10, semantic_named:6, named_percent:60, unnamed:4,
     hypothesis:covered-1, strong_hypothesis:1, traced:0, invalid_evidence:0, unclassified:12-covered, entry:1, forwarders:1}
-  const n = scope.deduplicate ? 10 : 12
-  const modules = Array.from({length:n}, (_,i) => ({path:"/Boot/program_"+i+".elf",file_id:String(i),counts}))
+  if (scope.deduplicate) throw new Error("Every program path must be counted")
+  const n = 12 - scope.exclude.split("\n").filter(Boolean).length
+  const modules = Array.from({length:n}, (_,i) => ({path:"/Boot/program_"+i+".elf",file_id:String(i),modified_ms:Date.now()-i*1000,counts}))
   const totals = { ...counts, programs:n }
   for (const key of Object.keys(counts) as Array<keyof typeof counts>) if (!key.endsWith("percent")) totals[key] *= n
   return {project_id:id, complete:true, snapshot_version:"fixture_version_"+scans,started_ms:Date.now(),observed_ms:Date.now(),totals,
+    recent_changes:scans === 2 ? [{path:"/Boot/program_0.elf",observed_ms:modules[0]!.modified_ms,
+      changes:[{field:"hypothesis",before:2,after:3}]}] : [],
     modules, selected_programs:n, excluded:[], unavailable:[], completed_copies:{incoming:7, outgoing:2, incomplete:false}}
 }
 controlPanelApi.analysisCoverage = async () => ({})
@@ -104,6 +121,61 @@ controlPanelApi.cleanupTerminalJobs = async () => { throw new Error("Cleanup not
 i18n.global.locale.value = "en"
 const view = new URLSearchParams(location.search).get("view")
 if (!view || !["terminal", "ghidra", "analyzer", "settings", "workbench"].includes(view)) throw new Error("Explicit view required")
+if (new URLSearchParams(location.search).has("recent")) {
+  analysis.overview.projects = Array.from({length: 12}, (_, i) => ({
+    project_id: "recent-" + i, name: "Recent-" + i, session: i ? "available" : "busy", session_generation: i ? null : "confirmed", repository_identity: "repo-" + i,
+    last_used_ms: Date.now() - i * 3600000, path: "/test/recent-" + i, worker_index: i ? null : 0,
+  }))
+  analysis.overview.workers = [{ worker_index: 0, assignment_token: "first", project_id: "recent-0", state: "active" }]
+  const inspect = controlPanelApi.analysisProject
+  controlPanelApi.analysisProject = async (id, folder, signal) => {
+    if (!fixture.stall) return inspect(id, folder, signal)
+    fixture.programReads++
+    await new Promise<void>(resolve => signal?.addEventListener("abort", () => {
+      fixture.aborted = true
+      resolve()
+    }, { once: true }))
+    return inspect(id, folder)
+  }
+  let checks = 0
+  controlPanelApi.analysisWorkers = async () => ({ workers: [
+    ++checks <= 3 ? { worker_index: 0, assignment_token: "live", project_id: "recent-0", state: "active" }
+      : { worker_index: 0, assignment_token: "other", project_id: "another-project", state: "active" },
+  ], count: 1 })
+  controlPanelApi.recoverAnalysisWorker = async (index, token, project, reopen) => {
+    fixture.restarts.push(index)
+    if (index !== 0 || token !== "live" || project !== "recent-0" || reopen !== true) throw Error("Wrong restart scope")
+    return { worker_index: index, previous_project_id: project, recovered: true, reopened: true }
+  }
+  controlPanelApi.releaseAnalysisProject = async (id, generation) => {
+    if (generation !== "confirmed") throw Error("Unexpected session")
+    fixture.releases.push(id)
+    throw Object.assign(new Error("provider request failed"), {status: 409})
+  }
+}
+if (new URLSearchParams(location.search).has("recovery")) {
+  const mock = Object.assign(fixture, { phase: "busy", releaseOpen: () => {}, held: false, failedFolder: false })
+  controlPanelApi.openAnalysisProject = async () => {
+    mock.held = true
+    await new Promise<void>(resolve => { mock.releaseOpen = resolve })
+    return {}
+  }
+  controlPanelApi.analysis = async () => ({ meta:{}, overview:{complete:true,projects:[
+    {project_id:"first",name:"First",session:"available"},
+    {project_id:"second",name:"Second",session:mock.phase,session_generation:mock.session},
+  ]}})
+  controlPanelApi.analysisProject = async (_,folder="/",signal) => {
+    fixture.programReads++
+    if (mock.stall) await new Promise<void>(resolve => signal?.addEventListener("abort", () => {
+      fixture.aborted = true
+      resolve()
+    }, {once:true}))
+    return {folder,session:{session:mock.phase,session_generation:mock.session},programs:[],
+      files:mock.failedFolder || mock.phase==="busy" ? {} : {folders:["Boot"],files:[{path:"/sample.elf",name:"sample.elf"}]},
+      warnings:mock.failedFolder ? ["project_files_unavailable"] : []}
+  }
+  controlPanelApi.openAnalysisProgram = async () => { mock.stall=true; return {} }
+}
 const testPrograms = new URLSearchParams(location.search).has("programs")
 if (testPrograms) {
   const active = { name:"same.elf", path:"/A/same.elf" }
