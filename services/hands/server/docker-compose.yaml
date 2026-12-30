@@ -14,7 +14,6 @@ services:
     environment:
       SERVER_MOUNT_PATH: ${SERVER_MOUNT_PATH:-/workspace}
       TERMINAL_CACHE_ROOT: ${SERVER_MOUNT_PATH:-/workspace}/caches/server/data
-      SOURCE_COMMIT: ${SOURCE_COMMIT:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DATABASE: "${POSTGRES_DATABASE:-briareus}"

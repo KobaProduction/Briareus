@@ -26,7 +26,6 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_USERNAME: "${POSTGRES_USERNAME:-postgres}"
       SERVER_MOUNT_PATH: /workspace
-      SOURCE_COMMIT: "${SOURCE_COMMIT:-}"
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"
