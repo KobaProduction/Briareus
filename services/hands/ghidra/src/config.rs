@@ -41,6 +41,24 @@ fn csv(name: &str) -> Vec<String> {
         .collect()
 }
 
+// Preserve compatibility with Coolify variables saved before the provider rename.
+// Only the exact retired DNS host is migrated; unrelated origins are unchanged.
+fn provider_host(value: String) -> String {
+    if value == "ghidra-engine" {
+        return "ghidra-provider".into();
+    }
+    for scheme in ["http://", "https://"] {
+        if let Some(rest) = value.strip_prefix(&format!("{scheme}ghidra-engine:")) {
+            return format!("{scheme}ghidra-provider:{rest}");
+        }
+    }
+    value
+}
+
+fn provider_csv(name: &str) -> Vec<String> {
+    csv(name).into_iter().map(provider_host).collect()
+}
+
 fn selected_identity() -> anyhow::Result<ServiceIdentity> {
     Ok(briareus_hand_core::ServiceIdentity::new(
         "ghidra", "Ghidra", "analysis",
@@ -96,11 +114,11 @@ impl Config {
         let identity = selected_identity()?;
         let environment = value("DEPLOYMENT_ENVIRONMENT", "");
         Ok(Self {
-            worker_urls: csv("GHIDRA_MCP_WORKER_URLS"),
+            worker_urls: provider_csv("GHIDRA_MCP_WORKER_URLS"),
             exclusive_workers: enabled("GHIDRA_MCP_EXCLUSIVE_WORKERS", false)?,
             allow_scripts: enabled("GHIDRA_MCP_ALLOW_SCRIPTS", false)?,
             engine_token: value("GHIDRA_MCP_AUTH_TOKEN", ""),
-            trusted_hosts: csv("GHIDRA_MCP_TRUSTED_HOSTS"),
+            trusted_hosts: provider_csv("GHIDRA_MCP_TRUSTED_HOSTS"),
             service_token: value("BRIAREUS_SERVICE_TOKEN", ""),
             telemetry: telemetry(&environment)?,
             discovery: discovery(environment)?,
@@ -108,5 +126,27 @@ impl Config {
             identity,
             listen: listen_address()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod provider_name_tests {
+    use super::provider_host;
+
+    #[test]
+    fn legacy_ghidra_dns_is_normalized_without_rewriting_other_origins() {
+        assert_eq!(provider_host("ghidra-engine".into()), "ghidra-provider");
+        assert_eq!(
+            provider_host("http://ghidra-engine:8089".into()),
+            "http://ghidra-provider:8089"
+        );
+        assert_eq!(
+            provider_host("https://ghidra-engine:8090".into()),
+            "https://ghidra-provider:8090"
+        );
+        assert_eq!(
+            provider_host("http://example.test:8089".into()),
+            "http://example.test:8089"
+        );
     }
 }
