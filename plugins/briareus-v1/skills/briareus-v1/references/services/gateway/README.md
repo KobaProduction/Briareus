@@ -24,8 +24,11 @@ parser. Credentials never participate in debug or serialized configuration outpu
   session ownership. Browser session transitions are delegated to application;
   the HTTP adapter does not own the provider SDK or session store.
 
-The built-in catalog is consumed directly from the shared service catalog owner,
-not duplicated inside Gateway. Inner layers do not import concrete HTTP/provider adapters. The Gateway and
+Gateway reads [protected routes](https://github.com/KobaProduction/Briareus/blob/v1/shared/services/catalog/README.md) for established identities.
+New Hands announce themselves in Valkey. The next request after a five-second snapshot expires
+refreshes the directory. A live lease and a matching readiness probe are required to relay calls.
+A new Hand cannot override a protected identity or resurrect a retired route.
+Inner layers do not import concrete HTTP/provider adapters. The Gateway and
 Control Panel use explicit typed configuration, domain models, ports and wire
 contracts. Arbitrary external MCP tool schemas and result payloads remain opaque HTTP
 bytes at the Gateway boundary; they do not justify weakening core contracts.

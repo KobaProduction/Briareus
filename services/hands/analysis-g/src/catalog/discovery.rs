@@ -4,6 +4,10 @@ impl Catalog {
     pub fn get(&self, name: &str) -> Option<&CatalogEntry> {
         self.0.get(name)
     }
+    pub(crate) fn metric_names(&self) -> std::collections::BTreeSet<String> {
+        self.0.keys().cloned().collect()
+    }
+
     pub fn tools(&self) -> Vec<Tool> {
         self.0
             .get(help::TOOL)

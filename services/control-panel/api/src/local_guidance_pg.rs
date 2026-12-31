@@ -61,14 +61,13 @@ fn selected_target(uri: &Uri) -> String {
             _ => {}
         }
     }
-    let target = if tool.is_empty() {
+    if tool.is_empty() {
         String::new()
     } else if operation.is_empty() {
         format!("tool:{tool}")
     } else {
         format!("operation:{tool}/{operation}")
-    };
-    target
+    }
 }
 
 fn route(uri: &Uri) -> Option<(&str, &str, String)> {
@@ -99,7 +98,9 @@ fn snapshot_used(rows: &BTreeMap<String, Snapshot>, key: &str) -> usize {
 
 async fn profile_data(repo: &GuidanceRepository, key: &str) -> Result<Value, sqlx::Error> {
     let base_key = format!("base:{key}");
-    let base = repo.read("__base__", &[base_key.clone()]).await?;
+    let base = repo
+        .read("__base__", std::slice::from_ref(&base_key))
+        .await?;
     let user = repo.read(ACTOR, &[key.into()]).await?;
     let limit = repo.limit_for(key).await?;
     let base_used = snapshot_used(&base, &base_key);
@@ -180,13 +181,13 @@ async fn persist_checked(
     } else {
         key.to_owned()
     };
-    let Ok((total, limit)) = total_after(repo, owner, &target, &entries).await else {
+    let Ok((total, limit)) = total_after(repo, owner, &target, entries).await else {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
     if total > limit {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    if repo.replace(owner, &target, &entries).await.is_err() {
+    if repo.replace(owner, &target, entries).await.is_err() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     Ok(())

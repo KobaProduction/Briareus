@@ -23,7 +23,7 @@ use axum::{
     extract::{Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
-    routing::{any, get, post},
+    routing::{get, post},
 };
 use briareus_grafana_policy::{Policy, PolicyUpdate, Snapshot, UpdateError};
 use serde::Deserialize;
@@ -214,6 +214,17 @@ fn private_directory() -> Result<PathBuf> {
         .ancestors()
         .nth(3)
         .context("Cannot locate Briareus source root")?;
+    // A Windows checkout mounted in WSL cannot guarantee Unix key permissions.
+    let local_root = std::env::var_os("BRIAREUS_LOCAL_UI_STATE_ROOT").map(PathBuf::from);
+    let root = local_root.as_deref().unwrap_or(root);
+    ensure!(
+        root.is_absolute() && root.canonicalize()? == root,
+        "Unsafe state root"
+    );
+    prepare_ui_state(root)
+}
+
+fn prepare_ui_state(root: &Path) -> Result<PathBuf> {
     let local = root.join(".local/ui-dev");
     let mut parent = root.to_path_buf();
     for component in [".local", "ui-dev"] {
@@ -325,8 +336,15 @@ fn fixture_dependencies(
     snapshots: Snapshots,
 ) -> Result<crate::admin::AdminDependencies> {
     fs::create_dir_all(state.join("workspace"))?;
-    let directory = Directory::fixture(Arc::new(Mutex::new(BTreeSet::from(["grafana".into()]))));
-    let hands = Hands::fixture(directory.clone(), "http://127.0.0.1:9/mcp");
+    let active = Arc::new(Mutex::new(BTreeSet::from(["grafana".into()])));
+    let directory = Directory::fixture(active.clone());
+    let mut hands = Hands::fixture(directory.clone(), "http://127.0.0.1:9/mcp");
+    if let Some(port) = std::env::var_os("BRIAREUS_LOCAL_GHIDRA_PORT") {
+        let port = port.to_string_lossy().parse::<std::num::NonZeroU16>()?;
+        let token = std::env::var("BRIAREUS_LOCAL_GHIDRA_SERVICE_TOKEN")?;
+        hands.use_local_ghidra(port, &token)?;
+        active.try_lock()?.insert("ghidra".into());
+    }
     Ok(crate::admin::AdminDependencies {
         identity: gateway,
         directory,
@@ -447,7 +465,8 @@ async fn local_api_routes(
             "/health",
             get(|| async { Json(json!({"status":"ok","mode":"local-ui-dev"})) }),
         )
-        .route("/api/{*path}", any(api_proxy))
+        // Keep the inner router's Path extractors free of outer captures.
+        .fallback(api_proxy)
         .with_state(state))
 }
 
@@ -467,6 +486,7 @@ pub async fn run() -> Result<()> {
     let credentials = Arc::new(Credentials::new());
     let audit = Arc::new(DemoAudit::default());
     let admin = local_admin(&state, &credentials, audit.clone(), &origin).await?;
+    admin.core.events.start_local_statistics()?;
     crate::runtime_reconciliation::spawn_local_ui_diagnostics(admin.clone());
     let routes = local_api_routes(admin, credentials, audit, origin.clone()).await?;
     report_local_api(&origin, &state);

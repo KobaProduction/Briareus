@@ -29,8 +29,6 @@
 !shared/services/catalog/Cargo.toml
 !shared/services/catalog/src/
 !shared/services/catalog/src/lib.rs
-!shared/services/catalog/src/briareus_service_catalog/
-!shared/services/catalog/src/briareus_service_catalog/catalog.json
 !services/
 !services/gateway/
 !services/gateway/Cargo.toml
@@ -43,3 +41,9 @@
 **/*.key
 **/secrets/**
 **/target/**
+**/tests/**
+**/tests.rs
+**/*_tests.rs
+**/*_tests/**
+**/acceptance.rs
+**/acceptance/**

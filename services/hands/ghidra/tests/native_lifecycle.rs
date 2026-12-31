@@ -272,6 +272,9 @@ async fn rename_without_storage_readback_quarantines_the_worker() {
     server.abort();
 }
 
+#[path = "native_lifecycle/guarded.rs"]
+mod guarded;
+
 #[tokio::test]
 async fn create_duplicate_and_verified_delete() {
     let (_directory, state, pool, server) = setup(false).await;

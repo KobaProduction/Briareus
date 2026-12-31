@@ -112,7 +112,7 @@ fn diagnostic_files(
 #[derive(Clone, Copy)]
 struct Primary<'a> {
     manifest: &'a Path,
-    skills: bool,
+    contract: bool,
 }
 
 impl Primary<'_> {
@@ -120,10 +120,10 @@ impl Primary<'_> {
         if event["manifest_path"].as_str().map(Path::new) != Some(self.manifest) {
             return false;
         }
-        !self.skills || self.skills_lib_test(event)
+        !self.contract || self.contract_lib_test(event)
     }
 
-    fn skills_lib_test(self, event: &Value) -> bool {
+    fn contract_lib_test(self, event: &Value) -> bool {
         let expected = self.manifest.with_file_name("src").join("lib.rs");
         event["profile"]["test"] == true
             && event["target"]["kind"] == serde_json::json!(["lib"])
@@ -210,7 +210,7 @@ fn report_for(
     let path = snapshot.view.join(&plan.primary);
     let primary = Primary {
         manifest: &path,
-        skills: plan.skills(),
+        contract: plan.is_contract(),
     };
     messages(plan.roots(&snapshot.view)?, primary, staged, bytes)
 }
@@ -259,7 +259,7 @@ mod tests {
     fn skills_requires_exact_primary_compiled_test_target() {
         let primary = Primary {
             manifest: Path::new("/src/contracts/skills/Cargo.toml"),
-            skills: true,
+            contract: true,
         };
         let mut event = json!({
             "manifest_path": "/src/contracts/skills/Cargo.toml",

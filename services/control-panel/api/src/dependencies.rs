@@ -1,4 +1,5 @@
 //! Private provider discovery and MCP transport. The API does not own provider state.
+use briareus_service_catalog::MAX_ROUTES;
 use briareus_service_discovery_rs::{DiscoveryConfig, DiscoveryReader, ServiceIdentity};
 use futures_util::{StreamExt, stream};
 use rmcp::{
@@ -25,6 +26,10 @@ pub enum ProviderError {
     Unavailable,
     #[error("provider request failed")]
     Failed,
+    #[error("Ghidra could not save the project before closing")]
+    SaveRefused,
+    #[error("Ghidra project is busy or its session changed")]
+    ProjectConflict,
     #[error("Ghidra rejected the edit")]
     EditRejected,
 }
@@ -34,6 +39,7 @@ pub struct Availability {
     pub identity: ServiceIdentity,
     pub mcp_path: String,
     pub connected: bool,
+    pub guidance_available: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,37 +135,26 @@ impl Directory {
             .collect()
     }
 
-    fn extend_candidates(
-        candidates: &mut BTreeMap<String, ServiceIdentity>,
-        inventory: Vec<ServiceIdentity>,
-    ) {
-        for service in inventory {
-            if !briareus_service_catalog::is_retired_service_id(&service.id) {
-                candidates.entry(service.id.clone()).or_insert(service);
-            }
-        }
-    }
-
     async fn discovery_candidates(&self) -> (BTreeMap<String, ServiceIdentity>, BTreeSet<String>) {
         let mut candidates = self.known_candidates();
         let mut active = BTreeSet::new();
         if let Some(reader) = &self.reader
-            && let (Ok(ready), Ok(inventory)) =
-                tokio::join!(reader.active_services(), reader.inventory())
+            && let Ok((ready, inventory)) = reader.live_snapshot().await
         {
             active = ready;
-            Self::extend_candidates(&mut candidates, inventory);
+            briareus_service_catalog::extend_live(&mut candidates, inventory, &active);
         }
         (candidates, active)
     }
 
     async fn refresh_snapshot(&self) -> Vec<Availability> {
         let (candidates, active) = self.discovery_candidates().await;
-        let mut availability: Vec<_> = stream::iter(candidates.into_values().take(1024))
+        let mut availability: Vec<_> = stream::iter(candidates.into_values().take(MAX_ROUTES))
             .map(|identity| async {
                 let connected = active.contains(&identity.id) && self.probe(&identity).await;
                 Availability {
                     mcp_path: identity.mcp_path(),
+                    guidance_available: self.known.contains(&identity),
                     identity,
                     connected,
                 }
@@ -179,6 +174,7 @@ impl Directory {
             .map(|identity| Availability {
                 mcp_path: identity.mcp_path(),
                 connected: active.contains(&identity.id),
+                guidance_available: true,
                 identity,
             })
             .collect()
@@ -317,6 +313,28 @@ impl Backend {
         Err(ProviderError::Failed)
     }
 
+    fn check_release(
+        tool: &str,
+        response: &rmcp::model::CallToolResult,
+    ) -> Result<(), ProviderError> {
+        if tool != "release_project_session" || response.is_error != Some(true) {
+            return Ok(());
+        }
+        let Some(details) = &response.structured_content else {
+            return Ok(());
+        };
+        if matches!(
+            details["failure_category"].as_str(),
+            Some("save_failed" | "read_only")
+        ) {
+            return Err(ProviderError::SaveRefused);
+        }
+        if details["error_code"] == "caller_rejected" {
+            return Err(ProviderError::ProjectConflict);
+        }
+        Ok(())
+    }
+
     async fn call(&self, tool: &str, args: Value) -> Result<Value, ProviderError> {
         let _permit = self
             .limit
@@ -326,6 +344,7 @@ impl Backend {
         let args: Map<String, Value> = args.as_object().cloned().ok_or(ProviderError::Failed)?;
         let request = CallToolRequestParams::new(tool.to_owned()).with_arguments(args);
         let response = self.perform_call(&session, request).await?;
+        Self::check_release(tool, &response)?;
         if is_rejected_edit(tool, &response) {
             return Err(ProviderError::EditRejected);
         }
@@ -363,6 +382,8 @@ pub struct Hands {
     server: Backend,
     ghidra: Backend,
     pub(crate) ghidra_admin: reqwest::Url,
+    #[cfg(feature = "local-ui-dev")]
+    local_ghidra_token: Option<crate::identity::ServiceToken>,
     browser: Backend,
 }
 impl Hands {
@@ -376,6 +397,8 @@ impl Hands {
             server: Backend::new("http://server-mcp-hand:8000/mcp", 30)?,
             ghidra: Backend::new("http://ghidra-mcp-hand:8000/mcp", Self::GHIDRA_TIMEOUT)?,
             ghidra_admin: reqwest::Url::parse("http://ghidra-mcp-hand:8000/internal/ghidra/v1/")?,
+            #[cfg(feature = "local-ui-dev")]
+            local_ghidra_token: None,
             browser: Backend::new("http://playwright-mcp-hand:8000/mcp", 30)?,
         })
     }
@@ -389,8 +412,34 @@ impl Hands {
                 .unwrap()
                 .join("/internal/ghidra/v1/")
                 .unwrap(),
+            #[cfg(feature = "local-ui-dev")]
+            local_ghidra_token: None,
             browser: Backend::new(url, 5).unwrap(),
         }
+    }
+
+    #[cfg(feature = "local-ui-dev")]
+    pub(crate) fn use_local_ghidra(
+        &mut self,
+        port: std::num::NonZeroU16,
+        token: &str,
+    ) -> anyhow::Result<()> {
+        self.local_ghidra_token = Some(crate::identity::ServiceToken::new(token)?);
+        let origin = format!("http://127.0.0.1:{port}");
+        self.ghidra = Backend::new(&format!("{origin}/mcp"), Self::GHIDRA_TIMEOUT)?;
+        self.ghidra_admin = reqwest::Url::parse(&format!("{origin}/internal/ghidra/v1/"))?;
+        Ok(())
+    }
+
+    pub(crate) fn ghidra_token<'a>(
+        &'a self,
+        default: &'a crate::identity::ServiceToken,
+    ) -> &'a crate::identity::ServiceToken {
+        #[cfg(feature = "local-ui-dev")]
+        if let Some(local) = &self.local_ghidra_token {
+            return local;
+        }
+        default
     }
 
     /// Only catalogued, currently connected Hands may receive private guidance calls.

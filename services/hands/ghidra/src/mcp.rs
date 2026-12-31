@@ -282,10 +282,16 @@ impl Ghidra {
 pub(crate) fn outcome(error: &EngineError) -> HandError {
     match error {
         EngineError::Queue("journal_unavailable") => HandError::Runtime("job journal unavailable"),
+        EngineError::Queue("queue_full" | "queue_timeout" | "shutting_down") => {
+            HandError::Runtime("native queue unavailable")
+        }
         EngineError::Queue(_) | EngineError::Invalid(_) => {
             HandError::Invalid("invalid request".into())
         }
         EngineError::CallerRejected(_) => HandError::Invalid("operation rejected".into()),
+        EngineError::Rejected(message) if response::request_problem(message).is_some() => {
+            HandError::Invalid("native selection rejected".into())
+        }
         EngineError::Rejected(_) => HandError::Runtime("native operation failed"),
         EngineError::Configuration => HandError::Configuration,
         EngineError::InvalidResponse => HandError::InvalidResponse,
@@ -358,7 +364,7 @@ impl ServerHandler for Ghidra {
         let tool = request.name.to_string();
         let arguments = request.arguments.clone().unwrap_or_default();
         let (mut response, classification) = self
-            .recorded_tool(&tool, arguments.clone(), Instant::now())
+            .recorded_tool(&tool, arguments.clone(), Instant::now(), &context)
             .await;
         annotate_ghidra(self, &mut response, &classification, &context);
         let mut result = CallToolResponse::Complete(response);

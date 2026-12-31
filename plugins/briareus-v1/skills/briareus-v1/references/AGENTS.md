@@ -70,6 +70,12 @@ plain text search. Proceed without it only after explicit task-specific
 operator approval. This requirement concerns source-code refactoring; it does
 not require starting Serena for a purely textual or administrative task.
 
+## MCP ownership boundary
+
+Keep each Hand's tool declarations, catalogs, tool-specific handlers, embedded Skills, prompt text, policy messages, provider-specific settings and migrations in its own service. Do not add any of those to `shared/`. Shared crates accept owner data through typed interfaces and provide reusable transport, authentication, persistence, dispatch infrastructure and genuinely common operations such as `get_help`. Use a focused wire contract under `contracts/` when an administrative client must share a schema. Keep provider implementations out of those contracts.
+
+Before extending a shared interface, document why the capability is reusable and list consuming images from the [build audit](docs/operations/build-and-watch-paths.md). Never add a new Hand to a compiled catalog. Register its validated identity at runtime. Isolate tests in dedicated test modules outside production COPY inputs. The CI test `scripts/quality-native/tests/shared_boundaries.rs` checks packaged assets and common Rust declaration forms. Review the semantics of changes as well.
+
 ## Native analysis integration scope
 
 For analysis work, follow the binding [integration boundary](docs/hands/analysis.md#integration-boundary).

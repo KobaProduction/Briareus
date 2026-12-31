@@ -23,24 +23,33 @@ impl ProviderFixture {
     fn analysis_projects(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
             "list_projects" => fixture_projects(),
-            "project_session_info" => {
+            "project_session_info" | "open_project" => {
                 json!({"session":"active","project_id":args["project_id"],"session_generation":"confirmed"})
             }
             "list_project_files" => json!({"files":[]}),
+            "list_open_programs" if args["project_id"] == "ghp_idle" => json!({"programs":[]}),
             "list_open_programs" => {
                 json!({"programs":[{"name":"fixture.elf","path":"/Boot/fixture.elf"}]})
             }
             "open_program" => json!({"success":true}),
             "create_project" => json!({"project_id":"ghp_created","name":args["name"]}),
-            "open_project" | "release_project_session" | "delete_project" => {
+            "release_project_session" | "delete_project" => {
                 json!({"project_id":args["project_id"],"ok":true})
             }
             _ => return None,
         })
     }
 
+    fn analysis_receipt(args: &Value) -> Value {
+        json!({
+            "job_id":args["job_id"], "project_id":args["project_id"], "operation":"project_analysis",
+            "state":"accepted", "project_spec":{"folder":args["folder"]}
+        })
+    }
+
     fn analysis_workers(name: &str, args: &Value) -> Option<Value> {
         Some(match name {
+            "start_project_analysis_job" => Self::analysis_receipt(args),
             "job_list" if args["compact"] == true => {
                 json!({"jobs":[],"count":0,"journal_healthy":true,"project_id":args["project_id"],
                     "completed_copies":{"incoming":4,"outgoing":2,"incomplete":false}})
@@ -159,6 +168,21 @@ impl ProviderFixture {
     }
 }
 
+fn release_failure(name: &str, args: &Value) -> Option<CallToolResponse> {
+    if name != "release_project_session" {
+        return None;
+    }
+    let reason = match args["project_id"].as_str()? {
+        "ghp_unsaved" => json!({"error_code":"engine_rejected","failure_category":"save_failed"}),
+        "ghp_protected" => json!({"error_code":"engine_rejected","failure_category":"read_only"}),
+        "ghp_busy" => json!({"error_code":"caller_rejected","message":"Project is busy"}),
+        _ => return None,
+    };
+    Some(CallToolResponse::Complete(
+        CallToolResult::structured_error(reason),
+    ))
+}
+
 impl ServerHandler for ProviderFixture {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -171,6 +195,9 @@ impl ServerHandler for ProviderFixture {
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
         self.calls.lock().await.push((name.clone(), args.clone()));
+        if let Some(response) = release_failure(&name, &args) {
+            return Ok(response);
+        }
         let result = self
             .tool_result(&name, &args)
             .await

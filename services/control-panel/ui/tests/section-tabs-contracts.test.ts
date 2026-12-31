@@ -56,6 +56,7 @@ describe("shared SectionTabs native Reka semantics (#598)", () => {
     expect(wrappers).toHaveLength(1)
     expect(find(wrappers[0], "component")).toHaveLength(1)
     const { source } = vue("pages/services/ServicePageTabs.vue")
+    expect(source).toContain("catalog.service(props.hand)?.guidance_available !== true")
     expect(source).toContain(`v-if="section === 'instructions'"`)
     expect(source).toContain("<slot v-else")
   })

@@ -41,16 +41,38 @@ pub(super) fn require_function_selector(
 }
 
 fn selected_program_name<'a>(entries: &'a [Value], selector: &str) -> Result<&'a str, EngineError> {
-    if !exact_open_program(entries, selector) {
+    if selector.trim().is_empty() {
+        return Err(EngineError::Invalid("program is required"));
+    }
+    let mut matching = entries.iter().filter(|item| {
+        item["name"].as_str() == Some(selector) || item["path"].as_str() == Some(selector)
+    });
+    let item = matching.next().ok_or_else(|| {
+        EngineError::CallerRejected("Program not found: no matching open program".into())
+    })?;
+    if matching.next().is_some() {
         return Err(EngineError::Invalid("select exactly one open program"));
     }
-    let item = entries
-        .iter()
-        .find(|item| {
-            item["name"].as_str() == Some(selector) || item["path"].as_str() == Some(selector)
-        })
-        .ok_or(EngineError::InvalidResponse)?;
     item["name"].as_str().ok_or(EngineError::InvalidResponse)
+}
+
+#[test]
+fn switch_distinguishes_closed_from_ambiguous_programs() {
+    let entries = [
+        serde_json::json!({"name":"main","path":"/A/main"}),
+        serde_json::json!({"name":"main","path":"/B/main"}),
+    ];
+    assert!(matches!(
+        selected_program_name(&entries, "/C/main"),
+        Err(EngineError::CallerRejected(_))
+    ));
+    for selector in ["main", ""] {
+        assert!(matches!(
+            selected_program_name(&entries, selector),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+    assert_eq!(selected_program_name(&entries, "/B/main").unwrap(), "main");
 }
 
 fn unique_program_name(entries: &[Value], name: &str) -> bool {

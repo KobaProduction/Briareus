@@ -247,11 +247,20 @@ and the `capabilities`, `help`, `search`, and `check` diagnostics topics
 refresh discovery from the current Ghidra Hand; other diagnostics topics do not
 refresh the catalog. A rolling deployment may update Analyzer-G before its
 upstream; discovery must not retain an earlier schema or replay native
-operations. During startup only,
-transient Ghidra MCP transport unavailability gets a bounded 90-second
-readiness grace with two-second retries before the listener/discovery starts.
-Invalid or ambiguous catalogs fail immediately; no native tool invocation is
-retried.
+operations. The listener starts while the initial catalog is pending. Transport
+failures back off from two seconds to thirty seconds and keep retrying.
+Discovery waits for a verified catalog. Invalid or ambiguous catalogs fail
+immediately. A failed native tool invocation is never automatically retried.
+A connection failure before dispatch returns `ghidra_unavailable` with
+`retryable=true`. A lost reply after dispatch returns `outcome_unknown` with
+`retryable=false`. Inspect the project or job to reconcile the outcome.
+Hints reuse the request catalog. During an outage, telemetry can still label
+calls using public names from the last validated catalog.
+
+Analyzer-G propagates a W3C trace parent to Ghidra. Runtime failures produce
+correlated error diagnostics at both layers. Selection misses are caller
+rejections, with a single warning when Ghidra owns the diagnostic. Only
+allowlisted categories enter telemetry.
 
 Build and test each owner independently with frozen Cargo locks and Rust 1.95.0:
 

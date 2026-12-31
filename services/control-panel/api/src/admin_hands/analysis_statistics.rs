@@ -118,6 +118,7 @@ async fn statistics(
     if !valid_selection(&snapshot, &id, &paths) {
         return Err(ApiError::provider());
     }
+    snapshot["recent_changes"] = s.statistics_history.lock().await.record(&id, &snapshot);
     snapshot["completed_copies"] = json!(transfers);
     snapshot["live_available"] = json!(s.core.events.statistics_online());
     snapshot["incremental"] = json!(!paths.is_empty());
@@ -141,7 +142,7 @@ fn valid_selection(v: &Value, id: &str, paths: &[&str]) -> bool {
     v["selected_programs"] == paths.len() && returned == paths.iter().copied().collect()
 }
 
-const COUNT_FIELDS: [&str; 12] = [
+pub(super) const COUNT_FIELDS: [&str; 12] = [
     "functions",
     "semantic_named",
     "eligible",

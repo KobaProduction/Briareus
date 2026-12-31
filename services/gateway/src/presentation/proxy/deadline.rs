@@ -30,8 +30,8 @@ fn worker_timeout(method: &Method, route: &str) -> u64 {
         return 30;
     }
     match (method, action) {
-        // Recovery includes a 60s flush and 30s to verify the replacement JVM.
-        (&Method::POST, "recover") => 100,
+        // Recovery allows 155s for the owner and 180s for optional project reopen.
+        (&Method::POST, "recover") => 345,
         (&Method::PUT, "") if route == id => 190,
         (&Method::PUT, "heap") | (&Method::POST, "hard-stop") => 190,
         _ => 30,
@@ -190,7 +190,7 @@ mod tests {
     fn only_a_numeric_worker_restart_gets_the_extended_timeout() {
         let path = "/api/analysis/workers/12/recover";
         let timeout = upstream_header_timeout(ProxyKind::Api, &Method::POST, path);
-        assert_eq!(timeout, Duration::from_secs(100));
+        assert_eq!(timeout, Duration::from_secs(345));
         assert_default_timeout(ProxyKind::Api, Method::GET, path);
         assert_default_timeout(ProxyKind::Ui, Method::POST, path);
         for suffix in [

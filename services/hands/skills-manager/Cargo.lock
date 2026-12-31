@@ -241,15 +241,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "briareus-service-catalog"
-version = "0.1.0"
-dependencies = [
- "briareus-service-discovery-rs",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "briareus-service-discovery-rs"
 version = "0.1.0"
 dependencies = [
@@ -279,7 +270,6 @@ dependencies = [
  "briareus-guidance",
  "briareus-hand-core",
  "briareus-mcp-runtime",
- "briareus-service-catalog",
  "briareus-skills-contracts",
  "briareus-skills-registry",
  "briareus-telemetry",

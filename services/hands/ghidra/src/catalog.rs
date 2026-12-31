@@ -115,9 +115,11 @@ pub struct CatalogRuntime {
 }
 
 impl CatalogRuntime {
-    pub fn build(self, schema: NativeSchema) -> Result<Catalog, EngineError> {
-        Catalog::with_supervisor(schema.clone(), self)?
-            .with_session_settings(self.session_settings)
+    pub fn build(self, mut schema: NativeSchema) -> Result<Catalog, EngineError> {
+        let catalog = Catalog::with_supervisor(schema.clone(), self)?
+            .with_session_settings(self.session_settings);
+        jobs::unfiltered_inventory(&mut schema);
+        catalog
             .with_jobs(&schema, self)?
             .with_stored_scripts(self.jobs && self.transfers && self.scripts)
     }

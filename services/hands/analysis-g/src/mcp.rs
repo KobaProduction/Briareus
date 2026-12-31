@@ -71,21 +71,19 @@ fn project_semantic_result(mut result: CallToolResult) -> Result<CallToolResult,
     Ok(result)
 }
 
-fn missing_program(result: &CallToolResult) -> bool {
-    result.is_error == Some(true)
-        && result.content.iter().any(|content| {
-            content
-                .as_text()
-                .is_some_and(|text| text.text.contains("Program not found:"))
-        })
-}
-
-fn append_program_state(result: &mut CallToolResult, state: Value, mode: VocabularyMode) {
+fn append_program_hint(result: &mut CallToolResult, mode: VocabularyMode) {
+    if result.is_error != Some(true)
+        || !result
+            .structured_content
+            .as_ref()
+            .is_some_and(|v| v["failure_category"] == "program_not_open")
+    {
+        return;
+    }
     let family = crate::families::name("program_session", mode);
     let operation = crate::families::operation("open_program", mode);
     result.content.push(ContentBlock::text(format!(
-        "Program not open. Active programs: {}. Open a saved path using {} (operation={}).",
-        state, family, operation
+        "Check the current project session. Open its exact saved path using {family} (operation={operation}, auto_analyze=false)."
     )));
 }
 
@@ -119,21 +117,28 @@ fn public_call_parts(
 impl Analyzer {
     // Discovery refresh may recover a newer Ghidra catalog after rollout.
     // Never replay an already dispatched native mutation.
+    async fn prepare_call(
+        &self,
+        request: &CallToolRequestParams,
+    ) -> Result<(std::sync::Arc<Connection>, Catalog), ErrorData> {
+        if needs_catalog_refresh(request) {
+            self.backend.refresh_catalog().await?;
+        }
+        self.backend.current_connection_catalog().await
+    }
+
     async fn invoke(
         &self,
         request: CallToolRequestParams,
         ctx: &RequestContext<RoleServer>,
+        connection: &std::sync::Arc<Connection>,
+        catalog: &Catalog,
     ) -> Result<CallToolResult, ErrorData> {
-        if needs_catalog_refresh(&request) {
-            self.backend.refresh_catalog().await?;
-        }
-        let (connection, catalog) = self.backend.current_connection_catalog().await?;
-        let (entry, args) = public_call_parts(&catalog, request)?;
-        if let Some(result) = self.resolve_guidance(&catalog, entry, &args, ctx).await? {
+        let (entry, args) = public_call_parts(catalog, request)?;
+        if let Some(result) = self.resolve_guidance(catalog, entry, &args, ctx).await? {
             return Ok(result);
         }
-        self.dispatch_entry(&connection, &catalog, entry, args)
-            .await
+        self.dispatch_entry(connection, catalog, entry, args).await
     }
 
     async fn dispatch_entry(
@@ -149,31 +154,8 @@ impl Analyzer {
         }
         let native_call = CallToolRequestParams::new(native_name).with_arguments(native_args);
         let mut result = self.backend.call(connection, native_call).await?;
-        self.enrich_program_error(connection, &mut result, entry.mode)
-            .await;
+        append_program_hint(&mut result, entry.mode);
         project_result_for_entry(entry, result)
-    }
-
-    async fn enrich_program_error(
-        &self,
-        connection: &std::sync::Arc<Connection>,
-        result: &mut CallToolResult,
-        mode: VocabularyMode,
-    ) {
-        if !missing_program(result) {
-            return;
-        }
-        let call = CallToolRequestParams::new("list_open_programs");
-        match self.backend.call(connection, call).await {
-            Ok(state) if state.is_error != Some(true) => {
-                if let Some(data) = state.structured_content {
-                    append_program_state(result, data, mode);
-                }
-            }
-            _ => result
-                .content
-                .push(ContentBlock::text("Active program state unavailable")),
-        }
     }
 
     async fn resolve_guidance(
@@ -210,17 +192,85 @@ impl Analyzer {
         result: &mut CallToolResult,
         outcome: Result<(), HandError>,
     ) {
-        let backend_reported = forwarded_error(result).backend_reported;
+        let forwarded = forwarded_error(result);
+        let stage = if forwarded_failure_kind(result).is_some() {
+            "ghidra"
+        } else {
+            "analysis-g"
+        };
+        let category = failure_category(result, &outcome);
         remove_internal_outcome_metadata(result);
-        self.telemetry.record_outcome_with_policy(
+        // Keep a facade diagnostic for failed invocations. A caller rejection
+        // already logged by its owner needs only the correlated facade span.
+        self.telemetry.record_outcome_core(
             ToolOutcome::new("analysis-g", metric, started, outcome.as_ref().map(|_| ())),
-            DiagnosticPolicy::from_backend_reported(backend_reported),
+            DiagnosticPolicy::from_backend_reported(
+                forwarded.backend_reported && forwarded.caller_rejected,
+            ),
+            Some((stage, category)),
         );
     }
 }
 
-/// A native failure only suppresses this Hand's diagnostic when the upstream
-/// provides a recognized outcome and explicitly claims diagnostic ownership.
+const FAILURE_CATEGORIES: &[&str] = &[
+    "function_not_found",
+    "program_not_open",
+    "program_not_found",
+    "journal_unavailable",
+    "shutting_down",
+    "request_too_large",
+    "cancelled",
+    "transfer_incomplete",
+    "configuration",
+    "invalid_argument",
+    "project_not_open",
+    "project_not_found",
+    "project_busy",
+    "project_closing",
+    "routing_busy",
+    "session_changed",
+    "annotation_conflict",
+    "invalid_parameter",
+    "queue_timeout",
+    "queue_full",
+    "save_failed",
+    "read_only",
+    "engine_rejected",
+    "project_locked",
+    "outcome_unknown",
+    "ghidra_unavailable",
+    "invalid_response",
+];
+
+fn fallback_category(outcome: &Result<(), HandError>) -> &'static str {
+    match outcome {
+        Err(HandError::Invalid(_)) => "caller_rejected",
+        Err(HandError::Transport) => "transport",
+        _ => "native_failure",
+    }
+}
+
+fn failure_category(result: &CallToolResult, outcome: &Result<(), HandError>) -> &'static str {
+    if result.is_error == Some(true)
+        && result
+            .structured_content
+            .as_ref()
+            .is_some_and(|v| v["save_error"].is_string())
+    {
+        return "save_failed";
+    }
+    let code = result
+        .structured_content
+        .as_ref()
+        .and_then(|v| v["failure_category"].as_str());
+    // Treat all upstream text as untrusted, even on the private network.
+    FAILURE_CATEGORIES
+        .iter()
+        .copied()
+        .find(|&label| Some(label) == code)
+        .unwrap_or_else(|| fallback_category(outcome))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ForwardedFailure {
     caller_rejected: bool,
@@ -270,6 +320,21 @@ fn classify_native_result(result: &CallToolResult) -> Result<(), HandError> {
     }
 }
 
+fn invocation_error(error: ErrorData) -> CallToolResult {
+    let mut result = CallToolResult::error(vec![ContentBlock::text(error.message.clone())]);
+    let transport = match (error.code.0, error.message.as_ref()) {
+        (-32603, crate::backend::UNKNOWN_OUTCOME) => Some(("outcome_unknown", false)),
+        (-32603, crate::backend::UNAVAILABLE) => Some(("ghidra_unavailable", true)),
+        _ => None,
+    };
+    if let Some((category, retryable)) = transport {
+        result.structured_content = Some(serde_json::json!({
+            "failure_category":category, "retryable":retryable, "message":error.message
+        }));
+    }
+    result
+}
+
 fn classify_invocation(
     result: Result<CallToolResult, ErrorData>,
 ) -> (CallToolResult, Result<(), HandError>) {
@@ -284,10 +349,7 @@ fn classify_invocation(
             } else {
                 HandError::Transport
             };
-            (
-                CallToolResult::error(vec![ContentBlock::text(error.message)]),
-                Err(outcome),
-            )
+            (invocation_error(error), Err(outcome))
         }
     }
 }
@@ -302,50 +364,75 @@ fn remove_internal_outcome_metadata(result: &mut CallToolResult) {
     }
 }
 
+type Route = Result<(std::sync::Arc<Connection>, Catalog), ErrorData>;
+
 impl Analyzer {
+    async fn recorded_call(
+        &self,
+        route: &Route,
+        request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+        trace: (&str, Instant),
+    ) -> CallToolResult {
+        let (metric, started) = trace;
+        self.telemetry
+            .in_tool_span(("analysis-g", metric), started, None, async {
+                let response = match route {
+                    Ok((connection, catalog)) => {
+                        self.invoke(request, context, connection, catalog).await
+                    }
+                    Err(error) => Err(error.clone()),
+                };
+                let (mut result, outcome) = classify_invocation(response);
+                self.record_invocation(metric, started, &mut result, outcome);
+                result
+            })
+            .await
+    }
+
+    fn metric<'a>(&self, route: &Route, name: &'a str) -> &'a str {
+        let known = match route {
+            Ok((_, catalog)) => catalog.get(name).is_some(),
+            Err(_) => self.backend.known_metric(name),
+        };
+        if known { name } else { "unknown_tool" }
+    }
+
     async fn annotate_hints(
         &self,
-        name: &str,
-        arguments: &serde_json::Map<String, Value>,
+        route: &Route,
+        request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
         result: &mut CallToolResult,
     ) {
-        if let Ok(catalog) = self.backend.catalog().await {
-            let _ = self
-                .guidance
-                .attach_call_hints(
-                    crate::guidance::CallHintRequest {
-                        catalog: &catalog,
-                        tool: name,
-                        args: arguments,
-                        context,
-                    },
-                    result,
-                )
-                .await;
+        let Ok((_, catalog)) = route else { return };
+        let name = request.name.as_ref();
+        if name == help::TOOL || catalog.get(name).is_none() {
+            return;
         }
+        let empty = serde_json::Map::new();
+        let hints = crate::guidance::CallHintRequest {
+            catalog,
+            tool: name,
+            args: request.arguments.as_ref().unwrap_or(&empty),
+            context,
+        };
+        let _ = self.guidance.attach_call_hints(hints, result).await;
     }
 
     async fn dispatch_with_hints(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
-        let name = request.name.to_string();
-        let known = self
-            .backend
-            .catalog()
-            .await
-            .is_ok_and(|c| c.get(&name).is_some());
-        let metric = if known { name.as_str() } else { "unknown_tool" };
-        let arguments = request.arguments.clone().unwrap_or_default();
-        let (mut result, outcome) = classify_invocation(self.invoke(request, &_context).await);
-        self.record_invocation(metric, started, &mut result, outcome);
-        if known && name != help::TOOL {
-            self.annotate_hints(&name, &arguments, &_context, &mut result)
-                .await;
-        }
+        let route = self.prepare_call(&request).await;
+        let metric = self.metric(&route, request.name.as_ref());
+        let mut result = self
+            .recorded_call(&route, request.clone(), &context, (metric, started))
+            .await;
+        self.annotate_hints(&route, &request, &context, &mut result)
+            .await;
         Ok(CallToolResponse::Complete(result))
     }
 }

@@ -136,6 +136,24 @@ fn needed_job_routes(schema: &NativeSchema, flags: CatalogRuntime) -> Vec<JobRou
     routes
 }
 
+// The sweep always enumerates the complete inventory. Only an optional,
+// empty query filter is equivalent to the original unfiltered descriptor.
+pub(super) fn unfiltered_inventory(schema: &mut NativeSchema) {
+    for tool in &mut schema.tools {
+        if tool.path == "/list_functions_enhanced" && tool.params.len() == 4 {
+            tool.params.retain(|p| !empty_inventory_filter(p));
+        }
+    }
+}
+
+fn empty_inventory_filter(p: &NativeParam) -> bool {
+    p.name == "filter"
+        && p.kind == "string"
+        && p.source == "query"
+        && !p.required
+        && p.default.as_ref().is_none_or(|value| value == "")
+}
+
 pub(super) fn has_job_route_contract(tool: &NativeTool, required: JobRoute) -> bool {
     let (path, method, params) = required;
     let structured = path == "/decompile_function"
@@ -181,6 +199,7 @@ pub(super) fn include_job_routes(
 type FieldSpec = (&'static str, &'static str, bool);
 
 const BASE_SWEEP_FIELDS: &[FieldSpec] = &[
+    ("session_generation", "string", false),
     ("job_id", "string", true),
     ("project_id", "string", true),
     ("folder", "string", false),

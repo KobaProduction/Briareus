@@ -34,7 +34,6 @@ services:
       PRIVATE_MCP_ALLOWED_ORIGINS: "http://coolify-mcp-hand:*,http://localhost:*"
       RUST_MCP_DISCOVERY_ENABLED: "${RUST_MCP_DISCOVERY_ENABLED:-true}"
       RUST_PROVIDER_HTTP_CACHE_ENTRIES: "${RUST_PROVIDER_HTTP_CACHE_ENTRIES:-32}"
-      SOURCE_COMMIT: "${SOURCE_COMMIT:-}"
       TZ: "${TZ:-Europe/Moscow}"
       VALKEY_NAMESPACE: "briareus:v1"
       VALKEY_PASSWORD: "${VALKEY_PASSWORD:?}"

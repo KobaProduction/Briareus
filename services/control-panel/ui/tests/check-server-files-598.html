@@ -40,8 +40,17 @@ try{
  f.deferMkdir=false;f.releaseMkdir();
  await until(()=>!modal()&&doc().body.textContent.includes('retained-name'),'Successful folder retry did not close and refresh');
  report('PASS pending folder write blocks duplicate and succeeds on retry');
+ button('Upload').click();await until(()=>!!modal(),'Cancel upload modal not opened');
+ const cancelPicker=modal().querySelector('input[type="file"]');
+ Object.defineProperty(cancelPicker,'files',{configurable:true,value:[new(win().File)(['old'],'old.txt')]});
+ cancelPicker.dispatchEvent(new(win().Event)('change',{bubbles:true}));
+ modal().querySelector('input[type="checkbox"]').click();
+ await until(()=>!button('Confirm').disabled,'Missing draft before cancel');
+ button('Cancel').click();await until(()=>!modal(),'Upload cancel failed');
  f.failUpload=true;
  button('Upload').click();await until(()=>!!modal(),'Upload modal not opened');
+ assert(button('Confirm').disabled&&!modal().querySelector('input[type="checkbox"]').checked,'Upload cancel retained a file or overwrite permission');
+ report('PASS cancel clears file and overwrite');
  const picker=modal().querySelector('input[type="file"]');
  Object.defineProperty(picker,'files',{configurable:true,value:[new(win().File)(['test'],'fixture.txt',{type:'text/plain'})]});
  picker.dispatchEvent(new(win().Event)('change',{bubbles:true}));

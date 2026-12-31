@@ -14,6 +14,7 @@ impl ProjectPool {
     pub fn policy_router(&self) -> Router {
         Router::new()
             .route("/internal/ghidra/v1/project-policy", get(read).put(write))
+            .route("/internal/ghidra/v1/assignments", get(assignments))
             .with_state(self.clone())
     }
 
@@ -34,6 +35,11 @@ pub(super) fn status(error: EngineError) -> StatusCode {
         EngineError::CallerRejected(_) => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }
+}
+
+async fn assignments(State(pool): State<ProjectPool>) -> Json<Value> {
+    let routes = pool.routes.lock().await;
+    Json(json!({"workers":pool.worker_status(&routes)}))
 }
 
 async fn read(State(pool): State<ProjectPool>) -> Result<Json<Value>, StatusCode> {

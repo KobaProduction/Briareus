@@ -51,6 +51,7 @@ pub struct AdminState {
     pub provider_account_admin: Option<ProviderAccountAdminClients>,
     pub settings_lock: Arc<Mutex<()>>,
     pub coverage_wake: Arc<tokio::sync::Notify>,
+    pub(crate) statistics_history: Arc<Mutex<crate::admin_hands::statistics_history::History>>,
     verification: account_management::CandidateVerificationAdmission,
 }
 impl AdminState {
@@ -66,6 +67,7 @@ impl AdminState {
             provider_account_admin: None,
             settings_lock: Arc::new(Mutex::new(())),
             coverage_wake: Arc::new(tokio::sync::Notify::new()),
+            statistics_history: Default::default(),
             verification: Default::default(),
         }
     }
@@ -163,6 +165,12 @@ impl From<ProviderError> for ApiError {
     fn from(e: ProviderError) -> Self {
         match e {
             ProviderError::Unavailable => Self::unavailable(),
+            ProviderError::SaveRefused => {
+                Self::validation("Ghidra could not save changes. Project remains open.")
+            }
+            ProviderError::ProjectConflict => {
+                Self::conflict("Ghidra project is busy or its session changed")
+            }
             _ => Self::provider(),
         }
     }

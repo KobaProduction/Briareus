@@ -5,7 +5,7 @@ use briareus_hand_core::{
     DiscoveryConfig, DiscoveryRegistry, ServiceIdentity, Telemetry, TelemetryConfig,
 };
 use briareus_mcp_runtime::PrivateMcpSettings;
-use briareus_provider_accounts::{ProviderAccountStore, ProviderHand, provider_accounts_router};
+use briareus_provider_accounts::{ProviderAccountStore, ProviderHand};
 use std::{
     env,
     net::{IpAddr, SocketAddr},
@@ -34,8 +34,12 @@ fn telemetry_config() -> anyhow::Result<TelemetryConfig> {
 
 async fn owner_api() -> anyhow::Result<(WayLaneApi<ProviderAccountStore>, Router)> {
     let token = env::var("BRIAREUS_SERVICE_TOKEN").unwrap_or_default();
-    let directory = ProviderAccountStore::from_env(ProviderHand::Waylane).await?;
-    let management = provider_accounts_router(directory.clone(), &token)?;
+    let directory = ProviderAccountStore::from_adapter(
+        ProviderHand::Waylane,
+        &crate::accounts::WayLaneAccounts,
+    )
+    .await?;
+    let management = crate::accounts::management(directory.clone(), &token)?;
     Ok((WayLaneApi::new(directory), management))
 }
 async fn attach_waylane_guidance(

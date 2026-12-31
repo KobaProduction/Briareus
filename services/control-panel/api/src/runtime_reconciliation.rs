@@ -143,6 +143,10 @@ async fn read_gateway_calls(state: &AdminState, feed: &mut GatewayCallFeed) {
 
 #[cfg(feature = "local-ui-dev")]
 pub(crate) fn spawn_local_ui_diagnostics(state: AdminState) {
+    if std::env::var_os("BRIAREUS_LOCAL_GHIDRA_PORT").is_some() {
+        tokio::spawn(refresh_ghidra_overview(state.clone()));
+        tokio::spawn(refresh_ghidra_coverage(state.clone()));
+    }
     tokio::spawn(reconcile_gateway_tool_calls(state.clone()));
     tokio::spawn(async move {
         loop {

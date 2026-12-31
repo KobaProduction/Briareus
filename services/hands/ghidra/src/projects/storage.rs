@@ -149,6 +149,7 @@ impl ProjectPool {
         let mut routes = self.routes.lock().await;
         routes.assignments.remove(target.id);
         routes.records.remove(target.id);
+        self.recent.remove(target.id);
         *state = Slot::Idle;
         target.receipt()
     }
@@ -295,6 +296,8 @@ impl ProjectPool {
         Self::confirm_rename_reply(&mut routes, state, source.id, reply, evidence)?;
         routes.assignments.remove(source.id);
         routes.records.remove(source.id);
+        self.recent.remove(source.id);
+        self.recent.used(&new_id);
         routes.records.insert(new_id.clone(), dest.clone());
         *state = Slot::Idle;
         Ok(
@@ -341,6 +344,14 @@ impl ProjectPool {
     }
 
     pub async fn delete_project(&self, id: &str) -> Result<Value, EngineError> {
+        self.delete_checked(id, None).await
+    }
+
+    pub async fn delete_checked(
+        &self,
+        id: &str,
+        closed_repository: Option<&str>,
+    ) -> Result<Value, EngineError> {
         let storage = self.storage.as_ref().ok_or(EngineError::Invalid(
             "read-only project storage not configured",
         ))?;
@@ -348,10 +359,30 @@ impl ProjectPool {
         self.prepare_storage(management::StorageAccess::Exclusive)
             .await?;
         let target = self.storage_target(id, storage).await?;
+        self.delete_target(&target, closed_repository).await
+    }
+
+    async fn delete_target(
+        &self,
+        target: &StorageTarget<'_>,
+        closed_repository: Option<&str>,
+    ) -> Result<Value, EngineError> {
+        if let Some(expected) = closed_repository
+            && (target.assigned.is_some()
+                || target
+                    .storage
+                    .repository_identity(&target.record)
+                    .as_deref()
+                    != Some(expected))
+        {
+            return Err(EngineError::CallerRejected(
+                "Project changed or is open".into(),
+            ));
+        }
         let index = match target.assigned {
             Some(index) => index,
             None => self.idle_storage_worker()?,
         };
-        self.delete_candidate(&target, index).await
+        self.delete_candidate(target, index).await
     }
 }

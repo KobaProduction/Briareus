@@ -13,9 +13,10 @@ COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/serv
 COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
 COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
 COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
-COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
 COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml
 COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
+COPY contracts/waylane/Cargo.toml contracts/waylane/Cargo.toml
+COPY contracts/waylane/src/ contracts/waylane/src/
 COPY shared/contracts/guidance/Cargo.toml shared/contracts/guidance/Cargo.toml
 COPY shared/contracts/guidance/src/ shared/contracts/guidance/src/
 COPY contracts/skills/Cargo.toml contracts/skills/Cargo.toml

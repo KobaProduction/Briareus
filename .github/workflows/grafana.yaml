@@ -4,8 +4,12 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
+      - 'shared/provider-accounts/tests/support/**'
       - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/hand-required/mcp-runtime/**'
@@ -16,8 +20,12 @@ on:
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
+      - 'shared/provider-accounts/tests/support/**'
       - 'contracts/grafana/**'
       - 'shared/tool-permissions/**'
       - 'shared/hand-required/mcp-runtime/**'
@@ -40,6 +48,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/observability/grafana/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy

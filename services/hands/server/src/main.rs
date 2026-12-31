@@ -65,10 +65,11 @@ fn telemetry_config(environment: &str) -> Result<TelemetryConfig> {
 }
 
 fn server_identity() -> Result<briareus_hand_core::ServiceIdentity> {
-    briareus_service_catalog::builtin_services()?
-        .into_iter()
-        .find(|service| service.id == "server")
-        .ok_or_else(|| anyhow::anyhow!("Server catalog identity missing"))
+    Ok(briareus_hand_core::ServiceIdentity::new(
+        "server",
+        "Server",
+        "infrastructure",
+    )?)
 }
 
 fn discovery_config(environment: &str) -> Result<DiscoveryConfig> {

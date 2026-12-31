@@ -180,6 +180,19 @@ async fn protect_evidence(f: &Fixture, api: &str, view: &Value) {
         .await;
 }
 
+pub(super) async fn release(f: &Fixture, project: &str) {
+    let status = f.get(&format!("{project}/save-status")).await;
+    let generation = status["session_generation"]
+        .as_str()
+        .expect("active fixture session");
+    write(
+        f,
+        &format!("{project}/release"),
+        json!({"session_generation":generation}),
+    )
+    .await;
+}
+
 async fn verify_after_reopen(f: &Fixture, project: &str, api: &str) {
     write(f, &format!("{project}/open"), json!({})).await;
     write(f, &format!("{api}/open"), json!({"path":BOOT})).await;
@@ -189,7 +202,7 @@ async fn verify_after_reopen(f: &Fixture, project: &str, api: &str) {
     assert_eq!(evidence["managed"], true);
     let read = format!("{api}/function/comments?program={BOOT}&address={MAIN}");
     assert_eq!(f.get(&read).await["pre"], "screen\nreading");
-    write(f, &format!("{project}/release"), json!({})).await;
+    release(f, project).await;
 }
 
 #[tokio::test]
@@ -208,7 +221,7 @@ async fn authenticated_editor_against_disposable_ghidra() {
     annotate(&f, &api).await;
     protect_evidence(&f, &api, &view).await;
     verify_save(&f, &api, &view).await;
-    write(&f, &format!("{project}/release"), json!({})).await;
+    release(&f, &project).await;
     verify_after_reopen(&f, &project, &api).await;
     f.db.close().await;
 }

@@ -9,9 +9,9 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const EXCLUDED: &str = "[\"src/shared/hand-required/hand-core\",\"src/shared/hand-required/mcp-runtime\",\"src/shared/provider-accounts\",\"src/shared/services/catalog\",\"src/shared/hand-required/service-discovery\",\"src/shared/telemetry\",\"src/shared/contracts/guidance\"]";
+const EXCLUDED: &str = "[\"src/shared/hand-required/hand-core\",\"src/shared/hand-required/mcp-runtime\",\"src/shared/provider-accounts\",\"src/shared/hand-required/service-discovery\",\"src/shared/telemetry\",\"src/shared/contracts/guidance\"]";
 const PROFILES: &str = "[profile.dev]\ndebug = 0\nincremental = false\n\n[profile.test]\ndebug = 0\nincremental = false\n";
-const SKILLS_PROFILES: &str = "[profile.dev]\ndebug = 0\nincremental = false\n\n[profile.test]\ndebug = 0\nincremental = false\n\n[profile.release]\nstrip = true\nlto = \"thin\"\ncodegen-units = 8\npanic = \"abort\"\n";
+const CONTRACT_PROFILES: &str = "[profile.dev]\ndebug = 0\nincremental = false\n\n[profile.test]\ndebug = 0\nincremental = false\n\n[profile.release]\nstrip = true\nlto = \"thin\"\ncodegen-units = 8\npanic = \"abort\"\n";
 const META: [&str; 5] = [
     "metadata",
     "--frozen",
@@ -62,19 +62,19 @@ fn workspace_text(owner: &Path, source: &str) -> Result<String> {
     ))
 }
 
-fn skills_workspace(view: &Path, plan: &Plan, source: &str, data: &Value) -> Result<String> {
+fn contract_workspace(view: &Path, plan: &Plan, source: &str, data: &Value) -> Result<String> {
     let profiles = source
         .find("[profile.")
-        .context("Missing Skills owner Cargo profiles")?;
+        .context("Missing contract owner Cargo profiles")?;
     ensure!(
-        source[profiles..].trim() == SKILLS_PROFILES.trim(),
-        "Unverified Skills owner profiles"
+        source[profiles..].trim() == CONTRACT_PROFILES.trim(),
+        "Unverified contract owner profiles"
     );
     let primary = workspace_dir(&plan.primary)?;
     let owner = workspace_dir(&plan.manifest)?;
-    let excluded = skills_exclusions(view, plan, data)?;
+    let excluded = contract_exclusions(view, plan, data)?;
     Ok(format!(
-        "[workspace]\nresolver = '3'\nmembers = {members}\nexclude = {excluded}\n{SKILLS_PROFILES}",
+        "[workspace]\nresolver = '3'\nmembers = {members}\nexclude = {excluded}\n{CONTRACT_PROFILES}",
         members = serde_json::to_string(&[primary, owner])?,
     ))
 }
@@ -90,10 +90,10 @@ fn workspace_dir(manifest: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn skills_exclusions(view: &Path, plan: &Plan, data: &Value) -> Result<String> {
+fn contract_exclusions(view: &Path, plan: &Plan, data: &Value) -> Result<String> {
     let packages = data["packages"]
         .as_array()
-        .context("Missing Skills owner packages")?;
+        .context("Missing contract owner packages")?;
     let mut paths = BTreeSet::new();
     for package in packages.iter().filter(|pkg| pkg["source"].is_null()) {
         let relative = local_manifest(view, package)?;
@@ -132,7 +132,7 @@ impl Workspace {
         let workspace = Self::create(snapshot, plan, &original, lock)?;
         let staged = metadata(snapshot, &workspace.manifest.0)?;
         verify_members(&staged, &original, &package)?;
-        let git_exception = (!plan.skills()).then_some(package.as_str());
+        let git_exception = (!plan.is_contract()).then_some(package.as_str());
         ensure!(
             graph_with_exception(&original, git_exception)?
                 == graph_with_exception(&staged, git_exception)?,
@@ -150,8 +150,8 @@ impl Workspace {
     ) -> Result<Self> {
         let base = private_parent(snapshot)?;
         let source = std::fs::read_to_string(snapshot.view.join(&plan.manifest))?;
-        let model = if plan.skills() {
-            skills_workspace(&snapshot.view, plan, &source, original)?
+        let model = if plan.is_contract() {
+            contract_workspace(&snapshot.view, plan, &source, original)?
         } else {
             workspace_text(&plan.manifest, &source)?
         };
@@ -278,12 +278,12 @@ fn graph_edge(
 }
 
 #[cfg(test)]
-mod skills_tests {
+mod contract_tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn skills_resolution_does_not_ignore_git_dev_edges() {
+    fn contract_resolution_does_not_ignore_git_dev_edges() {
         let without = json!({"resolve": {"nodes": [{"id": "shared", "features": [], "deps": []}]}});
         let with = json!({"resolve": {"nodes": [{"id": "shared", "features": [], "deps": [{
             "name": "tokio", "pkg": "dep", "dep_kinds": [{"kind": "dev"}]

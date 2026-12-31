@@ -112,6 +112,7 @@ fn rust_images_isolate_cargo_caches_and_export_runtime_files() {
             continue;
         }
         collect_cache_ids(&recipe, &mut ids);
+        assert_cache_refresh(&recipe, &path);
         assert!(
             recipe.contains("/cargo/registry,sharing=locked"),
             "{path:?}"
@@ -120,6 +121,50 @@ fn rust_images_isolate_cargo_caches_and_export_runtime_files() {
         assert_runtime_exports(&recipe, &path);
     }
     assert!(!ids.is_empty());
+}
+
+fn cache_suffix(recipe: &str) -> String {
+    let image = recipe
+        .lines()
+        .find_map(|line| line.strip_prefix("FROM rust:"))
+        .unwrap();
+    let mut version = image.split('.');
+    let major = version.next().unwrap();
+    let minor = version.next().unwrap();
+    format!("-rust-{major}.{minor}-${{TARGETARCH}},target=/cargo-target,sharing=locked")
+}
+
+fn assert_cache_refresh(recipe: &str, path: &Path) {
+    let suffix = cache_suffix(recipe);
+    let (setup, build) = recipe
+        .split_once("cargo build --locked")
+        .expect("locked Cargo build");
+    assert!(
+        setup.lines().any(|line| line == "ARG TARGETARCH"),
+        "{path:?}"
+    );
+    assert!(
+        setup.contains(&suffix),
+        "{path:?}: missing architecture/toolchain cache namespace"
+    );
+    assert_inputs_refreshed(setup, build, path);
+}
+
+fn assert_inputs_refreshed(setup: &str, build: &str, path: &Path) {
+    let copied = setup.rfind("COPY ").unwrap();
+    let refresh = setup.rfind("find /src -type f -exec touch {} +").unwrap();
+    assert!(
+        refresh > copied,
+        "{path:?}: restore must not reuse stale source timestamps"
+    );
+    assert!(
+        build
+            .lines()
+            .next()
+            .unwrap()
+            .contains("--target-dir /cargo-target"),
+        "{path:?}"
+    );
 }
 
 fn collect_cache_ids(recipe: &str, ids: &mut std::collections::BTreeSet<String>) {

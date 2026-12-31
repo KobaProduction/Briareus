@@ -14,9 +14,6 @@ COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/serv
 COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
 COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml
 COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
-COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
-COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
-COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
 COPY services/hands/ghidra/Cargo.toml services/hands/ghidra/Cargo.toml
 COPY services/hands/ghidra/Cargo.lock services/hands/ghidra/Cargo.lock
 COPY services/hands/ghidra/src/ services/hands/ghidra/src/

@@ -328,7 +328,7 @@ async fn main() -> anyhow::Result<()> {
     let config = config::Config::from_env()?;
     validate_runtime(&config)?;
     let owners = OwnerServices::open(&config)?;
-    if recover_if_requested(&config, &owners.engines, owners.jobs.as_ref()).await? {
+    if recover_if_requested(&config, &owners.engines, &owners.jobs).await? {
         return Ok(());
     }
     owners.start(config).await?.serve().await

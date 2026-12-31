@@ -37,6 +37,7 @@ impl ProjectPool {
         validate_engines(&engines)?;
         let pool = Self {
             coverage: Default::default(),
+            recent: Default::default(),
             activity: Default::default(),
             saves: Default::default(),
             schedule: Default::default(),
@@ -123,8 +124,16 @@ impl ProjectPool {
         index: usize,
         worker: &Worker,
     ) -> Result<bool, EngineError> {
-        if !worker.engine.has_pending_operation()? {
+        let Some(pending) = worker.engine.pending_diagnostic()? else {
             return Ok(false);
+        };
+        // A quarantine reserves the project, never a usable session. Legacy
+        // records without an ID remain fenced without guessing from a name.
+        if let Some(id) = pending["project_id"].as_str() {
+            let mut routes = self.routes.lock().await;
+            if routes.assignments.insert(id.into(), index).is_some() {
+                return Err(EngineError::OutcomeUnknown);
+            }
         }
         *worker.state.lock().await = Slot::Uncertain;
         eprintln!("Ghidra worker {index} quarantined: unresolved durable operation");
@@ -279,7 +288,8 @@ impl ProjectPool {
             }
             let (index, session) = self.project_session(routes, &id);
             items.push(json!({"project_id":id,"name":project.name,
-                "path":project.path,"session":session,"worker_index":index}));
+                "path":project.path,"session":session,"worker_index":index,
+                "session_generation":self.activity.generation(&id)}));
         }
         json!({"count":items.len(),"projects":items,
             "worker_count":self.workers.len(),"complete":listing.complete,
@@ -292,6 +302,9 @@ impl ProjectPool {
         listing.reconcile(&mut routes, search_dir)?;
         let mut result = self.project_listing_items(&routes, listing, query);
         drop(routes);
+        self.recent
+            .annotate(&mut result, self.storage.clone())
+            .await;
         self.add_save_statuses(&mut result).await;
         Ok(result)
     }

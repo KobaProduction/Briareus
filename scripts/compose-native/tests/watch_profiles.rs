@@ -24,29 +24,35 @@ fn count(profile: Profile, path: &str) -> usize {
         .filter(|r| r.hits(path))
         .count()
 }
-const FILE_CASES: &[(&str, usize)] = &[
-    (RUNTIME, 16),
-    ("shared/hand-required/hand-core/Cargo.toml", 15),
-    ("shared/hand-required/service-discovery/src/nested/a.rs", 17),
-    ("shared/services/catalog/src/lib.rs", 10),
-    ("shared/provider-accounts/src/lib.rs", 7),
-    ("contracts/grafana/Cargo.toml", 2),
-    ("contracts/skills/src/lib.rs", 3),
-    ("shared/contracts/guidance/src/help.rs", 17),
-    ("shared/scheduler/Cargo.toml", 3),
-    ("shared/scheduler/src/schema.sql", 3),
-    ("shared/scheduler/src/worker.rs", 3),
-    ("shared/services/catalog/src/new.rs", 2),
-    ("shared/hand-required/mcp-runtime/README.md", 0),
+const FILE_CASES: &[(&str, bool)] = &[
+    (RUNTIME, true),
+    ("shared/hand-required/hand-core/Cargo.toml", true),
+    (
+        "shared/hand-required/service-discovery/src/nested/a.rs",
+        true,
+    ),
+    ("shared/services/catalog/src/lib.rs", true),
+    ("shared/provider-accounts/src/lib.rs", true),
+    ("contracts/grafana/Cargo.toml", true),
+    ("contracts/skills/src/lib.rs", true),
+    ("shared/contracts/guidance/src/help.rs", true),
+    ("shared/scheduler/Cargo.toml", true),
+    ("shared/scheduler/src/schema.sql", true),
+    ("shared/scheduler/src/worker.rs", true),
+    ("shared/services/catalog/src/new.rs", false),
+    ("shared/hand-required/mcp-runtime/README.md", false),
     (
         "shared/hand-required/mcp-runtime/src/some_secrets/src.rs",
-        16,
+        true,
     ),
-    ("shared/hand-required/mcp-runtime/src/secrets/case.rs", 0),
-    ("shared/hand-required/mcp-runtime/src/pub.pem", 0),
-    ("shared/hand-required/mcp-runtime/src/dot.env", 16),
-    ("docs/operations/README.md", 0),
-    ("services/hands/appium/README.md", 1),
+    (
+        "shared/hand-required/mcp-runtime/src/secrets/case.rs",
+        false,
+    ),
+    ("shared/hand-required/mcp-runtime/src/pub.pem", false),
+    ("shared/hand-required/mcp-runtime/src/dot.env", true),
+    ("docs/operations/README.md", false),
+    ("services/hands/appium/README.md", true),
 ];
 const RENAMES: &[(&str, &str)] = &[
     ("shared/mcp-runtime/", "shared/hand-required/mcp-runtime/"),
@@ -57,17 +63,23 @@ const RENAMES: &[(&str, &str)] = &[
     ("shared/contracts/grafana/", "contracts/grafana/"),
     ("shared/contracts/skills/", "contracts/skills/"),
 ];
+// Independently compare Docker inputs with each owner's transitive Cargo graph.
+// Counting consumers alone misses swapped owners and breaks on every new Hand.
+fn check_consumers(profile: Profile, path: &str, packaged: bool) {
+    for owner in owners().values() {
+        let expected = packaged
+            && owner.dependencies.iter().any(|dep| {
+                path.strip_prefix(dep)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            });
+        let actual = Rules::from_owner(owner, profile).is_some_and(|r| r.hits(path));
+        assert_eq!(actual, expected, "{} for {path}", owner.directory);
+    }
+}
 #[test]
 fn current_packages_are_exact_with_no_global_shared_watch() {
-    assert_eq!(
-        owners()
-            .values()
-            .filter(|o| o.watch_inputs.is_some())
-            .count(),
-        17
-    );
-    for &(path, expected) in FILE_CASES {
-        assert_eq!(count(Profile::Packaged, path), expected, "{path}");
+    for &(path, packaged) in FILE_CASES {
+        check_consumers(Profile::Packaged, path, packaged);
     }
 }
 #[test]
@@ -224,19 +236,21 @@ fn package_location(package: &str) -> String {
 #[test]
 fn positive_folder_rules_are_real_scoped_directories() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut matched = 0;
     for owner in owners().values() {
         let Some(rules) = Rules::from_owner(owner, Profile::Folders) else {
             continue;
         };
-        matched += 1;
         for line in rules.text().lines() {
             let dir = line.strip_suffix("/**").expect("folder pattern");
             assert!(root.join(dir).is_dir() && dir.contains('/'));
             assert!(!dir.starts_with('!') && !dir.contains('*'));
         }
     }
-    assert_eq!(matched, 17);
+    check_consumers(
+        Profile::Folders,
+        "shared/hand-required/service-discovery/Cargo.toml",
+        true,
+    );
 }
 
 #[test]
@@ -244,14 +258,15 @@ fn folder_rules_preserve_shared_consumer_boundaries() {
     let core = format!("{}/Cargo.toml", package_location("hand-core"));
     let runtime = format!("{}/Cargo.toml", package_location("mcp-runtime"));
     let discovery = format!("{}/Cargo.toml", package_location("service-discovery"));
-    assert_eq!(count(Profile::Folders, &core), 15);
-    assert_eq!(count(Profile::Folders, &runtime), 16);
-    assert_eq!(count(Profile::Folders, &discovery), 17);
-    assert_eq!(count(Profile::Folders, "shared/telemetry/Cargo.toml"), 16);
-    assert_eq!(
-        count(Profile::Folders, "shared/provider-accounts/Cargo.toml"),
-        7
-    );
+    for path in [
+        &core[..],
+        &runtime,
+        &discovery,
+        "shared/telemetry/Cargo.toml",
+        "shared/provider-accounts/Cargo.toml",
+    ] {
+        check_consumers(Profile::Folders, path, true);
+    }
     assert_eq!(
         count(Profile::Folders, "shared/hand-required-other/src/lib.rs"),
         0
@@ -289,4 +304,189 @@ fn folder_enrollment_checks_exact_saved_order_and_expected_rule() {
     assert!(!has(r, "errors", "wrong_watch_paths"));
     assert_eq!(r["watch_expectation"]["net_match"], true);
     assert!(has(r, "errors", "missing_expected_webhook"));
+}
+
+#[test]
+fn runtime_redeploys_only_image_and_production_compose_inputs() {
+    for owner in owners().values() {
+        let path = &owner.directory;
+        let rules = Rules::from_owner(owner, Profile::Runtime);
+        if matches!(
+            path.as_str(),
+            "services/dependencies" | "services/providers/chromium"
+        ) {
+            assert!(rules.is_none());
+            continue;
+        }
+        let rules = rules.unwrap_or_else(|| panic!("missing runtime inputs for {path}"));
+        check_owner_paths(path, &rules);
+    }
+}
+
+fn check_owner_paths(path: &str, rules: &Rules) {
+    for name in [
+        "Dockerfile",
+        "Dockerfile.dockerignore",
+        "docker-compose.coolify.yaml",
+        "src/main.rs",
+    ] {
+        assert!(rules.hits(&format!("{path}/{name}")), "{path}/{name}");
+    }
+    for name in [
+        "README.md",
+        "tests/wire.rs",
+        "docker-compose.local.yaml",
+        "docs/setup.md",
+    ] {
+        assert!(!rules.hits(&format!("{path}/{name}")), "{path}/{name}");
+    }
+    assert!(!rules.text().lines().any(|s| s == format!("{path}/**")));
+}
+
+const RUNTIME_CASES: &[(&str, bool)] = &[
+    ("services/hands/svc/github/src/accounts.rs", true),
+    (
+        "services/hands/infrastructure/waylane/src/accounts.rs",
+        true,
+    ),
+    ("services/hands/svc/fixture-cloud/src/main.rs", true),
+    ("shared/provider-accounts/src/adapter.rs", true),
+    ("services/control-panel/ui/bun.lock", true),
+    ("services/control-panel/ui/nginx.conf.template", true),
+    ("services/control-panel/api/migrations/test.sql", true),
+    ("services/hands/server/entrypoint.sh", true),
+    (
+        "services/hands/observability/grafana/upstream-tools.json",
+        true,
+    ),
+    ("shared/provider-accounts/tests/support/ephemeral.rs", false),
+    ("shared/provider-accounts/src/lib.rs", true),
+    ("shared/hand-required/hand-core/src/telemetry.rs", true),
+    ("shared/hand-core/src/telemetry.rs", false),
+    ("shared/scheduler/src/worker.rs", true),
+    (
+        "shared/services/catalog/src/briareus_service_catalog/catalog.json",
+        false,
+    ),
+    ("shared/services/catalog/route-pins.json", false),
+    (
+        "shared/hand-required/service-discovery/test_support/reader_contracts.rs",
+        false,
+    ),
+    (
+        "shared/hand-required/service-discovery/test_support/inventory.rs",
+        false,
+    ),
+    ("services/gateway/test_support/live.rs", false),
+    ("contracts/waylane/Cargo.toml", true),
+];
+
+#[test]
+fn runtime_preserves_actual_consumers_and_owner_assets() {
+    for &(path, expected) in RUNTIME_CASES {
+        check_consumers(Profile::Runtime, path, expected);
+    }
+}
+
+#[test]
+fn runtime_flags_test_only_webhooks_even_for_direct_owner_changes() {
+    let rules = Rules::from_owner(&owners()[APPIUM], Profile::Runtime).unwrap();
+    let mut p = policy();
+    p[0]["profile"] = json!("runtime");
+    let mut snap = snapshot(&rules.text());
+    let path = "services/hands/appium/tests/only.rs";
+    let delta = release(&[path], &[path]);
+    snap["histories"]["fixture"]["deployments"] = json!([{
+        "commit":delta.head, "is_webhook":true, "is_api":false, "status":"finished"
+    }]);
+    let out = audit::audit_with_profiles(snap, owners(), &delta, Some(p)).unwrap();
+    let r = &out["applications"][0];
+    assert_eq!(r["net_owner_change"], true);
+    assert_eq!(r["watch_expectation"]["net_match"], false);
+    assert!(has(r, "errors", "unexpected_webhook"));
+}
+
+fn ci_consumers(paths: &[&str]) -> BTreeSet<&'static str> {
+    owners()
+        .values()
+        .filter(|o| paths.iter().any(|p| audit::ci::affected(o, p)))
+        .map(|o| o.directory.as_str())
+        .collect()
+}
+
+#[test]
+fn mixed_push_keeps_owner_and_only_actual_fixture_consumers() {
+    let github = "services/hands/svc/github";
+    let paths = [
+        "services/hands/svc/github/src/accounts.rs",
+        "shared/provider-accounts/tests/support/disposable.rs",
+    ];
+    let consumers = ci_consumers(&paths);
+    assert!(consumers.contains(github));
+    assert!(!consumers.contains("services/hands/svc/gitlab"));
+    assert!(consumers.contains("services/hands/infrastructure/waylane"));
+    assert!(ci_consumers(&["shared/provider-accounts/tests/postgres.rs"]).is_empty());
+}
+
+#[test]
+fn dedicated_workflows_include_live_guidance_consumers() {
+    let hit = ci_consumers(&["shared/contracts/guidance/src/lib.rs"]);
+    assert!(hit.contains("services/gateway"));
+    assert!(hit.contains("services/hands/svc/github"));
+    assert!(!hit.contains("services/control-panel/ui"));
+    let catalog = ci_consumers(&["shared/services/catalog/src/lib.rs"]);
+    assert_eq!(
+        catalog,
+        BTreeSet::from(["services/gateway", "services/control-panel/api"])
+    );
+}
+
+const TEST_PATHS: &[&str] = &[
+    "tests/nested.rs",
+    "tests.rs",
+    "auth_tests.rs",
+    "detail_tests/traces.rs",
+    "corpus_journal_tests/linked.rs",
+    "persistence_tests/admission.rs",
+    "acceptance.rs",
+    "acceptance/login.rs",
+];
+const LIVE_PATHS: &[&str] = &[
+    "tests_live.rs",
+    "unit_tests.rs.bak",
+    "notests/runner.rs",
+    "acceptance_live.rs",
+    "accounts.rs",
+];
+
+#[test]
+fn rust_runtime_omits_only_proven_test_inputs() {
+    for owner in owners().values() {
+        let Some(rules) = Rules::from_owner(owner, Profile::Runtime) else {
+            continue;
+        };
+        let ui = owner.directory == "services/control-panel/ui";
+        for test in TEST_PATHS {
+            let path = format!("{}/src/{test}", owner.directory);
+            assert_eq!(rules.hits(&path), ui, "{path}");
+        }
+        for normal in LIVE_PATHS {
+            let path = format!("{}/src/{normal}", owner.directory);
+            assert!(rules.hits(&path), "{path}");
+        }
+    }
+}
+
+#[test]
+fn test_only_changes_in_shared_sources_do_not_restart_rust_owners() {
+    let profile = Profile::Runtime;
+    for test in TEST_PATHS {
+        let path = format!("shared/hand-required/service-discovery/src/{test}");
+        assert_eq!(count(profile, &path), 0, "{path}");
+    }
+    check_consumers(
+        profile,
+        "shared/hand-required/service-discovery/src/reader.rs",
+        true,
+    );
 }

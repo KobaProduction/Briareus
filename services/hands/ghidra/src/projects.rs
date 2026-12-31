@@ -12,6 +12,8 @@ mod lease;
 mod management;
 mod open;
 mod policy;
+mod recent;
+mod release;
 mod restart;
 mod storage;
 use std::{
@@ -91,6 +93,7 @@ struct Worker {
     state: Mutex<Slot>,
     // Set only during operations scoped to a verified open project.
     project_leased: AtomicBool,
+    releasing: Mutex<()>,
     assignment: std::sync::Mutex<uuid::Uuid>,
     save_revision: AtomicUsize,
     queued: AtomicUsize,
@@ -135,6 +138,7 @@ struct Routes {
 #[derive(Clone)]
 pub struct ProjectPool {
     coverage: coverage_events::CoverageEvents,
+    recent: recent::Recent,
     pub activity: briareus_scheduler::Activity,
     pub(crate) saves: briareus_scheduler::Activity,
     pub(crate) schedule: Arc<std::sync::OnceLock<briareus_scheduler::Queue>>,
@@ -162,6 +166,7 @@ impl Drop for ProjectLease<'_> {
             && let Ok(id) = self.project.id()
         {
             self.pool.activity.touch(&id);
+            self.pool.recent.used(&id);
         }
         touch_worker(self.worker);
     }
@@ -388,6 +393,7 @@ fn idle_worker(engine: Engine) -> Worker {
         engine,
         state: Mutex::new(Slot::Idle),
         project_leased: AtomicBool::new(false),
+        releasing: Mutex::new(()),
         assignment: std::sync::Mutex::new(uuid::Uuid::new_v4()),
         save_revision: AtomicUsize::new(0),
         queued: AtomicUsize::new(0),

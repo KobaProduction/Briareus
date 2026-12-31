@@ -141,6 +141,104 @@ async fn supervisor_requires_new_pid_before_releasing_project() {
 }
 
 #[cfg(unix)]
+async fn restart_first(
+    pool: &ProjectPool,
+    supervisor: &briareus_ghidra::supervisor::Supervisor,
+    timeout: Duration,
+) -> Result<Value, EngineError> {
+    pool.control_worker(
+        briareus_ghidra::projects::WorkerControl {
+            supervisor,
+            index: 0,
+            action: "recover",
+            heap: None,
+            timeout,
+        },
+        None,
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_manual_session_save_blocks_restart_before_supervisor_command() {
+    let (dir, state, pool, server) = setup(false).await;
+    let (supervisor, _pid, fifo, _reader) = fixture_supervisor(&dir);
+    let created = pool.create_project("manual", "").await.unwrap();
+    let id = created["project_id"].as_str().unwrap();
+    state.fail_save.store(true, Ordering::SeqCst);
+    let result = restart_first(&pool, &supervisor, Duration::from_secs(1)).await;
+    assert!(matches!(result, Err(EngineError::Rejected(_))));
+    assert_eq!(state.saves.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.session_info(id).await.unwrap()["session"], "active");
+    assert_supervisor_fifo_did_not_replay(&fifo);
+    server.abort();
+}
+
+#[cfg(unix)]
+async fn check_other_session(
+    pool: &ProjectPool,
+    target: &Value,
+    second: &Value,
+    gate: &SaveBarrier,
+) {
+    tokio::time::timeout(Duration::from_secs(2), gate.started.notified())
+        .await
+        .unwrap();
+    assert!(
+        pool.open_project(target["project_id"].as_str().unwrap())
+            .await
+            .is_err()
+    );
+    let id = second["project_id"].as_str().unwrap();
+    assert_eq!(pool.open_project(id).await.unwrap()["project_id"], id);
+    pool.close_project(id).await.unwrap();
+    gate.resume.notify_one();
+}
+
+#[cfg(unix)]
+async fn check_parallel_restart(
+    pool: &ProjectPool,
+    first: &Fixture,
+    supervisor: briareus_ghidra::supervisor::Supervisor,
+) {
+    let target = pool.create_project("target", "").await.unwrap();
+    let second = pool.create_project("other", "").await.unwrap();
+    let gate = Arc::new(SaveBarrier::default());
+    *first.paused_save.lock().await = Some(gate.clone());
+    first.fail_save.store(true, Ordering::SeqCst);
+    let copy = pool.clone();
+    let restart =
+        tokio::spawn(
+            async move { restart_first(&copy, &supervisor, Duration::from_secs(2)).await },
+        );
+    check_other_session(pool, &target, &second, &gate).await;
+    assert!(matches!(
+        restart.await.unwrap(),
+        Err(EngineError::Rejected(_))
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_does_not_block_another_project_during_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _, fifo, _reader) = fixture_supervisor(&dir);
+    let first = lifecycle_fixture_state(dir.path().into(), false);
+    let other = lifecycle_fixture_state(dir.path().into(), false);
+    let (one, a) = fixture_engine(lifecycle_fixture_router(first.clone())).await;
+    let (two, b) = fixture_engine(lifecycle_fixture_router(other)).await;
+    let storage = ProjectStorage::new(dir.path()).unwrap();
+    let pool = ProjectPool::connect_with_storage(vec![one, two], Some(storage))
+        .await
+        .unwrap();
+    check_parallel_restart(&pool, &first, supervisor).await;
+    assert_supervisor_fifo_did_not_replay(&fifo);
+    a.abort();
+    b.abort();
+}
+
+#[cfg(unix)]
 async fn stale_restart(app: Router, worker: &Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

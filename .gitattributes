@@ -1,2 +1,8 @@
 # Build package lists are consumed by Linux xargs, including from Windows checkouts.
 **/system-packages.txt text eol=lf
+
+# Generated Coolify entrypoints are compared byte-for-byte with the Rust renderer.
+services/**/docker-compose.coolify.yaml text eol=lf
+
+# MCP skill manifests hash the exact packaged bytes on every platform.
+services/hands/svc/**/src/skills/**/SKILL.md text eol=lf

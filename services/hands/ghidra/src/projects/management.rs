@@ -74,15 +74,34 @@ impl ProjectPool {
             })
             .await
     }
+    fn close_response(
+        response: Result<Value, EngineError>,
+        state: &mut Slot,
+        previous: Slot,
+    ) -> Result<Value, EngineError> {
+        match response {
+            Err(EngineError::Rejected(message))
+                if message.starts_with("Project remains open: program save failed") =>
+            {
+                // The provider refused to close before releasing the project.
+                // Keep the assignment, without forwarding a potentially huge receipt.
+                *state = previous;
+                Err(EngineError::Rejected(
+                    "Native save did not succeed; project remains open".into(),
+                ))
+            }
+            Err(error @ EngineError::Queue(_)) => {
+                *state = previous;
+                Err(error)
+            }
+            other => other,
+        }
+    }
+
     async fn confirmed_native_close(worker: &Worker, state: &mut Slot) -> Result<(), EngineError> {
         let previous = std::mem::replace(state, Slot::Uncertain);
-        let result = Self::management_post(worker, "/close_project", &Arguments::new())
-            .await
-            .inspect_err(|error| {
-                if matches!(error, EngineError::Queue(_)) {
-                    *state = previous;
-                }
-            })?;
+        let response = Self::management_post(worker, "/close_project", &Arguments::new()).await;
+        let result = Self::close_response(response, state, previous)?;
         if result.get("success") != Some(&Value::Bool(true)) || !Self::native_idle(worker).await? {
             return Err(EngineError::OutcomeUnknown);
         }
@@ -100,10 +119,14 @@ impl ProjectPool {
                 "Project worker outcome is uncertain; recover explicitly".into(),
             ));
         }
+        if self.workers[index].queued.load(Ordering::Acquire) > 0 {
+            return Err(EngineError::CallerRejected("Project is busy".into()));
+        }
         self.flush_pending(index, state, id).await?;
         Self::confirmed_native_close(&self.workers[index], state).await?;
         self.routes.lock().await.assignments.remove(id);
         self.workers[index].rebind();
+        self.workers[index].engine.bind_project(None);
         self.forget_project(id);
         *state = Slot::Idle;
         Ok(json!({"project_id":id,"released":true,"closed":true}))
@@ -225,14 +248,36 @@ impl ProjectPool {
         let before = spec.supervisor.pid(spec.index)?;
         let stopped = spec.supervisor.stopped(spec.index)?;
         let command = supervisor_command(spec, before, stopped)?;
-        let pending = Self::save_pending(worker, state, spec, before)?;
+        let channel = spec.supervisor.command_channel()?;
         let send = worker
             .engine
             .prepare_control(spec.action, spec.heap, before)?;
+        let pending = Self::save_pending(worker, state, spec, before)?;
         if send {
-            spec.supervisor.send(spec.index, command)?;
+            channel.send(spec.index, command)?;
         }
         Ok(pending)
+    }
+
+    fn prior_control(worker: &Worker) -> Result<Option<PendingControl>, EngineError> {
+        let pending = worker
+            .pending_control
+            .lock()
+            .map_err(|_| EngineError::OutcomeUnknown)?
+            .clone();
+        if pending.is_some() {
+            return Ok(pending);
+        }
+        // Restore the original generation after a Hand restart.
+        Ok(worker
+            .engine
+            .pending_control()?
+            .map(|record| PendingControl {
+                action: record.action,
+                heap: record.heap,
+                before: record.before,
+                was_enabled: worker.enabled.load(Ordering::Acquire),
+            }))
     }
 
     fn choose_control(
@@ -241,12 +286,7 @@ impl ProjectPool {
         state: &mut Slot,
         spec: &WorkerControl<'_>,
     ) -> Result<PendingControl, EngineError> {
-        let pending = worker
-            .pending_control
-            .lock()
-            .map_err(|_| EngineError::OutcomeUnknown)?
-            .clone();
-        if let Some(pending) = pending {
+        if let Some(pending) = Self::prior_control(worker)? {
             control_matches_pending(&pending, spec)?;
             return Ok(pending);
         }
@@ -330,6 +370,7 @@ impl ProjectPool {
             || (outcome.spec.action != "stop" && outcome.pending.was_enabled);
         worker.enabled.store(enabled, Ordering::Release);
         worker.rebind();
+        worker.engine.bind_project(None);
         Self::worker_control_receipt(&outcome, previous, enabled)
     }
 
@@ -365,28 +406,47 @@ impl ProjectPool {
         self.control_checked(spec, None, jobs).await
     }
 
+    async fn flush_for_control(
+        &self,
+        index: usize,
+        worker: &Worker,
+        state: &mut Slot,
+    ) -> Result<(), EngineError> {
+        if let Slot::Active(project) = &*state {
+            let id = project.id()?;
+            // Even manual-save sessions may have unsaved edits. Do not send
+            // SIGTERM until the running JVM confirms a successful flush.
+            Self::save_verified_project(worker, state).await?;
+            self.coverage.saved(&id);
+            self.clear_pending(index, &id);
+        }
+        if worker.queued.load(Ordering::Acquire) > 0 {
+            return Err(restart::busy());
+        }
+        Ok(())
+    }
+
     pub(super) async fn control_checked(
         &self,
         spec: WorkerControl<'_>,
         expected: Option<&restart::Restart>,
         jobs: Option<&crate::jobs::Jobs>,
     ) -> Result<Value, EngineError> {
-        let _allocation = self.lifecycle()?;
         let worker = self
             .workers
             .get(spec.index)
             .ok_or(EngineError::Invalid("worker_index"))?;
-        let mut state = worker.state.try_lock().map_err(|_| restart::busy())?;
+        let _closing = worker.releasing.try_lock().map_err(|_| restart::busy())?;
+        let mut state = worker.restart_slot(expected.is_some()).await?;
+        let allocation = self.lifecycle()?;
         let _reservation = self
             .reserve_restart(spec.index, expected, jobs, &state)
             .await?;
-        if let Slot::Active(project) = &*state {
-            let id = project.id()?;
-            self.flush_pending(spec.index, &mut state, &id).await?;
-        }
-        if worker.queued.load(Ordering::Acquire) > 0 {
-            return Err(restart::busy());
-        }
+        // The slot and its assignment stay reserved until idle readback.
+        // Saving and starting a JVM must not block other project sessions.
+        drop(allocation);
+        self.flush_for_control(spec.index, worker, &mut state)
+            .await?;
         let pending = self.choose_control(worker, &mut state, &spec)?;
         self.wait_control(worker, &mut state, &spec, &pending).await
     }

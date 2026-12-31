@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
@@ -14,6 +16,8 @@ on:
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
@@ -61,6 +65,9 @@ jobs:
           ref: main
           path: serena-provider
           persist-credentials: false
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/serena/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy

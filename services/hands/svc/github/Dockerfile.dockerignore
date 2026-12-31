@@ -27,11 +27,6 @@
 !shared/telemetry/Cargo.toml
 !shared/telemetry/src/
 !shared/telemetry/src/**
-!shared/services/
-!shared/services/catalog/
-!shared/services/catalog/Cargo.toml
-!shared/services/catalog/src/
-!shared/services/catalog/src/**
 !shared/git/owner_build.rs
 !services/
 !services/hands/
@@ -50,3 +45,9 @@
 **/*.key
 **/secrets/**
 **/target/**
+**/tests/**
+**/tests.rs
+**/*_tests.rs
+**/*_tests/**
+**/acceptance.rs
+**/acceptance/**

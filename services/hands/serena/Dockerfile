@@ -17,11 +17,13 @@ COPY shared/hand-required/mcp-runtime/src/ shared/hand-required/mcp-runtime/src/
 COPY services/hands/serena/Cargo.toml services/hands/serena/Cargo.toml
 COPY services/hands/serena/Cargo.lock services/hands/serena/Cargo.lock
 COPY services/hands/serena/src/ services/hands/serena/src/
+ARG TARGETARCH
 ARG CARGO_BUILD_JOBS=4
 RUN --mount=type=cache,id=briareus-v1-serena-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=briareus-v1-serena-cargo-target,target=/src/services/hands/serena/target,sharing=locked \
-    cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" --bin briareus-serena --manifest-path services/hands/serena/Cargo.toml \
-    && install -D -m 0755 /src/services/hands/serena/target/release/briareus-serena /out/briareus-serena
+    --mount=type=cache,id=briareus-v1-serena-rust-1.95-${TARGETARCH},target=/cargo-target,sharing=locked \
+    find /src -type f -exec touch {} + \
+    && cargo build --locked --release --target-dir /cargo-target --jobs "$CARGO_BUILD_JOBS" --bin briareus-serena --manifest-path services/hands/serena/Cargo.toml \
+    && install -D -m 0755 /cargo-target/release/briareus-serena /out/briareus-serena
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netcat-openbsd \

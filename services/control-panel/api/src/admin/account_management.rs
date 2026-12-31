@@ -332,6 +332,7 @@ fn auth_identity_unchanged(
         && proposed.external_id == old.external_id
         && proposed.verify_tls == old.verify_tls
         && proposed.ca_cert_pem == old.ca_cert_pem
+        && proposed.settings == old.settings
 }
 
 async fn verify_existing_owner(
@@ -352,28 +353,7 @@ async fn verify_existing_owner(
         .map_err(Into::into)
 }
 
-async fn verify_submitted_owner_candidate(
-    state: &AdminState,
-    change: briareus_provider_accounts::AccountMutation,
-) -> Result<Value, VerificationFailure> {
-    let account: crate::accounts::AccountPublic = change
-        .public
-        .try_into()
-        .map_err(|_| ApiError::unavailable())?;
-    let credential = change
-        .credential
-        .ok_or_else(|| ApiError::validation("credential required"))?;
-    state
-        .verification
-        .verify(&crate::accounts::ResolvedAccount {
-            account,
-            credential,
-        })
-        .await
-}
-
 async fn verify_owner_candidate(
-    state: &AdminState,
     owners: &ProviderAccountAdminClients,
     input: &Candidate,
 ) -> Result<Value, VerificationFailure> {
@@ -387,10 +367,12 @@ async fn verify_owner_candidate(
                 .await?,
         )
     };
-    let supplied_credential = !input.account.credential.trim().is_empty();
     let change = provider_account_mutation(input.account.clone(), selected.as_ref())?;
-    if supplied_credential {
-        return verify_submitted_owner_candidate(state, change).await;
+    if change.credential.is_some() {
+        return Ok(client
+            .verify_candidate(&change)
+            .await
+            .map_err(ApiError::from)?);
     }
     verify_existing_owner(client, selected, &change.public).await
 }
@@ -400,7 +382,7 @@ async fn candidate_verification(
     input: &Candidate,
 ) -> Result<Value, VerificationFailure> {
     if let Some(owners) = &state.provider_account_admin {
-        return verify_owner_candidate(state, owners, input).await;
+        return verify_owner_candidate(owners, input).await;
     }
     let candidate = state
         .core

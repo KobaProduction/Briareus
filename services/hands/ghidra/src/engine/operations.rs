@@ -17,13 +17,17 @@ fn matches_id(response: &reqwest::Response, id: Uuid) -> bool {
         == Some(id)
 }
 
+fn has_receipt(response: &reqwest::Response) -> bool {
+    response.headers().contains_key(ID) || response.headers().contains_key(STATE)
+}
+
 async fn read_response(
     response: reqwest::Response,
     id: Uuid,
     required: bool,
 ) -> Result<Value, EngineError> {
     // Legacy workers send neither header. Never accept a mismatched receipt.
-    if required || response.headers().contains_key(ID) || response.headers().contains_key(STATE) {
+    if required || has_receipt(&response) {
         if !matches_id(&response, id) {
             return Err(UNKNOWN);
         }
@@ -41,6 +45,15 @@ async fn read_response(
 }
 
 impl Engine {
+    pub(crate) fn pending_control(
+        &self,
+    ) -> Result<Option<crate::worker_fence::ControlRecord>, EngineError> {
+        match &self.fence {
+            Some(fence) => fence.pending_control(),
+            None => Ok(None),
+        }
+    }
+
     fn control_request(&self, id: Uuid, method: Method, result: bool) -> reqwest::RequestBuilder {
         let mut url = self.origin.clone();
         url.set_path(CONTROL);

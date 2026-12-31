@@ -42,20 +42,25 @@ async fn assert_and_create_analysis_project(f: &Fixture) {
 }
 
 async fn close_analysis_project_lifecycle(f: &Fixture) {
-    for path in [
-        "/analysis/projects/ghp_fixture/open",
-        "/analysis/projects/ghp_fixture/release",
-    ] {
-        f.mutate(reqwest::Method::POST, path, json!({}), StatusCode::OK)
-            .await;
-    }
+    let path = "/analysis/projects/ghp_fixture";
+    let release = format!("{path}/release");
+    let (post, delete) = (reqwest::Method::POST, reqwest::Method::DELETE);
+    let open = format!("{path}/open");
+    f.mutate(post.clone(), &open, json!({}), StatusCode::OK)
+        .await;
+    guarded_change(f, post, &release, json!({"session_generation":"current"})).await;
+    guarded_change(f, delete, path, json!({"closed_repository":"fixture"})).await;
+}
+
+async fn guarded_change(f: &Fixture, method: reqwest::Method, path: &str, body: Value) {
     f.mutate(
-        reqwest::Method::DELETE,
-        "/analysis/projects/ghp_fixture",
+        method.clone(),
+        path,
         json!({}),
-        StatusCode::OK,
+        StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
+    f.mutate(method, path, body, StatusCode::OK).await;
 }
 
 async fn verify_analysis_project_lifecycle(f: &Fixture) {
@@ -96,6 +101,27 @@ async fn operate_analysis_worker(f: &Fixture) {
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn restart_from_list_reopens_only_the_confirmed_project() {
+    let f = Fixture::start_with_gateway().await;
+    let path = "/analysis/workers/0/recover";
+    let mut body =
+        json!({"project_id":"ghp_fixture","assignment_token":"stale","reopen_project":true});
+    let post = reqwest::Method::POST;
+    f.mutate(post.clone(), path, body.clone(), StatusCode::CONFLICT)
+        .await;
+    body["assignment_token"] = json!("current");
+    let result = f.mutate(post, path, body, StatusCode::OK).await;
+    assert_eq!(result["reopened"], true);
+    let calls = f.provider.calls.lock().await;
+    let opened: Vec<_> = calls
+        .iter()
+        .filter(|(name, _)| name == "open_project")
+        .collect();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, json!({"project_id":"ghp_fixture"}));
 }
 
 async fn verify_guarded_restart(f: &Fixture) {
@@ -350,6 +376,44 @@ async fn verify_gateway_realtime_reconciliation(f: &Fixture) {
     assert_gateway_realtime_snapshots(f, &mut socket).await;
     assert_gateway_realtime_commands(&mut socket).await;
     assert_short_lived_socket_closes(f).await;
+}
+
+#[tokio::test]
+async fn failed_save_during_release_returns_validation_error() {
+    let fixture = Fixture::start().await;
+    for project in ["ghp_unsaved", "ghp_protected"] {
+        fixture
+            .mutate(
+                reqwest::Method::POST,
+                &format!("/analysis/projects/{project}/release"),
+                json!({"session_generation":"current"}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+    }
+    fixture.db.close().await;
+}
+
+#[tokio::test]
+async fn busy_project_release_returns_conflict_without_retry() {
+    let fixture = Fixture::start().await;
+    fixture
+        .mutate(
+            reqwest::Method::POST,
+            "/analysis/projects/ghp_busy/release",
+            json!({"session_generation":"current"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    let calls = fixture.provider.calls.lock().await.clone();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(name, _)| name == "release_project_session")
+            .count(),
+        1
+    );
+    fixture.db.close().await;
 }
 
 #[tokio::test]

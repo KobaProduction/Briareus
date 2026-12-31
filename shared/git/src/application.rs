@@ -18,7 +18,7 @@ use crate::{
 };
 use serde_json::Value;
 
-pub trait SourceControlProvider: Send + Sync {
+pub trait SourceControlProvider: crate::workflow::HandPresentation + Send + Sync {
     fn provider(&self) -> Provider;
     fn workflow_skill(&self) -> &'static str;
     fn source_fingerprint(&self) -> &'static str;
@@ -91,6 +91,10 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
         self.provider.provider()
     }
 
+    pub fn presentation(&self) -> &'static crate::workflow::Presentation {
+        self.provider.presentation()
+    }
+
     pub fn workflow_skill(&self) -> &'static str {
         self.provider.workflow_skill()
     }
@@ -100,6 +104,30 @@ impl<D: AccountDirectory, P: SourceControlProvider> SourceControl<D, P> {
 
     pub fn read_tools(&self) -> &'static [&'static str] {
         self.provider.read_tools()
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        provider: Provider,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, HandError> {
+        if Collaboration::tools(provider).contains(&name) {
+            return self.collaborate(name, arguments).await;
+        }
+        if CiOperation::tools(provider).contains(&name) {
+            return self.ci(name, arguments).await;
+        }
+        if ReviewOperation::tools(provider).contains(&name) {
+            return self.review(name, arguments).await;
+        }
+        if AccountOperation::tools(provider).contains(&name) {
+            return self.account(name, arguments).await;
+        }
+        if MutationOperation::tools(provider).contains(&name) {
+            return self.mutate(name, arguments).await;
+        }
+        self.read(name, arguments).await
     }
 
     pub async fn read(&self, name: &str, args: Value) -> Result<Value, HandError> {

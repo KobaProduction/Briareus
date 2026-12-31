@@ -7,9 +7,6 @@ COPY shared/telemetry/Cargo.toml shared/telemetry/Cargo.toml
 COPY shared/telemetry/src/ shared/telemetry/src/
 COPY shared/hand-required/hand-core/Cargo.toml shared/hand-required/hand-core/Cargo.toml
 COPY shared/hand-required/hand-core/src/ shared/hand-required/hand-core/src/
-COPY shared/services/catalog/Cargo.toml shared/services/catalog/Cargo.toml
-COPY shared/services/catalog/src/lib.rs shared/services/catalog/src/lib.rs
-COPY shared/services/catalog/src/briareus_service_catalog/catalog.json shared/services/catalog/src/briareus_service_catalog/catalog.json
 COPY shared/hand-required/service-discovery/Cargo.toml shared/hand-required/service-discovery/Cargo.toml
 COPY shared/hand-required/service-discovery/src/ shared/hand-required/service-discovery/src/
 COPY shared/hand-required/mcp-runtime/Cargo.toml shared/hand-required/mcp-runtime/Cargo.toml

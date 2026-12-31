@@ -235,6 +235,7 @@ impl Jobs {
         loop {
             let ready = Self::wait_context(pool, &work.project, &mut events, resume);
             let mut lease = Self::wait_lease(ready, cancel, deadline).await?;
+            work.check_session(pool)?;
             if resume.is_none() || Self::program_ready(&mut lease, work, cancel, deadline).await? {
                 return Ok(lease);
             }
@@ -301,6 +302,21 @@ impl Jobs {
         pool.lease_for(project, true).await
     }
 }
+impl Work {
+    // Admission may precede execution by a full queue wait. Check again under
+    // the actual project lease before dispatching any native analysis.
+    pub(super) fn check_session(&self, pool: &ProjectPool) -> Result<(), EngineError> {
+        if self.expected_generation.is_some()
+            && self.expected_generation != pool.activity.generation(&self.project)
+        {
+            return Err(EngineError::CallerRejected(
+                "Project session changed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Journal {
     fn waiting_ids<'a>(&'a self, project: &'a str) -> impl Iterator<Item = Uuid> + 'a {
         self.records
@@ -341,6 +357,7 @@ impl Jobs {
         records.sort_by_key(|r| r.job_id);
         for r in records {
             hash.update(r.job_id.as_bytes());
+            hash.update(r.progress_key());
             hash.update([
                 r.state as u8,
                 u8::from(r.cancel_requested),
@@ -352,8 +369,21 @@ impl Jobs {
 }
 
 impl Record {
+    fn progress_key(&self) -> [u8; 17] {
+        let mut key = [0; 17];
+        if let Some(p) = &self.project_progress {
+            key[0] = 1;
+            key[1..9].copy_from_slice(&(p.verified as u64).to_le_bytes());
+            key[9..].copy_from_slice(&(p.total as u64).to_le_bytes());
+        }
+        key
+    }
+
     pub(super) fn summary(&self) -> Value {
         json!({"job_id":self.job_id,"operation":self.operation,"state":self.state,
+            "folder":self.project_spec.as_ref().map(|spec| &spec.folder),
+            "verified":self.project_progress.as_ref().map(|p| p.verified),
+            "total":self.project_progress.as_ref().map(|p| p.total),
             "created_at_ms":self.created_at_ms,"started_at_ms":self.started_at_ms,
             "updated_at_ms":self.updated_at_ms,"program":self.program,
             "cancel_requested":self.cancel_requested,"terminal":self.state.terminal(),
@@ -378,4 +408,41 @@ impl Jobs {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn revision_includes_progress_without_state_transition() {
+    let mut record = Record::default();
+    let empty = record.progress_key();
+    record.project_progress = Some(Progress::default());
+    let initial = record.progress_key();
+    assert_ne!(empty, initial);
+    record.project_progress.as_mut().unwrap().total = 2;
+    let started = record.progress_key();
+    assert_ne!(initial, started);
+    record.project_progress.as_mut().unwrap().verified = 1;
+    assert_ne!(started, record.progress_key());
+}
+
+#[cfg(test)]
+#[test]
+fn compact_analysis_summary_exposes_scope_and_counts_without_output() {
+    let spec = json!({"job_id":Uuid::new_v4(),"project_id":"p","folder":"/Boot"});
+    let record = Record {
+        project_spec: Some(serde_json::from_value(spec).unwrap()),
+        project_progress: Some(Progress {
+            total: 7,
+            verified: 3,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let summary = record.summary();
+
+    assert_eq!(summary["folder"], "/Boot");
+    assert_eq!(summary["verified"], 3);
+    assert_eq!(summary["total"], 7);
+    assert!(summary.get("project_spec").is_none());
+    assert!(summary.get("output").is_none());
 }

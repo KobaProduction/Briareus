@@ -219,6 +219,36 @@ fn unfinished_expected_deployment_not_accepted() {
         "runtime_identity_unverified"
     ));
 }
+fn runtime_revision(revision: Value, id: &str) -> Value {
+    let path = "services/hands/serena/src/main.rs";
+    let mut s = snapshot();
+    s["histories"][HAND] = history(true, "finished");
+    s["runtimes"][HAND] = json!({
+        "window_verified":true,
+        "before":[{"container_id":"c","image_id":"i"}],
+        "after":[{"container_id":id,"image_id":"i","revision":revision}]
+    });
+    let r = run(s, changes(&[path], &[path]));
+    row(&r, HAND).clone()
+}
+
+#[test]
+fn finished_webhook_alone_cannot_attest_to_running_revision() {
+    for id in ["c", "replacement"] {
+        let absent = runtime_revision(Value::Null, id);
+        assert!(includes(
+            &absent,
+            "unverified",
+            "expected_runtime_revision_unverified"
+        ));
+        let wrong = runtime_revision(json!("a".repeat(40)), id);
+        assert!(includes(&wrong, "errors", "unexpected_runtime_revision"));
+        let correct = runtime_revision(json!(HEAD), id);
+        assert_eq!(correct["errors"], json!([]));
+        assert_eq!(correct["unverified"], json!([]));
+    }
+}
+
 #[test]
 fn verified_runtime_identity_and_unaffected_changes() {
     let mut s = snapshot();

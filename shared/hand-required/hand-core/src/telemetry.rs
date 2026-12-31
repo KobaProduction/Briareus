@@ -14,6 +14,7 @@ use std::{
 };
 
 mod outcome;
+mod propagation;
 pub use outcome::{DiagnosticPolicy, ToolOutcome};
 
 // A task-local parent is retained across async awaits without attaching an
@@ -355,7 +356,8 @@ impl Telemetry {
         self.record_outcome_core(call, DiagnosticPolicy::FailuresOnly, failure_detail);
     }
 
-    fn record_outcome_core(
+    /// Only catalog-validated operation names and static failure labels are allowed.
+    pub fn record_outcome_core(
         &self,
         call: ToolOutcome<'_>,
         policy: DiagnosticPolicy,

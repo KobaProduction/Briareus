@@ -3,7 +3,7 @@
 This is a reusable Rust library, not a new service or a separate database.
 Provider Hands use the node's shared PostgreSQL database with distinct schemas:
 `waylane_hand`, `coolify_hand`, `github_hand`, `gitlab_hand`, `grafana_hand` and `signoz_hand`.
-A closed `ProviderHand` identity selects the schema and private endpoint.
+A trusted `ProviderHand` identity selects the schema and private endpoint.
 Grafana's tool-policy tables remain a separate Hand-owned policy concern.
 
 The `briareus-provider-accounts` crate contains typed account metadata,
@@ -16,8 +16,31 @@ The PostgreSQL `owner_accounts` table and private HTTP
 `/internal/owner-accounts/v1` prefix are current storage/wire contracts.
 Rust package and symbol names do not change those contracts.
 
+## Adding a provider
+
+Implement `AccountAdapter` in the Hand. Define its stable provider ID, accepted public fields, allowed authentication methods, relative verification path and response checks. The [GitHub adapter](../../services/hands/svc/github/src/accounts.rs) distinguishes user tokens and GitHub Apps. The [WayLane adapter](../../services/hands/infrastructure/waylane/src/accounts/adapter.rs) checks the API key's administrator response. Neither adapter receives the raw credential. Keep additional settings, permissions and migrations in the owning Hand.
+
+For a new Hand, register a static adapter in trusted startup code. The provider ID `fixture-cloud` determines both the schema and the private host.
+
+```rust
+let owner = ProviderHand::register(
+    &FixtureCloud,
+    "ext_fixture_cloud_hand",
+    "fixture-cloud-mcp-hand",
+)?;
+let store = ProviderAccountStore::from_env(owner).await?;
+let router = provider_accounts_router(store, service_token)?;
+```
+
+See the [executable fixture](../../tests/fixtures/provider-extension/mod.rs) for tenant validation and revision checks. Use only a private listener. Discovery grants no account-management privileges. Changes to shared code require a reusable need and an explicit list of affected consumers from the [build audit](../../docs/operations/build-and-watch-paths.md).
+
+The optional public `settings` object accepts at most 8 KiB. It is rejected by default. Implement `valid_settings` using `typed_settings::<OwnerSettings>()` and an explicitly public `#[serde(deny_unknown_fields)]` type. Never include a key, credential or device identifier requiring encryption. A change to these settings requires a new credential. Opt into `verify_on_write` to validate a supplied credential before upsert.
+
+Return an append-only slice of static SQL from `migrations`. The library applies it in the owner schema under a PostgreSQL initialization lock, with a checksum per revision. A modified migration, downgrade or failed statement stops startup. Keep migrations transaction-safe. For owner policy data, mount private routes using `provider_accounts_router_with_routes`. Use `begin_policy` to lock the current account and `seal_policy`/`open_policy` to bind encrypted snapshots to its revision.
+
 ## Storage and authority
 
+- `from_env` initializes only an absent schema for registered extensions and WayLane under a transaction lock. Existing staged accounts stay inactive. GitHub keeps its current schema and uses `from_adapter` to bind its verification policy.
 - `ProviderAccountStore::new` opens the exact Hand schema for runtime use; it
   does not create, silently adopt or reset missing state.
 - `ProviderAccountStore::prepare_empty` is an explicit schema-provisioning or
@@ -58,6 +81,7 @@ Prefix: `/internal/owner-accounts/v1`.
 | GET | `/accounts` | Active public account metadata |
 | PUT | `/accounts/{id}` | Revision-checked create/update |
 | POST | `/accounts/{id}/revoke` | Revision-checked durable revocation |
+| POST | `/verify-candidate` | Verify a supplied credential on the owning Hand without persisting it |
 | POST | `/accounts/{id}/verify` | Bounded provider verification result |
 | GET/PUT | `/git-policy` | GitHub/GitLab Hand-owned mutation policy |
 | GET/PUT | `/signoz-policy` | SigNoz Hand-owned alert-mutation policy |

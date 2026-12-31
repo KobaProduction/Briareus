@@ -77,7 +77,7 @@ async fn verify_changes(ws: &mut FixtureSocket) {
     );
 }
 
-use super::super::editor_live::{BOOT, MAIN, endpoint, project, write};
+use super::super::editor_live::{BOOT, MAIN, endpoint, project, release, write};
 
 async fn live_project(f: &Fixture) -> String {
     let path = project(f).await;
@@ -149,7 +149,7 @@ async fn project_statistics_live_edit_refreshes_one_module() {
     let event = receive_change(&mut ws).await;
     verify_delta(&f, &project, &before, &event).await;
     sub.abort();
-    write(&f, &format!("{project}/release"), json!({})).await;
+    release(&f, &project).await;
     f.db.close().await;
 }
 

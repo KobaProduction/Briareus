@@ -1,7 +1,7 @@
 //! One composition-level reader for the existing V1 process configuration.
 use std::{env, net::SocketAddr, time::Duration};
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
@@ -28,10 +28,11 @@ fn enabled(name: &str, default: bool) -> anyhow::Result<bool> {
 }
 
 fn service_identity() -> anyhow::Result<ServiceIdentity> {
-    briareus_service_catalog::builtin_services()?
-        .into_iter()
-        .find(|service| service.id == "skills-manager")
-        .context("Skills Manager is absent from the V1 catalog")
+    Ok(briareus_hand_core::ServiceIdentity::new(
+        "skills-manager",
+        "Skills Manager",
+        "knowledge",
+    )?)
 }
 
 fn service_token() -> anyhow::Result<String> {

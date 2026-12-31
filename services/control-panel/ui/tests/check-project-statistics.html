@@ -12,47 +12,187 @@ async function until(check, reason) {
   throw Error(reason)
 }
 function button(label, root=doc()) {
-  const match = [...root.querySelectorAll("button")].find(b=>b.textContent.trim()===label)
+  const match = [...root.querySelectorAll("button")].find(b=>b.textContent.trim()===label || b.getAttribute("aria-label")===label)
   assert(match && !match.disabled, "Expected button " + label)
   return match
+}
+const projectRow = name => [...doc().querySelectorAll('[role="row"][tabindex="0"]')].find(row => row.querySelector('[role="cell"]')?.textContent.trim() === name)
+async function openStats() {
+  const row = projectRow("Fixture project")
+  assert(row && !row.innerText.includes("/test") && !text().includes("Statistics"), "Project list shows internals")
+  row.querySelector('[role="cell"] span span').click()
+  const section = () => doc().querySelector("section.scroll-mt-20")
+  await until(()=>section()?.querySelector('button[aria-pressed="true"]:enabled')?.textContent.trim() === "Editor", "Project click did not open the editor")
+  button("Statistics", section()).click()
 }
 async function check(view) {
   frame.src = "/tests/terminal-ghidra-598.fixture.html?view=" + view
   await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
   await until(()=>text().includes("Fixture project"), "Failed to load " + view)
-  button("Statistics").click()
+  await openStats()
   await until(()=>text().includes("program_0.elf"),"Missing module rows")
   const panel = doc().querySelector('section[aria-label="Function coverage"]')
-  assert(panel && text().includes("36 / 120") && text().includes("Into project — 7"),"Missing summary")
+  assert(panel && text().includes("36 / 120"),"Missing summary")
+  const modal = () => doc().querySelector('[role="dialog"][data-state="open"]')
+  const closeModal = async () => {
+    modal().querySelector('[data-slot="dialog-close"]').click()
+    await until(()=>!doc().querySelector('[role="dialog"]'),"Dialog did not close")
+  }
+  assert(!/Program documentation|SHA-256|fixture_version|Into project|Function coverage/.test(text()),"Technical details in summary")
+  assert(["Strong hypotheses","Hypotheses","Traced"].every(label => panel.innerText.includes(label)), "Missing confidence counts")
+  button("Entry points",panel).focus()
+  await until(()=>doc().querySelector('[role="tooltip"]')?.textContent.includes("external entry"),"Missing entry hint")
+  button("Entry points",panel).blur()
+  await until(()=>!doc().querySelector('[role="tooltip"]'),"Hint stuck")
+  button("Forwarders",panel).click()
+  await until(()=>doc().querySelector('[role="tooltip"]')?.textContent.includes("Thunks"),"Missing forwarder hint")
+  button("Forwarders",panel).click()
+  button("Details",panel).click()
+  await until(()=>modal()?.innerText.includes("Into project — 7"),"Missing project details")
+  assert(!text().includes("fixture_version"),"Raw snapshot hash")
+  await closeModal()
+  panel.querySelector('button[title="/Boot/program_0.elf"]').click()
+  await until(()=>modal()?.innerText.includes("Strong hypotheses"),"Missing module evidence")
+  assert(modal().innerText.includes("program_0.elf") && !modal().innerText.includes("Into project"),"Mixed project and module")
+  await closeModal()
   button("Refresh",panel).click()
   await until(()=>text().includes("48 / 120"),"Stale progress")
   assert(text().includes("+12"),"Missing change since previous snapshot")
+  button("History",panel).click()
+  await until(()=>modal()?.innerText.includes("Recent saves") && modal().innerText.includes("+1"), "Missing history")
+  assert(modal().innerText.includes("Hypotheses") && modal().innerText.includes("/Boot/program_0.elf"), "Missing change details")
+  await closeModal()
   frame.contentWindow.terminalGhidraFixture.invalidSnapshot=true
   button("Refresh",panel).click()
   await until(()=>text().includes("Refresh failed.") && text().includes("48 / 120"),"Missing safe stale snapshot")
-  frame.contentWindow.terminalGhidraFixture.invalidSnapshot=false
-  button("Evidence",panel).click()
-  await until(()=>panel.textContent.includes("Strong hypotheses"),"Missing evidence")
   const search = panel.querySelector('input[type="search"]')
   search.value="program_11"
   search.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}))
-  await until(()=>text().includes("program_11.elf") && !text().includes("program_0.elf"),"Module filtering failed")
+  await until(()=>panel.querySelector('button[title="/Boot/program_11.elf"]') && !panel.querySelector('button[title="/Boot/program_0.elf"]'),"Module filtering failed")
   frame.contentWindow.terminalGhidraFixture.setLocale("ru")
-  await until(()=>text().includes("Покрытие функций"),"Missing localized title")
+  await until(()=>panel.getAttribute("aria-label")==="Покрытие функций","Missing localized title")
+  await until(()=>panel.innerText.includes("Все записи") && !panel.innerText.includes("All records"), "Stale filter language")
   for(const width of [320,390,768,1280]){
     frame.style.width=width+"px"
     await until(()=>frame.contentWindow.innerWidth===width,"Resize failed")
     assert(doc().documentElement.scrollWidth<=width+1,"Viewport overflow "+width)
   }
-  panel.querySelector('input[type="checkbox"]').click()
-  await until(()=>!text().includes("program_11.elf"),"Old scope still displayed")
-  button("Рассчитать статистику",panel).click()
-  await until(()=>text().includes("20 / 100"),"Did not recompute without duplicates")
+  button("Фильтры",panel).click()
+  await until(()=>modal()?.querySelector("textarea"),"No exclusions field")
+  const editPaths = () => {
+    const input=modal().querySelector("textarea")
+    input.value="/Boot/program_10.elf\n/Boot/program_11.elf"
+    input.dispatchEvent(new frame.contentWindow.Event("input",{bubbles:true}))
+  }
+  editPaths()
+  await closeModal()
+  assert(text().includes("program_11.elf"),"Dismissed filters changed the scope")
+  button("Фильтры",panel).click()
+  await until(()=>modal()?.querySelector("textarea"),"No filters dialog")
+  assert(!modal().querySelector("textarea").value,"Cancelled changes retained")
+  editPaths()
+  frame.contentWindow.terminalGhidraFixture.invalidSnapshot=false
+  button("Применить",modal()).click()
+  await until(()=>text().includes("20 / 100") && !text().includes("program_11.elf"),"Did not apply path exclusions")
+  const bootVisible = () => [...doc().querySelectorAll('button')].some(b=>b.textContent.trim()==="Папка: Boot" && b.getClientRects().length)
+  assert(!bootVisible(), "Statistics mixed with editor")
+  button("Редактор").click()
+  await until(()=>!text().includes("Покрытие функций") && bootVisible(),"Missing separate editor")
   button("Папка: Boot").click()
-  await until(()=>panel.textContent.includes("/Boot") && !text().includes("20 / 100"),"Stale folder totals")
-  button("Рассчитать статистику",panel).click()
-  await until(()=>text().includes("30 / 100"),"Folder calculation failed")
+  await until(()=>doc().querySelector('div[title="/Boot"] [aria-current="page"]')?.textContent.trim()==="Boot","Folder did not change")
+  button("Статистика", doc().querySelector('section.scroll-mt-20')).click()
+  await until(()=>panel.innerText.includes("30 / 100"),"Missing project totals")
+  button("Фильтры",panel).click()
+  await until(()=>modal()?.innerText.includes("Только папка /Boot"),"Missing folder scope")
+  const folder = modal().querySelector('input[type="checkbox"]')
+  assert(!folder.checked && frame.contentWindow.lastStatisticsTree === "/", "Folder silently narrowed project totals")
+  folder.click()
+  button("Применить",modal()).click()
+  await until(()=>frame.contentWindow.lastStatisticsTree === "/Boot" && text().includes("40 / 100") && text().includes("40 / 120"),"Folder calculation failed")
   result.textContent += "\nPASS "+view
+}
+async function projectAction(label, root=doc().querySelector("section.scroll-mt-20")) {
+  const trigger = root?.querySelector('button[aria-haspopup="menu"]')
+  assert(trigger && !trigger.disabled, "Missing project menu")
+  trigger.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))
+  const item = () => [...doc().querySelectorAll('[role="menuitem"]')].find(el=>el.textContent.trim()===label)
+  await until(() => item(), "Missing project action " + label)
+  assert(!item().hasAttribute("data-disabled"), "Disabled project action " + label)
+  item().click()
+}
+async function checkRecent() {
+  frame.style.width="1280px"
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=ghidra&recent"
+  await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
+  await until(() => frame.contentWindow.terminalGhidraFixture, "Project browser not mounted")
+  await until(() => text().includes("1–10 / 12") && text().includes("Recent-9"), "Incorrect default project page size")
+  assert(!text().includes("Recent-10"), "Second page visible on first")
+  const fixture = frame.contentWindow.terminalGhidraFixture
+  fixture.queueOffline = true
+  const rowMenu = projectRow("Recent-0").querySelector('button[aria-haspopup="menu"]')
+  assert(!text().includes("Background jobs") && rowMenu && !rowMenu.textContent.trim(), "Expected an icon-only menu")
+  assert(rowMenu.offsetWidth === rowMenu.offsetHeight && rowMenu.offsetWidth <= 36, "List menu overflows")
+  fixture.stall = true
+  projectRow("Recent-0").click()
+  await until(() => fixture.programReads === 1, "Project inspection did not start")
+  await projectAction("Release",projectRow("Recent-0"))
+  await until(()=>fixture.aborted && fixture.releases[0]==="recent-0" && text().includes("The project is busy"),"Release blocked by hanging editor")
+  assert(!doc().querySelector("section.scroll-mt-20"),"Late inspection reopened the editor")
+  await projectAction("Restart project",projectRow("Recent-0"))
+  await until(()=>text().includes("Restart worker 0") && text().includes("reopen"),"Missing project restart warning")
+  button("Confirm").click()
+  await until(()=>fixture.restarts.length === 1 && !doc().querySelector('[role="alertdialog"]'),"Restart failed from list")
+  assert(fixture.programReads===1 && !doc().querySelector("section.scroll-mt-20"),"Restart required editor access")
+  fixture.stall = false
+  await projectAction("Open",projectRow("Recent-0"))
+  const section = () => doc().querySelector("section.scroll-mt-20")
+  await until(() => section()?.querySelector("h2")?.textContent === "Recent-0", "Project not opened")
+  await projectAction("Restart worker")
+  await until(()=>text().includes("Restart worker 0"),"Missing restart warning")
+  button("Confirm").click()
+  await until(()=>doc().querySelector('[role="alertdialog"] [role="alert"]'),"Reassignment was not blocked")
+  assert(fixture.restarts.length===1,"Restarted a different project")
+  button("Close", doc().querySelector('[role="alertdialog"]')).click()
+  await until(()=>!doc().querySelector('[role="alertdialog"]'),"Restart warning remained open")
+  await projectAction("Background jobs")
+  const dialog = () => doc().querySelector('[role="dialog"]')
+  await until(()=>text().includes("Unable to load background jobs."), "Initial failure reported stale rows")
+  assert(text().includes("Background jobs · Recent-0"), "Missing project name")
+  fixture.queueOffline = false
+  button("Retry",dialog()).click()
+  await until(()=>text().includes("sample-0.elf") && !text().includes("Unable to load"),"Job list retry failed")
+  button("Start analysis",dialog()).click()
+  await until(()=>dialog()?.innerText.includes("Boot"),"Folder picker did not load")
+  frame.style.width="390px"
+  button("Boot",dialog()).click()
+  await until(()=>dialog()?.innerText.includes("/Boot") && dialog().querySelector("button:enabled[aria-label]"),"Missing folder")
+  await until(()=>Array.from(dialog().querySelectorAll('button:enabled')).some(b=>b.textContent.trim()==="Analyze folder"),"Folder disabled")
+  button("Go up one level",dialog()).click()
+  await until(()=>Array.from(dialog().querySelectorAll('button:enabled')).some(b=>b.textContent.trim()==="Analyze entire project"),"Missing root")
+  button("Analyze entire project",dialog())
+  button("Boot",dialog()).click()
+  await until(()=>Array.from(dialog().querySelectorAll('button:enabled')).some(b=>b.textContent.trim()==="Analyze folder"),"Folder disabled")
+  const launch = button("Analyze folder",dialog())
+  launch.click(); launch.click()
+  await until(()=>dialog()?.innerText.includes("Verified 1 of 3"),"Missing active analysis")
+  assert(fixture.started.length===1 && fixture.started[0].folder==="/Boot" && fixture.started[0].id==="recent-0", "Invalid analysis submission")
+  assert(dialog().scrollWidth <= dialog().clientWidth + 2, "Jobs overflow on mobile")
+  dialog().querySelector('[data-slot="dialog-close"]').click()
+  await until(()=>!dialog(),"Jobs did not close")
+  frame.style.width="1280px"
+  await projectAction("Release")
+  await until(() => text().includes("The project is busy"), "Missing release conflict")
+  assert(!text().includes("provider request failed"), "Raw provider error shown")
+  button("Projects",section()).click()
+  await until(()=>projectRow("Recent-0"),"Missing project row")
+  doc().querySelector('button[aria-label="Next page"]').click()
+  await until(() => text().includes("11–12 / 12") && text().includes("Recent-10"), "Missing second project page")
+  assert(!doc().querySelector("section.scroll-mt-20"),"Release opened a project")
+  const row = projectRow("Recent-10")
+  row.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown",{key:"Enter",bubbles:true}))
+  await until(()=>doc().querySelector("section.scroll-mt-20 h2")?.textContent === "Recent-10", "Enter did not open closed project")
+  assert(frame.contentWindow.openedProject === "recent-10","Closed project was only inspected")
+  result.textContent += "\nPASS project pagination and busy release"
 }
 async function checkPrograms() {
   frame.style.width="1280px"
@@ -62,8 +202,11 @@ async function checkPrograms() {
   const fixture = frame.contentWindow.terminalGhidraFixture
   const enabled = label => [...doc().querySelectorAll("button:enabled")].some(b=>b.textContent.trim()===label)
   const actions = [...doc().querySelectorAll("button")].map(b=>b.textContent.trim())
-  assert(actions.filter(label=>label==="Statistics").length===2 && !actions.includes("Open"),"Incorrect busy actions")
-  button("Statistics").click()
+  assert(!actions.includes("Statistics") && !actions.includes("Release") && !actions.includes("Open") && doc().querySelectorAll('button[aria-haspopup="menu"][aria-label^="Actions ·"]').length >= 2,"Incorrect busy actions")
+  await openStats()
+  await until(()=>text().includes("36 / 120"),"Missing statistics")
+  assert(!text().includes("Open program"),"Statistics opened editor")
+  button("Editor").click()
   await until(()=>text().includes("Files"),"Missing program browser")
   button("Files").click()
   await until(()=>text().includes("Open program"),"Missing program file")
@@ -72,16 +215,19 @@ async function checkPrograms() {
   await until(() => enabled("Save program"), "Program identity not loaded")
   button("Save program").click()
   await until(()=>fixture.selectedSave==="/B/same.elf","Save targeted the wrong module")
+  await until(() => enabled("Statistics") && text().includes("Waiting for autosave"), "Editor remained locked after queuing save")
   const reads=fixture.programReads
   fixture.partialPrograms=true
-  button("Refresh",doc().querySelector('section[aria-label="Function coverage"]')).click()
+  button("Statistics", doc().querySelector('section.scroll-mt-20')).click()
   await until(()=>text().includes("48 / 120"),"Statistics did not refresh")
   assert(reads===fixture.programReads,"Statistics refreshed the whole project")
+  button("Editor").click()
+  await until(()=>!doc().querySelector('section[aria-label="Function coverage"]')?.getClientRects().length, "Editor mixed with statistics")
   button("Files").click()
   await until(()=>text().includes("Boot"),"Missing folder")
   button("Folder: Boot").click()
   await until(()=>text().includes("Unable to read active programs"),"Missing program warning")
-  button("Release", doc().querySelector('section.scroll-mt-20')).click()
+  await projectAction("Release")
   await until(()=>text().includes("Discard unsaved Ghidra"),"Lost pending save")
   button("Cancel").click()
   fixture.pending=false
@@ -106,7 +252,7 @@ async function checkPartial() {
   await until(() => text().includes("Fixture project"), "No partial-read project")
   const fixture = frame.contentWindow.liveStatisticsFixture
   fixture.busy = true
-  button("Statistics").click()
+  await openStats()
   await until(() => text().includes("Incomplete snapshot."), "Initial partial response was hidden")
   fixture.busy = false
   await until(() => text().includes("36 / 120"), "Initial partial read did not recover")
@@ -143,6 +289,62 @@ async function checkPartial() {
   await until(() => text().includes("This session +6"), "Recovery used the wrong baseline")
   result.textContent += "\nPASS incomplete snapshots and progress recovery"
 }
+async function checkRecovery() {
+  frame.style.width="1200px"
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=ghidra&recovery"
+  await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
+  await until(() => projectRow("First"), "Missing projects")
+  const f = frame.contentWindow.terminalGhidraFixture
+  projectRow("First").click()
+  await until(() => f.held && text().includes("Stop waiting"), "Opening not visible")
+  assert(!projectRow("Second").querySelector("button").disabled,"Unrelated menu locked")
+  projectRow("Second").click()
+  await until(() => text().includes("Worker busy"), "Busy folder appears empty")
+  f.phase="active"
+  frame.contentWindow.dispatchEvent(new frame.contentWindow.Event("focus"))
+  const file=()=>doc().querySelector('button[title="/sample.elf"]')
+  await until(file,"Busy project failed to recover")
+  f.releaseOpen()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  assert(doc().querySelector("section.scroll-mt-20 h2").textContent==="Second","Late open stole focus")
+  f.failedFolder=true
+  doc().querySelector('button[title="/Boot"]').click()
+  await until(()=>text().includes("Retry"),"Folder error lacks retry")
+  f.failedFolder=false
+  button("Retry").click()
+  await until(()=>file() && !text().includes("Retry"),"Retry did not restore files")
+  const reads=f.programReads
+  file().click()
+  await until(()=>f.stall && f.programReads>reads,"Follow-up read missing")
+  button("Projects").click()
+  await until(()=>f.aborted && !doc().querySelector("section.scroll-mt-20"),"Hanging file read trapped editor")
+  result.textContent += "\nPASS isolated opens, busy recovery, folder retry and cancelled read"
+}
+async function checkSettings() {
+  frame.src = "/tests/terminal-ghidra-598.fixture.html?view=settings"
+  await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
+  const toggle = () => doc().querySelector('[role=switch][aria-label*="Match worker count"]')
+  await until(toggle, "Auto limit control missing")
+  const fixture = frame.contentWindow.terminalGhidraFixture
+  assert(toggle().getAttribute("aria-checked")==="true","Automatic mode not restored")
+  toggle().click()
+  doc().querySelector("#gh-autosave").click()
+  fixture.failSave = true
+  await until(() => toggle().getAttribute("aria-checked")==="false","Manual limit not selected")
+  button("Save").click()
+  await until(() => text().includes("Review your entries"), "Conflict was not announced")
+  fixture.failSave = false
+  button("Retry").click()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  await until(() => fixture.lastSaved?.policy?.max_open_projects===2 && !doc().querySelector("form [role=alert]") && !toggle().matches(":disabled"), "Explicit limit equal to pool size lost")
+  assert(fixture.lastSaved.policy.autosave_enabled && fixture.saves===2, "Save retry lost draft")
+  toggle().click()
+  await until(() => toggle().getAttribute("aria-checked")==="true","Cannot return to automatic limit")
+  button("Save").click()
+  await until(() => fixture.lastSaved?.policy?.max_open_projects===0, "Automatic limit was not sent")
+  result.textContent += "\nPASS policy conflict and automatic limit"
+}
+
 async function checkLive(view) {
   frame.style.width = "1280px"
   frame.src = "/tests/terminal-ghidra-598.fixture.html?view=" + view + "&live"
@@ -150,8 +352,8 @@ async function checkLive(view) {
   await until(() => text().includes("Fixture project"), "No live project")
   const fixture = frame.contentWindow.liveStatisticsFixture
   const initial = fixture.listeners
-  button("Statistics").click()
-  await until(() => text().includes("36 / 120") && text().includes("Live updates"), "Missing live subscription")
+  await openStats()
+  await until(() => text().includes("36 / 120") && doc().querySelector('button[aria-label="Refresh"][title*="Live updates"]'), "Missing live subscription")
   const panel = doc().querySelector('section[aria-label="Function coverage"]')
   const search = panel.querySelector('input[type="search"]')
   search.value = "/Boot/program_"
@@ -188,7 +390,7 @@ async function checkLive(view) {
   fixture.availability(false)
   fixture.hold=false
   fixture.finish()
-  await until(() => text().includes("Live updates unavailable") && text().includes("+1"), "Stale HTTP overwrote WS state")
+  await until(() => panel.innerText.includes("Live updates unavailable") && panel.querySelector("time[datetime]") && text().includes("+1"), "Stale HTTP overwrote WS state")
   fixture.covered[10] -= 2
   fixture.availability(true)
   await until(() => text().includes("38 / 120"), "No full sync on reconnect")
@@ -213,7 +415,12 @@ async function checkLive(view) {
   result.textContent += "\nPASS live updates " + view
 }
 try {
-  if (new URLSearchParams(location.search).has("partial")) {
+  if (new URLSearchParams(location.search).has("recovery")) {
+    await checkRecovery()
+  } else if (new URLSearchParams(location.search).has("recent")) {
+    await checkRecent()
+    await checkSettings()
+  } else if (new URLSearchParams(location.search).has("partial")) {
     await checkPartial()
   } else if (new URLSearchParams(location.search).has("live")) {
     await checkLive("ghidra")

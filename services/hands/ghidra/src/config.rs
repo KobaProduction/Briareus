@@ -1,7 +1,6 @@
 //! One composition-level reader for the existing V1 process configuration.
 use std::{env, net::SocketAddr, time::Duration};
 
-use anyhow::Context;
 use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
@@ -43,10 +42,9 @@ fn csv(name: &str) -> Vec<String> {
 }
 
 fn selected_identity() -> anyhow::Result<ServiceIdentity> {
-    briareus_service_catalog::builtin_services()?
-        .into_iter()
-        .find(|service| service.id == "ghidra")
-        .context("Ghidra is absent from the V1 catalog")
+    Ok(briareus_hand_core::ServiceIdentity::new(
+        "ghidra", "Ghidra", "analysis",
+    )?)
 }
 
 fn private_http(identity: &ServiceIdentity) -> PrivateMcpSettings {

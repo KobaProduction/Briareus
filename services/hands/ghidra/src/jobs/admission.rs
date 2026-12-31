@@ -230,11 +230,24 @@ impl Jobs {
         args: ProjectAnalysisJob,
         transfers: Option<crate::transfer::Transfers>,
     ) -> Result<Value, EngineError> {
+        self.start_analysis_in_session(pool, args, transfers, None)
+            .await
+    }
+
+    pub(crate) async fn start_analysis_in_session(
+        &self,
+        pool: &ProjectPool,
+        args: ProjectAnalysisJob,
+        transfers: Option<crate::transfer::Transfers>,
+        generation: Option<String>,
+    ) -> Result<Value, EngineError> {
         let id = validate_analysis_request(&args, transfers.is_some())?;
         let mut work = analysis_work(&args, id, transfers);
         if let Some(existing) = self.saved_analysis(&mut work, &args)? {
             return Ok(existing);
         }
+        work.expected_generation = generation;
+        work.check_session(pool)?;
         if args.dependency_job_id.is_some() && work.dependency_selection.is_none() {
             work.dependency_selection = Some(self.resolve_dependency_selection(&args)?);
         }

@@ -2,7 +2,6 @@
 use std::{env, net::SocketAddr, time::Duration};
 
 use crate::vocabulary::VocabularyMode;
-use anyhow::Context;
 use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
@@ -31,10 +30,11 @@ fn enabled(name: &str, default: bool) -> anyhow::Result<bool> {
 }
 
 fn analyzer_identity() -> anyhow::Result<ServiceIdentity> {
-    briareus_service_catalog::builtin_services()?
-        .into_iter()
-        .find(|service| service.id == "analysis-g")
-        .context("Analyzer-G is absent from the V1 catalog")
+    Ok(briareus_hand_core::ServiceIdentity::new(
+        "analysis-g",
+        "Analyzer-G",
+        "analysis",
+    )?)
 }
 
 fn private_http_settings(identity: &ServiceIdentity) -> PrivateMcpSettings {

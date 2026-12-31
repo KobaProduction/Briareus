@@ -71,17 +71,16 @@ describe("shared admin accessibility contract (#598)", () => {
     expect(en.browser.addressBar).toBeTruthy()
   })
 
-  test("Ghidra worker actions remain in Settings with guarded controls", () => {
-    const source = template("pages/services/analysis/ghidra/GhidraWorkers.vue")
-    const buttons = elements(source, "Button")
-    expect(buttons).toHaveLength(2)
-    const restart = buttons.find(button => boundValue(button, "aria-label")?.includes("ghPolicy.restartLabel"))
-    expect(restart).toBeTruthy()
-    expect(boundValue(restart!, "disabled")).toBe("ghidraBusy !== null || blocked(worker)")
-    expect(source).toContain('@click="restart(worker)"')
-    expect(source).toContain('@click="reload"')
+  test("Ghidra worker actions are scoped to the current project", () => {
+    const source = template("pages/services/analysis/ghidra/ProjectActions.vue")
+    const trigger = elements(source, "Button")[0]!
+    expect(boundValue(trigger, "aria-label")).toContain("ghPolicy.more")
+    expect(boundValue(trigger, "disabled")).toBe("disabled")
+    const restart = elements(source, "DropdownMenuItem").find(item => boundValue(item, "disabled")?.includes("recoverable"))
+    expect(boundValue(restart!, "disabled")).toBe("!recoverable || disabled")
     const settings = template("pages/services/analysis/ghidra/GhidraSettings.vue")
-    expect(elements(settings, "GhidraWorkers")).toHaveLength(1)
+    expect(elements(settings, "ProjectActions")).toHaveLength(0)
+    expect(elements(template("pages/services/analysis/ghidra/GhidraProjects.vue"), "ProjectActions")).toHaveLength(2)
   })
 
   test("native file picker announces the action, without changing upload API", () => {

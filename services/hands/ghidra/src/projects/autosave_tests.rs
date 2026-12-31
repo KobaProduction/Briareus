@@ -176,6 +176,159 @@ async fn worker_stays_enabled_when_pending_save_fails() {
 }
 
 #[tokio::test]
+async fn explicit_save_refusal_before_release_keeps_usable_session() {
+    let app = routes().route(
+        "/close_project",
+        post(|| async {
+            Json(json!({"error":"Project remains open: program save failed: private_fixture"}))
+        }),
+    );
+    let (url, server) = fixture(app).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let failure = pool.release_after_calls(&id).await.unwrap_err();
+    assert!(matches!(failure, EngineError::Rejected(_)));
+    assert!(!failure.to_string().contains("private_fixture"));
+    assert!(pool.lease(&id).await.is_ok());
+    server.abort();
+}
+
+#[tokio::test]
+async fn busy_restart_waits_without_holding_the_allocation_lock() {
+    let (url, server) = fixture(routes()).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let worker = &pool.workers[0];
+    let lease = pool.lease(&id).await.unwrap();
+    let before = worker.assignment_token("busy");
+    let mut lock = std::pin::pin!(worker.restart_slot(true));
+    tokio::select! {
+        _ = &mut lock => panic!("interrupted an active command"),
+        _ = tokio::time::sleep(Duration::from_millis(10))=>{}
+    }
+    assert!(pool.lifecycle().is_ok());
+    drop(lease);
+    assert!(lock.await.is_ok());
+    assert_eq!(before, worker.assignment_token("active"));
+    worker.rebind();
+    assert_ne!(before, worker.assignment_token("active"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn stale_analysis_request_cannot_enter_the_next_session() {
+    let (url, server) = fixture(routes()).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let generation = pool.activity.generation(&id);
+    pool.activity.opened(&id);
+    let root = tempfile::tempdir().unwrap();
+    let jobs = crate::jobs::Jobs::open(root.path(), None, false).unwrap();
+    let spec = json!({"job_id":uuid::Uuid::new_v4(),"project_id":id});
+    let job = serde_json::from_value(spec).unwrap();
+    let result = jobs
+        .start_analysis_in_session(&pool, job, None, generation)
+        .await;
+    assert!(matches!(result, Err(EngineError::CallerRejected(_))));
+    assert!(jobs.reserve_idle_close(&id).unwrap().is_some());
+    server.abort();
+}
+
+async fn queue_analysis(pool: &ProjectPool, jobs: &crate::jobs::Jobs, id: &str) -> String {
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let spec = json!({"job_id":job_id,"project_id":id});
+    let job = serde_json::from_value(spec).unwrap();
+    let generation = pool.activity.generation(id);
+    let accepted = jobs
+        .start_analysis_in_session(pool, job, None, generation)
+        .await
+        .unwrap();
+    assert_eq!(accepted["state"], "accepted");
+    job_id
+}
+
+async fn terminal_job(jobs: &crate::jobs::Jobs, job: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let status = jobs.status(job).unwrap();
+            if status["terminal"] == true {
+                return status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn queued_analysis_checks_the_actual_lease_before_dispatch() {
+    let (url, server) = fixture(routes()).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let jobs = crate::jobs::Jobs::open(root.path(), None, false).unwrap();
+    let slot = pool.workers[0].state.lock().await;
+    let job_id = queue_analysis(&pool, &jobs, &id).await;
+    pool.activity.opened(&id);
+    drop(slot);
+    let status = terminal_job(&jobs, &job_id).await;
+    assert_eq!(status["state"], "failed");
+    assert!(status["started_at_ms"].is_null());
+    server.abort();
+}
+
+async fn assert_release_waits(pool: &ProjectPool, id: &str) {
+    let lease = pool.lease(id).await.unwrap();
+    let mut release = std::pin::pin!(pool.release_after_calls(id));
+    tokio::select! {
+        outcome = &mut release => panic!("released active call: {outcome:?}"),
+        _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+    }
+    assert!(pool.lifecycle().is_ok());
+    assert!(matches!(
+        pool.lease(id).await,
+        Err(EngineError::CallerRejected(_))
+    ));
+    drop(lease);
+    assert_eq!(release.await.unwrap()["closed"], true);
+}
+
+#[tokio::test]
+async fn release_drains_only_current_worker_and_closes_once() {
+    let app = routes().route(
+        "/close_project",
+        post(|| async { Json(json!({"success":true})) }),
+    );
+    let (url, server) = fixture(app).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    assert!(pool.release_checked(&id, Some("stale")).await.is_err());
+    assert_release_waits(&pool, &id).await;
+    assert_eq!(
+        pool.release_after_calls(&id).await.unwrap()["released"],
+        false
+    );
+    assert!(pool.workers[0].releasing.try_lock().is_ok());
+    server.abort();
+}
+
+#[tokio::test]
+async fn release_preserves_project_with_queued_call() {
+    let (url, server) = fixture(routes()).await;
+    let pool = pool(&url).await;
+    let id = activate(&pool).await;
+    let waiting = Waiting::new(&pool.workers[0].queued).unwrap();
+    assert!(matches!(
+        pool.close_project(&id).await,
+        Err(EngineError::CallerRejected(_))
+    ));
+    assert!(pool.routes.lock().await.assignments.contains_key(&id));
+    drop(waiting);
+    server.abort();
+}
+
+#[tokio::test]
 async fn mcp_restart_without_panel_token_requires_queue_and_job_reservation() {
     let (url, server) = fixture(routes()).await;
     let pool = pool(&url).await;

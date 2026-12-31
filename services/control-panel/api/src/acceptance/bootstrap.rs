@@ -107,7 +107,18 @@ async fn serve_fixture_provider(
         "fixture".into(),
         PrivateMcpSettings::from_csv(None, None),
     );
-    serve(app.route("/internal/ghidra/v1/restart", post(restart))).await
+    serve(
+        app.route("/internal/ghidra/v1/assignments", get(assignments))
+            .route("/internal/ghidra/v1/restart", post(restart)),
+    )
+    .await
+}
+
+async fn assignments(headers: HeaderMap) -> Response {
+    if !service_fixture_authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"workers":[{"worker_index":0,"project_id":"ghp_fixture","assignment_token":"current"}]})).into_response()
 }
 
 async fn restart(headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -117,7 +128,7 @@ async fn restart(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     if body != json!({"worker_index":0,"project_id":"ghp_fixture","assignment_token":"current"}) {
         return StatusCode::CONFLICT.into_response();
     }
-    Json(json!({"worker_index":0,"restarted":true})).into_response()
+    Json(json!({"worker_index":0,"restarted":true,"recovered":true,"previous_project_id":"ghp_fixture"})).into_response()
 }
 
 fn fixture_directory() -> (ActiveHands, Directory) {

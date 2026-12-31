@@ -232,6 +232,12 @@ impl Engine {
         Ok(self)
     }
 
+    pub(crate) fn bind_project(&self, id: Option<&str>) {
+        if let Some(fence) = &self.fence {
+            fence.bind_project(id);
+        }
+    }
+
     /// Read-only startup classification; does not clear or replay the journal.
     pub fn pending_diagnostic(&self) -> Result<Option<Value>, EngineError> {
         match &self.fence {
@@ -419,6 +425,9 @@ impl Engine {
             url.query_pairs_mut().extend_pairs(call.query);
         }
         let mut request = self.http.request(call.method, url).timeout(call.timeout);
+        if let Some(parent) = briareus_hand_core::Telemetry::traceparent("ghidra") {
+            request = request.header("traceparent", parent);
+        }
         if let Some(body) = call.body {
             request = request.json(body);
         }

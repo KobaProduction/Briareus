@@ -114,6 +114,7 @@ fn copy_work(
         script: false,
         source: None,
         project_analysis: None,
+        expected_generation: None,
         dependency_selection: None,
         transfers: Some(transfers),
         resume: None,

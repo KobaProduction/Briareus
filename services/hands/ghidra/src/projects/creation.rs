@@ -31,6 +31,7 @@ impl ProjectPool {
         {
             let mut routes = self.routes.lock().await;
             routes.assignments.remove(&target.id);
+            worker.engine.bind_project(None);
             routes.records.remove(&target.id);
             *state = Slot::Idle;
         }
@@ -74,12 +75,14 @@ impl ProjectPool {
         *state = Slot::Active(target.record.clone());
         touch_worker(worker);
         self.activity.opened(&target.id);
+        self.recent.used(&target.id);
         Ok(target.receipt(index))
     }
 
     async fn reserve_create(&self, index: usize, target: &CreateTarget<'_>) {
         let mut routes = self.routes.lock().await;
         self.workers[index].rebind();
+        self.workers[index].engine.bind_project(Some(&target.id));
         routes.assignments.insert(target.id.clone(), index);
         routes
             .records

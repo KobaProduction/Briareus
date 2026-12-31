@@ -1,5 +1,11 @@
 use super::*;
 
+enum OpenAttempt {
+    Unavailable,
+    Missing,
+    Dispatched(Result<Value, EngineError>),
+}
+
 impl ProjectPool {
     pub(super) fn require_worker_enabled(worker: &Worker) -> Result<(), EngineError> {
         if !worker.enabled.load(Ordering::Acquire) {
@@ -21,9 +27,20 @@ impl ProjectPool {
             *state = Slot::Uncertain;
             return Err(error);
         }
-        if let Slot::Active(project) = &*state {
+        self.reuse_active(worker, &state, id, index)
+    }
+
+    fn reuse_active(
+        &self,
+        worker: &Worker,
+        state: &Slot,
+        id: &str,
+        index: usize,
+    ) -> Result<Value, EngineError> {
+        if let Slot::Active(project) = state {
             touch_worker(worker);
             self.activity.touch(id);
+            self.recent.used(id);
             return Ok(session_receipt(id, index, project));
         }
         Err(EngineError::Rejected(
@@ -54,6 +71,7 @@ impl ProjectPool {
     async fn reserve_open(&self, candidate: &OpenCandidate<'_>) {
         let mut routes = self.routes.lock().await;
         candidate.worker.rebind();
+        candidate.worker.engine.bind_project(Some(candidate.id));
         routes
             .assignments
             .insert(candidate.id.into(), candidate.index);
@@ -70,6 +88,7 @@ impl ProjectPool {
     ) -> Result<Value, EngineError> {
         if matches!(error, EngineError::Queue(_)) || Self::native_idle(candidate.worker).await? {
             self.routes.lock().await.assignments.remove(candidate.id);
+            candidate.worker.engine.bind_project(None);
             *state = Slot::Idle;
         }
         Err(error)
@@ -128,6 +147,7 @@ impl ProjectPool {
         *state = Slot::Active(candidate.project.clone());
         touch_worker(candidate.worker);
         self.activity.opened(candidate.id);
+        self.recent.used(candidate.id);
         Ok(session_receipt(
             candidate.id,
             candidate.index,
@@ -140,57 +160,71 @@ impl ProjectPool {
             && worker.enabled.load(Ordering::Acquire)
     }
 
-    async fn inventory_open_target(
+    async fn open_on_worker(&self, id: &str, index: usize, worker: &Worker) -> OpenAttempt {
+        let Ok(mut state) = worker.state.try_lock() else {
+            return OpenAttempt::Unavailable;
+        };
+        if !Self::worker_can_open(worker, &state) {
+            return OpenAttempt::Unavailable;
+        }
+        let Ok(projects) = self.inventory(index, &mut state, "").await else {
+            return OpenAttempt::Unavailable;
+        };
+        self.open_listed(id, index, &mut state, projects).await
+    }
+
+    async fn open_listed(
         &self,
         id: &str,
         index: usize,
         state: &mut Slot,
-    ) -> Option<Project> {
-        let projects = self.inventory(index, state, "").await.ok()?;
-        projects
-            .into_iter()
-            .find(|project| project.id().is_ok_and(|value| value == id))
-    }
-
-    async fn open_on_worker(
-        &self,
-        id: &str,
-        index: usize,
-        worker: &Worker,
-    ) -> Option<Result<Value, EngineError>> {
-        let Ok(mut state) = worker.state.try_lock() else {
-            return None;
-        };
-        if !Self::worker_can_open(worker, &state) {
-            return None;
+        projects: Vec<Project>,
+    ) -> OpenAttempt {
+        let worker = &self.workers[index];
+        for project in projects {
+            let Ok(key) = project.id() else {
+                return OpenAttempt::Unavailable;
+            };
+            if key == id {
+                let candidate = OpenCandidate {
+                    id,
+                    index,
+                    worker,
+                    project,
+                };
+                return OpenAttempt::Dispatched(self.open_candidate(candidate, state).await);
+            }
         }
-        let project = self.inventory_open_target(id, index, &mut state).await?;
-        let candidate = OpenCandidate {
-            id,
-            index,
-            worker,
-            project,
-        };
-        Some(self.open_candidate(candidate, &mut state).await)
+        OpenAttempt::Missing
     }
 
     pub async fn open_project(&self, id: &str) -> Result<Value, EngineError> {
-        let _allocation = self
-            .allocation
-            .try_lock()
-            .map_err(|_| EngineError::CallerRejected("Project routing is busy".into()))?;
+        let _allocation = self.lifecycle()?;
         let existing = self.routes.lock().await.assignments.get(id).copied();
         if let Some(index) = existing {
             return self.existing_project(id, index).await;
         }
         self.check_project_limit().await?;
+        let mut missing = 0;
         for (index, worker) in self.workers.iter().enumerate() {
-            if let Some(result) = self.open_on_worker(id, index, worker).await {
-                return result;
+            match self.open_on_worker(id, index, worker).await {
+                OpenAttempt::Dispatched(result) => return result,
+                OpenAttempt::Unavailable => {}
+                OpenAttempt::Missing => missing += 1,
             }
         }
-        Err(EngineError::Rejected(
+        Err(self.unavailable_project(missing))
+    }
+
+    fn unavailable_project(&self, missing: usize) -> EngineError {
+        // A partial inventory cannot prove that a project disappeared.
+        if missing > 0 && missing == self.workers.len() {
+            return EngineError::CallerRejected(
+                "Unknown project_id; call list_projects to refresh the project list".into(),
+            );
+        }
+        EngineError::Rejected(
             "No idle eligible worker could open this project; call list_projects and inspect workers[].error_code, recovery_required, and pending_operation. Do not retry an unresolved native operation.".into(),
-        ))
+        )
     }
 }

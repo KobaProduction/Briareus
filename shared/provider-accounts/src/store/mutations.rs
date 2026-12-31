@@ -77,13 +77,32 @@ impl ProviderAccountStore {
         .map_err(write_error)
     }
 
+    async fn verify_supplied_secret(
+        &self,
+        input: &AccountMutation,
+    ) -> Result<(), ProviderAccountError> {
+        input.validate(self.owner)?;
+        if let Some(credential) = input.credential.as_ref()
+            && self
+                .adapter
+                .is_some_and(|adapter| adapter.verify_on_write())
+        {
+            self.verify_candidate(ImportAccount {
+                public: input.public.clone(),
+                credential: credential.clone(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// The post-cutover administrative upsert. ProviderHand-local CAS protects
     /// immutable account identity, revisions, secrets and transport changes.
     pub async fn upsert(
         &self,
         mut input: AccountMutation,
     ) -> Result<AccountPublic, ProviderAccountError> {
-        input.validate(self.owner)?;
+        self.verify_supplied_secret(&input).await?;
         let mut tx = self.pool.begin().await?;
         Self::require_active_in_tx(&mut tx).await?;
         // Serialize owner state before checking cross-column alias/id collision.

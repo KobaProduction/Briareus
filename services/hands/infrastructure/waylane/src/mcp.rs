@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Instant};
 const STARTUP: &str = "Call get_help({}) for WayLane guidance. Select an explicit account_id. Use the configured test subscription only with explicit registration consent.";
 #[cfg(test)]
+#[path = "../tests/units/mcp.rs"]
 mod tests;
 
 fn outcome(result: Result<Value, HandError>) -> CallToolResult {

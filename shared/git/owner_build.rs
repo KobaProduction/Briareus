@@ -16,8 +16,10 @@ const SHARED_INPUTS: &[&str] = &[
     "hand-required/service-discovery/Cargo.toml",
     "telemetry/src",
     "telemetry/Cargo.toml",
-    "services/catalog/src",
-    "services/catalog/Cargo.toml",
+    "provider-accounts/src",
+    "provider-accounts/Cargo.toml",
+    "contracts/guidance/src",
+    "contracts/guidance/Cargo.toml",
 ];
 
 fn files(root: &Path, out: &mut Vec<PathBuf>) {

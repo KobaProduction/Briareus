@@ -4,31 +4,37 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'services/hands/analysis-r/**'
       - 'services/hands/analysis-g/**'
       - 'services/hands/ghidra/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
-      - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'shared/scheduler/**'
       - '.github/workflows/rust-analyzer.yaml'
       - '.github/workflows/select-hands.yaml'
+      - 'scripts/compose-native/examples/affected_hands.rs'
+      - 'scripts/compose-native/src/audit/ci.rs'
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'shared/contracts/guidance/**'
       - 'services/hands/analysis-r/**'
       - 'services/hands/analysis-g/**'
       - 'services/hands/ghidra/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/service-discovery/**'
-      - 'shared/services/catalog/**'
       - 'shared/telemetry/**'
       - 'shared/scheduler/**'
       - '.github/workflows/rust-analyzer.yaml'
       - '.github/workflows/select-hands.yaml'
+      - 'scripts/compose-native/examples/affected_hands.rs'
+      - 'scripts/compose-native/src/audit/ci.rs'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +53,7 @@ jobs:
 
   native-build:
     needs: select
+    if: needs.select.outputs.owners != '[]'
     name: Validate ${{ matrix.owner }}
     runs-on: ubuntu-latest
     strategy:
@@ -55,6 +62,9 @@ jobs:
         owner: ${{ fromJSON(needs.select.outputs.owners) }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/${{ matrix.owner }}/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -97,6 +107,9 @@ jobs:
           --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/hands/ghidra/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal

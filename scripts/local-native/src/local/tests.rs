@@ -265,14 +265,15 @@ fn actual_owned_compose_services_and_external_identity_fixture_are_discovered_wi
     let local = Local::open(root, Fake::default()).unwrap();
     let found = local.available().unwrap();
     let services = found.iter().filter(|x| !x.fixture).collect::<Vec<_>>();
-    assert_eq!(services.len(), 20);
+    let count = owner_paths(&root.join("services")).unwrap().len();
+    assert_eq!(services.len(), count);
     assert!(services.iter().any(|s| s.name == "waylane"));
     assert!(services.iter().any(|s| s.name == "chromium-provider"));
     assert!(services.iter().any(|s| s.name == "server"));
     assert!(services.iter().any(|s| s.name == "gateway"));
     assert!(found.iter().any(|s| s.name == "identity-test" && s.fixture));
     assert!(local.selected(&["unknown-owner".into()]).is_err());
-    assert_eq!(local.selected(&[]).unwrap().len(), 20);
+    assert_eq!(local.selected(&[]).unwrap().len(), services.len());
 }
 
 #[test]

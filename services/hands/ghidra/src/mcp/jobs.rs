@@ -215,6 +215,9 @@ impl Ghidra {
     ) -> Result<Value, EngineError> {
         verify_managed_options(catalog, &args)?;
         verify_managed_firmware(catalog, &args)?;
+        let mut args = args;
+        let generation = Self::guard(&args, "session_generation")?.map(String::from);
+        args.remove("session_generation");
         let mut job: ProjectAnalysisJob = decode_managed(args.clone())?;
         if job.firmware_workspace_path.is_some() && job.firmware_sha256.is_some() {
             let saved = jobs.saved_firmware_plan(&job)?;
@@ -222,7 +225,7 @@ impl Ghidra {
                 managed_schema_has(catalog, field)
             });
         }
-        jobs.start_project_analysis_with_export(&self.projects, job, self.transfers.clone())
+        jobs.start_analysis_in_session(&self.projects, job, self.transfers.clone(), generation)
             .await
     }
 

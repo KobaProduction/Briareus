@@ -13,6 +13,7 @@ const DISCOVERY: &str = "service-discovery";
 const FULL: &[&str] = &[CORE, MCP, DISCOVERY];
 const APPIUM: &str = "services/hands/appium";
 const GATEWAY: &str = "services/gateway";
+// Regression baseline only. New Hands are discovered from Compose and checked above and beyond this list.
 const FULL_OWNERS: &[&str] = &[
     "services/control-panel/api",
     "services/hands/analysis-g",
@@ -32,12 +33,11 @@ const FULL_OWNERS: &[&str] = &[
 ];
 
 fn expected(owner: &str) -> &'static [&'static str] {
-    if FULL_OWNERS.contains(&owner) {
-        return FULL;
-    }
     match owner {
         APPIUM => &[MCP, DISCOVERY],
         GATEWAY => &[DISCOVERY],
+        "services/control-panel/api" => FULL,
+        path if path.starts_with("services/hands/") => FULL,
         _ => &[],
     }
 }
@@ -48,7 +48,7 @@ impl VerifiedFoundation {
     pub(super) fn check(root: &Path, owners: &BTreeMap<String, Owner>) -> Result<Self> {
         check_children(root)?;
         check_memberships(owners)?;
-        for name in FULL_OWNERS.iter().copied().chain([APPIUM, GATEWAY]) {
+        for name in owners.keys().filter(|name| !expected(name).is_empty()) {
             check_packaging(root, name)
                 .with_context(|| format!("Check Hand foundation packaging for {name}"))?;
         }
@@ -262,17 +262,7 @@ fn ignore_rules_match(text: &str, children: &[&str]) -> bool {
 }
 
 fn known_ignore_context(line: &str) -> bool {
-    matches!(
-        line,
-        "**/.env"
-            | "**/.env.*"
-            | "**/*.pem"
-            | "**/*.key"
-            | "**/secrets/**"
-            | "**/target/**"
-            | "**/__pycache__"
-            | "**/*.py[cod]"
-    ) || line.strip_prefix('!').is_some_and(known_ignore_include)
+    super::watch::known_exclusion(line) || line.strip_prefix('!').is_some_and(known_ignore_include)
 }
 
 fn known_ignore_include(path: &str) -> bool {
@@ -360,6 +350,18 @@ mod tests {
                 watch_inputs: None,
             },
         );
+        assert!(check_memberships(&owners).is_err());
+    }
+
+    #[test]
+    fn new_hand_is_checked_without_registry_edits() {
+        let mut owners = owners_fixture();
+        let (name, mut owner) = fixture_owner("services/hands/fixture-cloud");
+        assert_eq!(cargo_children(&owner).len(), FULL.len());
+        owners.insert(name.clone(), fixture_owner(&name).1);
+        assert!(check_memberships(&owners).is_ok());
+        owner.dependencies.remove(&format!("{ROOT}/{CORE}"));
+        owners.insert(name, owner);
         assert!(check_memberships(&owners).is_err());
     }
 

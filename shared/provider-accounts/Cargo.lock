@@ -225,6 +225,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "url",
  "uuid",
  "zeroize",

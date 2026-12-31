@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 const FULL_TRIGGERS: &[&str] = &[
     ".github/workflows/",
+    ".github/actions/",
     "Dockerfile",
     "scripts/quality-native/",
     "scripts/compose-native/",
@@ -67,29 +68,6 @@ fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
 fn matches(path: &str, prefix: &str) -> bool {
     path == prefix || path.starts_with(prefix)
 }
-fn glob_dir(path: &str, glob: &str) -> bool {
-    // All native owner dependency selectors are directory/** patterns.
-    if let Some(prefix) = glob.strip_suffix("/**") {
-        path.starts_with(&format!("{prefix}/"))
-    } else {
-        path == glob
-    }
-}
-fn shared_consumers(root: &Path, path: &str, areas: &[Area]) -> Result<Vec<String>> {
-    let sources = audit::owners(root)?;
-    let mut selected = Vec::new();
-    for area in areas {
-        let dir = area.prefix.trim_end_matches('/');
-        if sources.get(dir).is_some_and(|s| {
-            s.dependencies
-                .iter()
-                .any(|d| glob_dir(path, &format!("{d}/**")))
-        }) {
-            selected.push(area.name.clone());
-        }
-    }
-    Ok(selected)
-}
 fn deployment_changed(path: &str) -> bool {
     path.starts_with("deploy/")
         || (path.starts_with("services/")
@@ -98,13 +76,6 @@ fn deployment_changed(path: &str) -> bool {
 fn area_for<'a>(path: &str, areas: &'a [Area]) -> Option<&'a Area> {
     areas.iter().find(|a| matches(path, &a.prefix))
 }
-
-const NATIVE_EXEMPT: &[&str] = &[
-    "shared/hand-required/hand-core/",
-    "shared/hand-required/mcp-runtime/",
-    "shared/hand-required/service-discovery/",
-    "shared/oidc-verifier/",
-];
 
 fn normalize_paths(changed: &[String]) -> Vec<String> {
     changed
@@ -117,29 +88,49 @@ fn normalize_paths(changed: &[String]) -> Vec<String> {
 
 fn choose_areas(root: &Path, paths: &[String], areas: &[Area]) -> Result<Vec<String>> {
     let mut chosen = Vec::new();
+    let mut shared = Vec::new();
     for path in paths {
         if let Some(owner) = area_for(path, areas) {
             if !path.contains("/tests/") {
                 chosen.push(owner.name.clone());
             }
-        } else if selects_shared_consumers(path) {
-            chosen.extend(shared_consumers(root, path, areas)?);
+        } else if ["shared/", "deploy/templates/", "contracts/"]
+            .iter()
+            .any(|dir| path.starts_with(dir))
+        {
+            shared.push(path.as_str());
         }
+    }
+    if !shared.is_empty() {
+        chosen.extend(shared_consumers(root, &shared, areas)?);
     }
     Ok(unique(chosen))
 }
 
-fn selects_shared_consumers(path: &str) -> bool {
-    let shared = path.starts_with("shared/") || path.starts_with("deploy/templates/");
-    (shared || path.starts_with("contracts/grafana/") || path.starts_with("contracts/skills/"))
-        && !NATIVE_EXEMPT.iter().any(|prefix| path.starts_with(prefix))
+// Read each Cargo manifest once per push. The reusable Hand selector uses
+// the same dependency rules for every changed path, including mixed pushes.
+fn shared_consumers(root: &Path, paths: &[&str], areas: &[Area]) -> Result<Vec<String>> {
+    let graph = audit::owners(root)?;
+    let mut selected = Vec::new();
+    for area in areas {
+        let dir = area.prefix.trim_end_matches('/');
+        let owner = graph
+            .get(dir)
+            .context("CI owner absent from dependency graph")?;
+        if paths.iter().any(|path| audit::ci::affected(owner, path)) {
+            selected.push(area.name.clone());
+        }
+    }
+    Ok(selected)
 }
 
 fn needs_full(paths: &[String], force_full: bool) -> bool {
     force_full
         || paths.is_empty()
         || paths.iter().any(|path| {
-            path.ends_with(".py") || FULL_TRIGGERS.iter().any(|trigger| matches(path, trigger))
+            path.ends_with(".py")
+                || (!path.starts_with("tests/fixtures/provider-extension/")
+                    && FULL_TRIGGERS.iter().any(|trigger| matches(path, trigger)))
         })
 }
 
@@ -232,13 +223,16 @@ mod tests {
             .to_path_buf()
     }
     #[test]
-    fn grafana_contract_uses_consumer_selection_without_admitting_other_contract_paths() {
-        assert!(selects_shared_consumers("contracts/grafana/src/lib.rs"));
-        assert!(!selects_shared_consumers(
-            "contracts/grafana-extra/src/lib.rs"
-        ));
-        assert!(!selects_shared_consumers("contracts/other/src/lib.rs"));
-        assert!(selects_shared_consumers("contracts/skills/src/lib.rs"));
+    fn contracts_use_only_declared_consumers() {
+        let paths = [
+            "contracts/waylane/src/lib.rs",
+            "contracts/grafana-extra/src/other.rs",
+        ];
+        let chosen = shared_consumers(&root(), &paths, &discovery(&root()).unwrap()).unwrap();
+        assert_eq!(
+            chosen.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from(["control-panel-api".into(), "waylane".into()])
+        );
     }
 
     #[test]
@@ -272,11 +266,15 @@ mod tests {
     }
 
     #[test]
-    fn foundation_native_crate_selects_one_area_without_fanout() {
+    fn foundation_native_crate_selects_real_consumers() {
         let path = "shared/hand-required/hand-core/src/accounts.rs";
         let a = plan(&root(), &[path.into()], false).unwrap();
         assert_eq!(a["full"], false);
-        assert!(a["areas"].as_array().unwrap().len() == 1);
+        let areas = a["areas"].as_array().unwrap();
+        assert!(areas.contains(&json!("github")));
+        assert!(areas.contains(&json!("server")));
+        assert!(!areas.contains(&json!("gateway")));
+        assert!(!areas.contains(&json!("appium")));
     }
     #[test]
     fn scripts_workflows_and_unknown_python_fail_to_full_coverage() {

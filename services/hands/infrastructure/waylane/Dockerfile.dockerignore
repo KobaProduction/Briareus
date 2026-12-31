@@ -5,6 +5,11 @@
 !shared/provider-accounts/Cargo.toml
 !shared/provider-accounts/src/
 !shared/provider-accounts/src/**
+!contracts/
+!contracts/waylane/
+!contracts/waylane/Cargo.toml
+!contracts/waylane/src/
+!contracts/waylane/src/**
 !shared/contracts/
 !shared/contracts/guidance/
 !shared/contracts/guidance/Cargo.toml
@@ -41,3 +46,9 @@
 **/*.key
 **/secrets/**
 **/target/**
+**/tests/**
+**/tests.rs
+**/*_tests.rs
+**/*_tests/**
+**/acceptance.rs
+**/acceptance/**

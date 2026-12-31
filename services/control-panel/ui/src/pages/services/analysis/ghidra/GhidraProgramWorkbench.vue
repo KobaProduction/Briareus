@@ -18,8 +18,8 @@ import FunctionInspector from "./FunctionInspector.vue"
 import ProgramData from "./ProgramData.vue"
 
 const props = withDefaults(defineProps<{
-  projectId: string; sessionGeneration: string; projectName?: string; programs: unknown[]; locked?: boolean
-  files?: Record<string, unknown>[]; folders?: string[]; folder?: string; active?: boolean
+  projectId: string; sessionGeneration: string; projectName?: string; programs: unknown[]; locked?: boolean; sessionChanged?: boolean
+  files?: Record<string, unknown>[]; folders?: string[]; folder?: string; active?: boolean; filesUnavailable?: boolean
   openFile?: (path: string) => Promise<void>
 }>(), { files: () => [], folders: () => [], folder: "/", active: true })
 const emit = defineEmits<{ folder: [name: string] }>()
@@ -76,7 +76,7 @@ function compatible(program: string, target: ProgramIdentity) {
   return !edited || (edited.file_id === target.file_id && edited.session_generation === target.session_generation)
 }
 const unsaved = () => dirty.value || dirtyPrograms.value.size > 0 || writing.value
-defineExpose({ hasUnsavedChanges: unsaved, isWriting: () => writing.value || opening.value })
+defineExpose({ hasUnsavedChanges: unsaved, isWriting: () => writing.value })
 let controller: AbortController | undefined
 let disposed = false
 
@@ -203,7 +203,7 @@ useEventListener(window, "beforeunload", event => {
   if (unsaved()) { event.preventDefault(); event.returnValue = true }
 })
 const releaseGuard = navigation.beforeLeave(() => {
-  if (writing.value || opening.value) return false
+  if (writing.value) return false
   return !unsaved() || requestConfirmation(t("analysis.discardWorkbenchChanges"))
 })
 onBeforeUnmount(() => { releaseGuard(); controller?.abort(); disposed = true; fullscreen.value = false })
@@ -271,14 +271,14 @@ async function save() {
         <Button size="icon" variant="ghost" class="size-8" :title="t(fullscreen ? 'ghEditor.restore' : 'ghEditor.zoom')" :aria-label="t(fullscreen ? 'ghEditor.restore' : 'ghEditor.zoom')" @click="fullscreen = !fullscreen"><Minimize2 v-if="fullscreen" class="size-4"/><Maximize2 v-else class="size-4"/></Button>
       </div>
       <div v-if="!wide" class="flex border-b border-border p-1 text-[11px] [&>button]:text-[inherit]">
-        <Button v-if="narrow" size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :class="(pane === 'browser') ? 'bg-muted text-primary' : ''" @click="pane = 'browser'"><FolderTree class="size-4"/>{{ t('ghEditor.tree') }}</Button>
-        <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :class="(pane !== 'inspector' && (!narrow || pane === 'code')) ? 'bg-muted text-primary' : ''" :disabled="!selected" @click="pane = 'code'"><CodeXml class="size-4"/>{{ t('ghEditor.code') }}</Button>
-        <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :disabled="!fn" :class="(pane === 'inspector') ? 'bg-muted text-primary' : ''" @click="pane = 'inspector'"><PanelRight class="size-4"/>{{ t('ghEditor.details') }}</Button>
+        <Button v-if="narrow" size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :class="(pane === 'browser') ? 'bg-muted text-primary' : ''" :aria-pressed="pane === 'browser'" @click="pane = 'browser'"><FolderTree class="size-4"/>{{ t('ghEditor.tree') }}</Button>
+        <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :class="(pane !== 'inspector' && (!narrow || pane === 'code')) ? 'bg-muted text-primary' : ''" :disabled="!selected" :aria-pressed="pane !== 'inspector' && (!narrow || pane === 'code')" @click="pane = 'code'"><CodeXml class="size-4"/>{{ t('ghEditor.code') }}</Button>
+        <Button size="sm" class="min-w-0 flex-1 gap-1 px-1" variant="ghost" :disabled="!fn" :class="(pane === 'inspector') ? 'bg-muted text-primary' : ''" :aria-pressed="pane === 'inspector'" @click="pane = 'inspector'"><PanelRight class="size-4"/>{{ t('ghEditor.details') }}</Button>
       </div>
       <div v-if="error" role="alert" class="flex items-center justify-between gap-1 border-b border-border px-3 py-1 text-xs text-destructive"><span class="break-words">{{ error }}</span><Button v-if="(!fn || metadataOnly) && position.address" size="sm" variant="outline" @click="go(snapshot(), 'reload')">{{ t('common.retry') }}</Button><Button size="sm" variant="ghost" @click="error = ''">{{ t('common.close') }}</Button></div>
-      <div class="flex min-h-0 flex-1" :inert="blocked">
+      <div class="flex min-h-0 flex-1" :inert="blocked && !sessionChanged" :aria-disabled="sessionChanged || undefined">
         <aside v-show="!narrow || pane === 'browser'" class="min-w-0 shrink-0 border-r border-border" :class="narrow ? 'w-full' : 'w-[clamp(12rem,20%,18rem)]'" :aria-label="t('ghEditor.tree')">
-          <FunctionBrowser ref="browser" :project-id="projectId" :selected="selected" :address="position.address" :folder="folder" :files="files" :folders="folders" :revision="revision" :active="active"
+          <FunctionBrowser ref="browser" :project-id="projectId" :selected="selected" :address="position.address" :folder="folder" :files="files" :folders="folders" :revision="revision" :active="active" :files-unavailable="filesUnavailable"
             @navigate="emit('folder', $event)" @open="choose($event)" @choose="chooseFunction" @identity="identify"/>
         </aside>
         <div v-show="wide || (narrow ? pane === 'code' : pane !== 'inspector')" class="flex min-w-0 flex-1 flex-col">

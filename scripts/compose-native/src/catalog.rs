@@ -207,7 +207,8 @@ mod tests {
     #[test]
     fn actual_services_are_native_and_watches_do_not_include_shared() {
         let owners = services(&root()).unwrap();
-        assert_eq!(owners.len(), 20);
+        let files = owner_paths(&root().join("services")).unwrap();
+        assert_eq!(owners.len(), files.len());
         let names: BTreeSet<_> = owners.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains("gateway"));
         assert!(names.contains("server"));
@@ -216,7 +217,7 @@ mod tests {
         assert!(names.contains("analysis-r"));
         assert!(names.contains("chromium-provider"));
         assert!(names.contains("waylane"));
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), owners.len());
         for owner in &owners {
             assert_eq!(owner.watch_paths, vec![format!("{}/**", owner.directory)]);
             assert!(!owner.watch_paths[0].starts_with("shared/"));
@@ -250,9 +251,9 @@ mod tests {
         assert_eq!(
             text.matches("Compose Location: /docker-compose.coolify.yaml")
                 .count(),
-            20
+            owners.len()
         );
-        assert_eq!(text.matches("Watch Paths:\n").count(), 20);
+        assert_eq!(text.matches("Watch Paths:\n").count(), owners.len());
         assert!(text.contains("[gateway]\nBase Directory: /services/gateway\n"));
         assert!(text.contains("services/gateway/**\n"));
         assert!(!text.contains("PASSWORD=") && !text.contains("TOKEN="));
@@ -284,6 +285,27 @@ mod tests {
     impl Drop for CatalogFixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn onboarding_an_extra_owner_needs_no_registry_edit() {
+        let fixture = CatalogFixture::new();
+        let compose = "services: {fixture-cloud-mcp-hand: {}}";
+        let count = owner_paths(&root().join("services")).unwrap().len();
+        for n in 0..count {
+            let path = format!("services/hands/hand-{n}/docker-compose.yaml");
+            fixture.write(&path, &format!("services: {{hand-{n}-mcp-hand: {{}}}}"));
+        }
+        let before = services(&fixture.0).unwrap();
+        let new_path = "services/hands/svc/fixture-cloud/docker-compose.yaml";
+        fixture.write(new_path, compose);
+        let after = services(&fixture.0).unwrap();
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(after.iter().any(|o| o.name == "fixture-cloud"));
+        for old in before {
+            let found = after.iter().find(|o| o.name == old.name).unwrap();
+            assert_eq!(found.watch_paths, old.watch_paths);
         }
     }
 

@@ -12,7 +12,8 @@ description: Discover Analyzer-G operations and work with Ghidra projects and pr
 - On `Program not found`, check the exact `project_id` and use `project_read` with `operation=list_project_files` and the saved folder to find the program. If authorized, open the exact returned path through `program_session` with `auto_analyze=false` and the published operation (`open_program` in standard mode or `open_project_program` in command mode). Retry the original read. If the file is absent, ask for the correct path. Never import, reanalyze or save automatically.
 - For routine naming, type/structure/array edits, register annotations and documentation, use the direct published read/write operations. Managed jobs are for explicit long-running analysis, behavior batches or reviewed scripts, not a fallback for a busy project or a failed direct edit.
 - For multiple variable type/name edits in one function, discover the atomic multi-variable operation in the active catalog. Separate single-variable type edits can re-decompile and renumber SSA temporaries; do not switch to scripts or managed jobs to work around stale variable names. Re-read the current function state after an error.
-- Check the operation effect and permissions before making changes. After an interrupted write, verify the result before retrying. Help never opens or changes a project.
+- Check the operation effect and permissions before making changes. Help never opens or changes a project.
+- A `ghidra_unavailable` response before dispatch allows a retry after recovery. For `outcome_unknown`, inspect the project or job first. Never repeat an unconfirmed write blindly.
 - Distinguish static analysis and emulation from recorded execution. Only mark an observation as traced when supported by a matching trace.
 
 ## Coverage and multi-agent edits

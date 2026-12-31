@@ -73,6 +73,7 @@ fn created_owner_account() -> briareus_provider_accounts::AccountMutation {
 fn owner_account_fixture() -> ProviderAccountPublic {
     let created = created_owner_account();
     ProviderAccountPublic {
+        settings: Some(serde_json::json!({"fixture": "owner-defined"})),
         updated_at: "2026-12-05T05:28:09.054428Z".into(),
         created_at: "2026-12-05T05:26:33.617033Z".into(),
         revision: 1,
@@ -110,6 +111,7 @@ fn assert_unchanged_account_identity(existing: &ProviderAccountPublic) {
     assert_eq!(unchanged.expected_revision, Some(1));
     assert_eq!(unchanged.public.revision, 2);
     assert_eq!(unchanged.public.id, existing.id);
+    assert_eq!(unchanged.public.settings, existing.settings);
     assert_eq!(unchanged.public.created_at, existing.created_at);
     assert!(unchanged.credential.is_none());
     assert_preserved_commit_identity(existing, &unchanged.public);

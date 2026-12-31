@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'contracts/waylane/**'
+      - 'shared/contracts/guidance/**'
       - 'services/gateway/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
@@ -12,6 +15,7 @@ on:
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
       - 'contracts/grafana/**'
@@ -24,6 +28,9 @@ on:
   push:
     branches: [v1]
     paths:
+      - '.github/actions/cargo-registry/**'
+      - 'contracts/waylane/**'
+      - 'shared/contracts/guidance/**'
       - 'services/gateway/**'
       - 'shared/hand-required/service-discovery/**'
       - 'shared/telemetry/**'
@@ -32,6 +39,7 @@ on:
       - 'shared/hand-required/mcp-runtime/**'
       - 'shared/hand-required/hand-core/**'
       - 'shared/provider-accounts/**'
+      - '!shared/provider-accounts/tests/**'
       - 'services/hands/svc/gitlab/**'
       - 'services/hands/server/**'
       - 'contracts/grafana/**'
@@ -56,6 +64,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/cargo-registry
+        with:
+          lockfiles: 'services/gateway/Cargo.lock'
       - name: Install pinned Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -69,6 +80,20 @@ jobs:
           test -x "$PG_BIN/pg_ctl"
           test -x "$PG_BIN/psql"
           echo "BRIAREUS_TEST_PG_BIN_DIR=$PG_BIN" >> "$GITHUB_ENV"
+      - name: Check live Hand registration without restarting Gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          id=$(docker run --rm -d -p 127.0.0.1::6379 valkey/valkey:9.1.2-alpine valkey-server --requirepass fixture --save "" --appendonly no)
+          trap 'docker stop "$id" >/dev/null' EXIT
+          binding=$(docker port "$id" 6379/tcp)
+          export BRIAREUS_TEST_VALKEY_PORT="${binding##*:}"
+          for i in {1..30}; do
+            if docker exec "$id" valkey-cli -a fixture ping | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          cargo test --locked --manifest-path services/gateway/Cargo.toml --lib one_gateway_accepts_and_withdraws_an_unpinned_hand -- --ignored
+          cargo test --locked --manifest-path services/gateway/Cargo.toml --test native_mcp_sessions authenticated_live_hand_expires_without_interrupting_a_peer -- --ignored
       - name: Check Rust formatting
         run: |
           cargo fmt --check --manifest-path services/gateway/Cargo.toml

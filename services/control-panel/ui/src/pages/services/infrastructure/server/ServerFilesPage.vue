@@ -3,7 +3,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip"
 import { confirmAction } from "@/shared/ui/confirmation"
 import { computed, onMounted, ref } from "vue"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
-import { ArrowUp, FolderPlus, RefreshCw, Upload } from "lucide-vue-next"
+import FileLocation from "@/shared/ui/files/FileLocation.vue"
+import FileLabel from "@/shared/ui/files/FileLabel.vue"
+import { FolderPlus, RefreshCw, Upload } from "lucide-vue-next"
 import { useI18n } from "vue-i18n"
 import { controlPanelApi, type FileEntry, type FilesState } from "@/shared/api/control-panel"
 import { formatBytes } from "@/shared/lib/format"
@@ -22,6 +24,7 @@ const mkdirOpen = ref(false)
 const mkdirName = ref("")
 const uploadFile = ref<File | null>(null)
 const overwrite = ref(false)
+const destination = ref("")
 const uploadBusy = ref(false)
 const mkdirBusy = ref(false)
 const uploadError = ref("")
@@ -63,13 +66,18 @@ async function loadMore(): Promise<void> {
   if (state.value?.listing.truncated && !loading.value) await load(state.value.current_path, true)
 }
 function openUpload(): void {
-  if (mutationBusy.value) return
+  if (mutationBusy.value || loading.value || !state.value) return
+  destination.value = state.value.current_path
+  uploadFile.value = null
+  overwrite.value = false
   uploadError.value = ""
   uploadOpen.value = true
 }
 function closeUpload(): void {
   if (mutationBusy.value) return
   uploadOpen.value = false
+  uploadFile.value = null
+  overwrite.value = false
   uploadError.value = ""
 }
 function selectUpload(event: Event): void {
@@ -79,7 +87,7 @@ function selectUpload(event: Event): void {
 async function upload(): Promise<void> {
   if (!uploadFile.value || mutationBusy.value) return
   const file = uploadFile.value
-  const path = state.value?.current_path ?? ""
+  const path = destination.value
   uploadBusy.value = true
   uploadError.value = ""
   try {
@@ -96,19 +104,22 @@ async function upload(): Promise<void> {
   }
 }
 function openMkdir(): void {
-  if (mutationBusy.value) return
+  if (mutationBusy.value || loading.value || !state.value) return
+  destination.value = state.value.current_path
+  mkdirName.value = ""
   mkdirError.value = ""
   mkdirOpen.value = true
 }
 function closeMkdir(): void {
   if (mutationBusy.value) return
   mkdirOpen.value = false
+  mkdirName.value = ""
   mkdirError.value = ""
 }
 async function mkdir(): Promise<void> {
   const name = mkdirName.value.trim()
   if (!name || mutationBusy.value) return
-  const path = state.value?.current_path ?? ""
+  const path = destination.value
   mkdirBusy.value = true
   mkdirError.value = ""
   try {
@@ -144,12 +155,13 @@ onMounted(() => { void load("") })
 
 <template>
   <div class="space-y-6">
-    <PageHeader :title="t('nav.files')" :description="`${t('files.workspace')} /${state?.current_path || ''}`">
-      <Button v-if="state?.current_path" variant="outline" size="sm" :disabled="mutationBusy" @click="load(state.parent_path)"><ArrowUp class="mr-2 size-4" />{{ t("files.up") }}</Button>
+    <PageHeader :title="t('nav.files')">
       <Button variant="outline" size="sm" :disabled="mutationBusy" @click="load()"><RefreshCw class="mr-2 size-4" />{{ t("common.refresh") }}</Button>
-      <Button variant="outline" size="sm" :disabled="mutationBusy" @click="openMkdir"><FolderPlus class="mr-2 size-4" />{{ t("files.newFolder") }}</Button>
-      <Button size="sm" :disabled="mutationBusy" @click="openUpload"><Upload class="mr-2 size-4" />{{ t("files.upload") }}</Button>
+      <Button variant="outline" size="sm" :disabled="mutationBusy || loading || !state" @click="openMkdir"><FolderPlus class="mr-2 size-4" />{{ t("files.newFolder") }}</Button>
+      <Button size="sm" :disabled="mutationBusy || loading || !state" @click="openUpload"><Upload class="mr-2 size-4" />{{ t("files.upload") }}</Button>
     </PageHeader>
+    <FileLocation v-if="state" show-label :path="state.current_path" :label="t('files.workspace')" :up="t('files.up')"
+      :disabled="mutationBusy" @navigate="load($event)" />
     <div v-if="state" class="flex flex-wrap gap-5 text-xs text-muted-foreground">
       <span>{{ state.listing.total }} {{ t("files.entries") }}</span>
       <span>{{ formatBytes(state.stats.size_bytes) }} {{ t("files.stored") }}</span>
@@ -160,11 +172,11 @@ onMounted(() => { void load("") })
       <template #bodyCell="{ column, record, value }">
         <template v-if="column.key === 'name'">
           <Tooltip v-if="record.type === 'directory'">
-            <TooltipTrigger as-child><button class="block min-w-0 max-w-full truncate whitespace-nowrap text-left font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :disabled="mutationBusy" @click="load(record.path)">{{ record.name }}/</button></TooltipTrigger>
+            <TooltipTrigger as-child><button class="block min-w-0 max-w-full truncate whitespace-nowrap text-left font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :disabled="mutationBusy" @click="load(record.path)"><FileLabel :name="record.name" folder slash /></button></TooltipTrigger>
             <TooltipContent>{{ record.name + '/' }}</TooltipContent>
           </Tooltip>
           <Tooltip v-else>
-            <TooltipTrigger as-child><span class="block min-w-0 max-w-full truncate whitespace-nowrap">{{ record.name }}</span></TooltipTrigger>
+            <TooltipTrigger as-child><span class="block min-w-0 max-w-full truncate whitespace-nowrap"><FileLabel :name="record.name" :folder="false" /></span></TooltipTrigger>
             <TooltipContent>{{ record.name }}</TooltipContent>
           </Tooltip>
         </template>
@@ -182,6 +194,7 @@ onMounted(() => { void load("") })
     <Dialog :open="uploadOpen" @update:open="($event) => { if (!$event && !(uploadBusy)) closeUpload() }">
       <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]" :busy="uploadBusy" :close-label="t('common.close')">
         <DialogHeader class="pr-6"><DialogTitle>{{ t('files.uploadTitle') }}</DialogTitle></DialogHeader>
+        <p class="break-all text-sm text-muted-foreground">{{ destination || "/" }}</p>
         <div class="min-h-0 overflow-y-auto overscroll-contain">
           <div class="space-y-3 py-3">
             <input type="file" :aria-label="t('files.uploadTitle')" :disabled="uploadBusy" @change="selectUpload" />
@@ -196,6 +209,7 @@ onMounted(() => { void load("") })
     <Dialog :open="mkdirOpen" @update:open="($event) => { if (!$event && !(mkdirBusy)) closeMkdir() }">
       <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-[760px]" :busy="mkdirBusy" :close-label="t('common.close')">
         <DialogHeader class="pr-6"><DialogTitle>{{ t('files.createFolder') }}</DialogTitle></DialogHeader>
+        <p class="break-all text-sm text-muted-foreground">{{ destination || "/" }}</p>
         <div class="min-h-0 overflow-y-auto overscroll-contain">
           <div class="space-y-3 py-3">
             <label class="block space-y-2 text-sm"><span>{{ t("files.name") }}</span><input v-model="mkdirName" class="w-full min-h-9 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50" :disabled="mkdirBusy" @keyup.enter="mkdir" /></label>
