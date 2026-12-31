@@ -452,6 +452,36 @@ async fn incomplete_final_append_is_preserved_and_recovered() {
 }
 
 #[test]
+fn incomplete_tail_without_prior_record_is_recovered() {
+    let path = temp();
+    let journal = AuditJournal::open(&path, 65536).unwrap();
+    drop(journal);
+    append_incomplete_test_tail(&path);
+    let reopened = AuditJournal::open(&path, 65536).unwrap();
+    assert!(reopened.read_all().unwrap().is_empty());
+    assert_eq!(
+        fs::read(path.join("events.incomplete-tail.0")).unwrap(),
+        br#"{"event":"id"#
+    );
+    drop(reopened);
+    fs::remove_dir_all(path).unwrap();
+}
+#[test]
+fn oversized_incomplete_tail_is_refused_without_mutation() {
+    let path = temp();
+    let journal = AuditJournal::open(&path, 65536).unwrap();
+    drop(journal);
+    let file = path.join("events.ndjson");
+    fs::write(&file, vec![b'x'; MAX_RECORD_BYTES + 2]).unwrap();
+    assert!(AuditJournal::open(&path, 65536).is_err());
+    assert_eq!(
+        fs::metadata(&file).unwrap().len(),
+        (MAX_RECORD_BYTES + 2) as u64
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn malformed_complete_record_is_preserved_and_refused() {
     let path = temp();
     let journal = AuditJournal::open(&path, 65536).unwrap();
