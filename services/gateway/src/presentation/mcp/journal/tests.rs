@@ -419,8 +419,40 @@ async fn completed_http_without_observable_tool_result_is_finished_not_pending()
     fs::remove_dir_all(path).unwrap();
 }
 
+fn append_incomplete_test_tail(path: &std::path::Path) -> u64 {
+    let file = path.join("events.ndjson");
+    let committed = fs::metadata(&file).unwrap().len();
+    OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(br#"{"event":"id"#)
+        .unwrap();
+    committed
+}
+
+#[tokio::test]
+async fn incomplete_final_append_is_preserved_and_recovered() {
+    let path = temp();
+    let journal = AuditJournal::open(&path, 65536).unwrap();
+    complete_call(&journal, "server", 200, None).await;
+    let original = journal.read_all().unwrap();
+    drop(journal);
+    let file = path.join("events.ndjson");
+    let committed = append_incomplete_test_tail(&path);
+    let recovered = AuditJournal::open(&path, 65536).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().len(), committed);
+    assert_eq!(recovered.read_all().unwrap(), original);
+    assert_eq!(
+        fs::read(path.join(format!("events.incomplete-tail.{committed}"))).unwrap(),
+        br#"{"event":"id"#
+    );
+    drop(recovered);
+    fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
-fn corrupted_journal_is_preserved_and_refused() {
+fn malformed_complete_record_is_preserved_and_refused() {
     let path = temp();
     let journal = AuditJournal::open(&path, 65536).unwrap();
     drop(journal);
@@ -429,9 +461,10 @@ fn corrupted_journal_is_preserved_and_refused() {
         .append(true)
         .open(&file)
         .unwrap()
-        .write_all(br#"{"partial":true"#)
+        .write_all(b"{invalid}\n")
         .unwrap();
     assert!(AuditJournal::open(&path, 65536).is_err());
     assert!(fs::metadata(&file).unwrap().len() > 0);
+    assert!(!path.join("events.incomplete-tail.0").exists());
     fs::remove_dir_all(path).unwrap();
 }
