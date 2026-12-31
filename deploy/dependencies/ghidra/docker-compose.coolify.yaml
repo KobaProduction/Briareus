@@ -4,7 +4,7 @@
 # Coordinate legacy cutovers using services/hands/ghidra/README.md.
 # Use the node private Destination; existing data volumes are explicitly selected.
 services:
-  ghidra-engine:
+  ghidra-provider:
     build:
       context: .
       dockerfile: docker/Dockerfile

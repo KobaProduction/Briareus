@@ -1,4 +1,4 @@
-//! Thin client for the independent, engine-owned radare2 runtime.
+//! Thin client for the independent, provider-owned radare2 runtime.
 use anyhow::{Context, ensure};
 use reqwest::{Client, Method, Url, header};
 use rmcp::{
@@ -12,23 +12,23 @@ use tokio::sync::Mutex;
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
 const MAX_RESPONSE: usize = MAX_REQUEST + 64 * 1024;
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(65);
-// The engine alone may perform the verified native open handoff and
+// The provider alone may perform the verified native open handoff and
 // selection restoration, each with its existing bounded operation deadline.
 const CALL_TIMEOUT: Duration = Duration::from_secs(960);
 pub const OPEN_FILE_REQUIRED: &str = "Use the open_file method before calling any other method";
 
 #[derive(Clone)]
-pub struct EngineConfig {
+pub struct ProviderConfig {
     origin: Url,
     http: Client,
 }
 
-impl EngineConfig {
+impl ProviderConfig {
     pub fn from_env() -> anyhow::Result<Self> {
-        let origin = std::env::var("RADARE2_ENGINE_URL")
-            .unwrap_or_else(|_| "http://radare2-engine:8000".into());
-        let token =
-            std::env::var("RADARE2_ENGINE_TOKEN").context("RADARE2_ENGINE_TOKEN is required")?;
+        let origin = std::env::var("RADARE2_PROVIDER_URL")
+            .unwrap_or_else(|_| "http://radare2-provider:8000".into());
+        let token = std::env::var("RADARE2_PROVIDER_TOKEN")
+            .context("RADARE2_PROVIDER_TOKEN is required")?;
         Self::new(&origin, &token)
     }
     fn validate_origin(origin: &Url) -> anyhow::Result<()> {
@@ -36,14 +36,14 @@ impl EngineConfig {
             matches!(origin.scheme(), "http" | "https")
                 && matches!(
                     origin.host_str(),
-                    Some("radare2-engine" | "localhost" | "127.0.0.1" | "[::1]" | "::1")
+                    Some("radare2-provider" | "localhost" | "127.0.0.1" | "[::1]" | "::1")
                 )
                 && origin.username().is_empty()
                 && origin.password().is_none()
                 && origin.path() == "/"
                 && origin.query().is_none()
                 && origin.fragment().is_none(),
-            "Invalid private radare2 engine origin"
+            "Invalid private radare2 provider origin"
         );
         Ok(())
     }
@@ -51,7 +51,7 @@ impl EngineConfig {
     fn validate_token(token: &str) -> anyhow::Result<()> {
         ensure!(
             (32..=512).contains(&token.len()) && token.bytes().all(|c| c.is_ascii_graphic()),
-            "Invalid protected radare2 engine token"
+            "Invalid protected radare2 provider token"
         );
         Ok(())
     }
@@ -71,7 +71,7 @@ impl EngineConfig {
     }
 
     pub fn new(origin: &str, token: &str) -> anyhow::Result<Self> {
-        let origin = Url::parse(origin).context("Invalid RADARE2_ENGINE_URL")?;
+        let origin = Url::parse(origin).context("Invalid RADARE2_PROVIDER_URL")?;
         Self::validate_origin(&origin)?;
         Self::validate_token(token)?;
         Ok(Self {
@@ -110,7 +110,7 @@ impl Failure {
                 ErrorData::internal_error("Native radare2 backend unavailable", None)
             }
             Self::OutcomeUnknown => ErrorData::internal_error(
-                "Native radare2 engine request outcome unknown; the request was not replayed",
+                "Native radare2 provider request outcome unknown; the request was not replayed",
                 None,
             ),
             Self::Selection => {
@@ -131,12 +131,12 @@ impl Failure {
 
 #[derive(Clone)]
 pub struct Backend {
-    config: Arc<EngineConfig>,
+    config: Arc<ProviderConfig>,
     calls: Arc<Mutex<()>>,
 }
 
 impl Backend {
-    pub fn new(config: EngineConfig) -> Self {
+    pub fn new(config: ProviderConfig) -> Self {
         Self {
             config: Arc::new(config),
             calls: Arc::new(Mutex::new(())),

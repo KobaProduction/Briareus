@@ -146,8 +146,8 @@ semantic equivalence for all processor models.
 ## Runtime and validation
 
 The Hand uses the native private MCP runtime, audit, telemetry and discovery.
-Set `RADARE2_ENGINE_URL` (default `http://radare2-engine:8000`) and the
-dedicated protected `RADARE2_ENGINE_TOKEN` on both applications. Only the
+Set `RADARE2_PROVIDER_URL` (default `http://radare2-provider:8000`) and the
+dedicated protected `RADARE2_PROVIDER_TOKEN` on both applications. Only the
 canonical private engine hostname or loopback fixtures are accepted; the
 client disables redirects, proxies and automatic retries. Calls use bounded
 JSON and the engine's versioned `/v1/tools` and `/v1/call` endpoints. The
@@ -169,7 +169,7 @@ volume names, private network/Destination, bearer credential and engine
 health before switching the Hand. Subsequent Hand deploys use ordinary
 owner-only Auto Deploy without touching the engine or Dependencies.
 
-For local operation, start the external engine on the selected private
+For local operation, start the external provider on the selected private
 network with a disposable workspace and checkpoint volume, and supply its
 matching token to the local Hand. No implicit engine is built or started
 by the Hand's local Compose.

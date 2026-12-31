@@ -5,7 +5,7 @@ use briareus_hand_core::{DiscoveryConfig, ServiceIdentity, TelemetryConfig};
 use briareus_mcp_runtime::PrivateMcpSettings;
 
 pub struct Config {
-    pub engine: briareus_radare2::backend::EngineConfig,
+    pub provider: briareus_radare2::backend::ProviderConfig,
     pub telemetry: TelemetryConfig,
     pub discovery: DiscoveryConfig,
     pub identity: ServiceIdentity,
@@ -77,7 +77,7 @@ impl Config {
         let telemetry = Self::telemetry(&environment)?;
         let discovery = Self::discovery(environment)?;
         Ok(Self {
-            engine: briareus_radare2::backend::EngineConfig::from_env()?,
+            provider: briareus_radare2::backend::ProviderConfig::from_env()?,
             telemetry,
             discovery,
             identity,

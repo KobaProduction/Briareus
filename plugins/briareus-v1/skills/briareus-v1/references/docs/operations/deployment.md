@@ -4,7 +4,7 @@
 
 ## Topology and isolation
 
-One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/ClickHouse). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC, native Ghidra MCP, the independent radare2 engine and the private
+One V1 node contains Control Panel UI, Control Panel API, Gateway and Dependencies (PostgreSQL/Valkey/ClickHouse). Hands are independently deployed and share the selected node's private Coolify Destination/network. External OIDC, native Ghidra MCP, the independent radare2 provider and the private
 [`KobaProduction/serena-mcp`](https://github.com/KobaProduction/serena-mcp)
 provider are managed outside these resources. The fork owns its Python
 runtime, multi-project manager, image and Watch Paths; it is not a public

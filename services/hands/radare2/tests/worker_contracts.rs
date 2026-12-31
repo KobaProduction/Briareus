@@ -1,4 +1,4 @@
-use briareus_radare2::backend::{Backend, EngineConfig, Failure, OPEN_FILE_REQUIRED};
+use briareus_radare2::backend::{Backend, Failure, OPEN_FILE_REQUIRED, ProviderConfig};
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -43,7 +43,10 @@ async fn catalog_reply(headers: HeaderMap) -> Json<Value> {
     ).collect::<Vec<_>>()}))
 }
 
-async fn engine_reply(headers: HeaderMap, Json(request): Json<Value>) -> (StatusCode, Json<Value>) {
+async fn provider_reply(
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> (StatusCode, Json<Value>) {
     assert!(allowed(&headers));
     if request["name"] == "list_files" {
         (
@@ -63,7 +66,7 @@ async fn engine_reply(headers: HeaderMap, Json(request): Json<Value>) -> (Status
 fn fixture_router() -> Router {
     Router::new()
         .route("/v1/tools", get(catalog_reply))
-        .route("/v1/call", post(engine_reply))
+        .route("/v1/call", post(provider_reply))
 }
 
 async fn start_server(router: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -236,7 +239,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let (origin, server) = start_server(fixture_router()).await;
-        let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+        let backend = Backend::new(ProviderConfig::new(&origin, TOKEN).unwrap());
         Self {
             backend,
             origin,
@@ -265,7 +268,7 @@ async fn remote_wire_catalog_and_error_are_preserved() {
     assert_eq!(tools.len(), 10);
     assert_remote_file_calls(&f.backend).await;
     // Replacing the client must not own or shut down the remote server.
-    let replacement = Backend::new(EngineConfig::new(&f.origin, TOKEN).unwrap());
+    let replacement = Backend::new(ProviderConfig::new(&f.origin, TOKEN).unwrap());
     assert_eq!(replacement.tools().await.unwrap().len(), 10);
     f.server.abort();
 }
@@ -274,13 +277,13 @@ async fn remote_wire_catalog_and_error_are_preserved() {
 fn rejects_untrusted_origin_and_empty_token() {
     for origin in [
         "http://outside.example:8000",
-        "http://radare2-engine:8000/else",
-        "http://user@radare2-engine:8000",
-        "http://radare2-engine:8000/?x=y",
+        "http://radare2-provider:8000/else",
+        "http://user@radare2-provider:8000",
+        "http://radare2-provider:8000/?x=y",
     ] {
-        assert!(EngineConfig::new(origin, TOKEN).is_err());
+        assert!(ProviderConfig::new(origin, TOKEN).is_err());
     }
-    assert!(EngineConfig::new("http://radare2-engine:8000", "").is_err());
+    assert!(ProviderConfig::new("http://radare2-provider:8000", "").is_err());
 }
 
 #[tokio::test]
@@ -299,7 +302,7 @@ async fn ambiguous_call_is_not_replayed_or_redirected() {
     let redirect = Arc::new(AtomicUsize::new(0));
     let router = redirect_router(received.clone(), redirect.clone());
     let (origin, server) = start_server(router).await;
-    let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+    let backend = Backend::new(ProviderConfig::new(&origin, TOKEN).unwrap());
     assert!(matches!(
         backend
             .call(CallToolRequestParams::new("set_comment"))
@@ -312,10 +315,10 @@ async fn ambiguous_call_is_not_replayed_or_redirected() {
 }
 
 #[tokio::test]
-async fn oversized_engine_result_is_rejected_without_retry() {
+async fn oversized_provider_result_is_rejected_without_retry() {
     let count = Arc::new(AtomicUsize::new(0));
     let (origin, server) = start_server(oversized_router(count.clone())).await;
-    let backend = Backend::new(EngineConfig::new(&origin, TOKEN).unwrap());
+    let backend = Backend::new(ProviderConfig::new(&origin, TOKEN).unwrap());
     assert!(matches!(
         backend
             .call(CallToolRequestParams::new("set_comment"))

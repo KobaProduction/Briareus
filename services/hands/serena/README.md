@@ -20,10 +20,10 @@ the registry. Both keep the existing UID 1000 and internal paths.
 
 Each registered project has a serialized stdio session with a bounded
 300-second call deadline. A disconnected HTTP caller does not cause a possibly
-committed edit to be replayed. A lost engine transport produces an explicit
+committed edit to be replayed. A lost provider transport produces an explicit
 unknown-outcome error. A new independent request can start a fresh session
 only after the previous session's cleanup is confirmed. Stop and idle eviction
-close the socket and wait for engine-owned process group termination.
+close the socket and wait for provider-owned process group termination.
 A provider restart invalidates the cached catalog by its boot identity;
 Hand health requires the external provider's health handshake.
 The registry retains the existing `projects.json` format and state volume,

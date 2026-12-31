@@ -19,8 +19,8 @@ services:
       BIND_HOST: "0.0.0.0"
       RUST_MCP_DISCOVERY_ENABLED: "true"
       OTEL_SERVICE_NAME: briareus-radare2
-      RADARE2_ENGINE_URL: ${RADARE2_ENGINE_URL:-http://radare2-engine:8000}
-      RADARE2_ENGINE_TOKEN: ${RADARE2_ENGINE_TOKEN:?}
+      RADARE2_PROVIDER_URL: ${RADARE2_PROVIDER_URL:-http://radare2-provider:8000}
+      RADARE2_PROVIDER_TOKEN: ${RADARE2_PROVIDER_TOKEN:?}
 networks:
   briareus-private:
     external: true

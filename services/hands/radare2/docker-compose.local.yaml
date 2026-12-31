@@ -1,4 +1,4 @@
 services:
   radare2-mcp-hand:
     environment:
-      RADARE2_ENGINE_URL: ${RADARE2_ENGINE_URL:-http://radare2-engine:8000}
+      RADARE2_PROVIDER_URL: ${RADARE2_PROVIDER_URL:-http://radare2-provider:8000}

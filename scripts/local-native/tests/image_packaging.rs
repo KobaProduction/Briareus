@@ -297,10 +297,10 @@ fn assert_required_radare2_inputs(recipe: &str, compose: &str) {
             "missing native packaging input {text}"
         );
     }
-    for text in ["RADARE2_ENGINE_URL:", "RADARE2_ENGINE_TOKEN:"] {
+    for text in ["RADARE2_PROVIDER_URL:", "RADARE2_PROVIDER_TOKEN:"] {
         assert!(
             compose.contains(text),
-            "missing private engine setting {text}"
+            "missing private provider setting {text}"
         );
     }
 }

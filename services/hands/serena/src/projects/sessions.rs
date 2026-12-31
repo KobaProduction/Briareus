@@ -57,17 +57,17 @@ impl Manager {
         Ok(Lease(session, self.activity.clone(), id.into()))
     }
 
-    pub(super) async fn start_engine(&self, project: Option<&Project>) -> Result<Engine> {
+    pub(super) async fn start_provider(&self, project: Option<&Project>) -> Result<Provider> {
         tokio::select! {
             _ = self.shutdown.cancelled() => anyhow::bail!(Rejected("Serena is shutting down")),
-            result = Engine::start(&self.settings, project) => result,
+            result = Provider::start(&self.settings, project) => result,
         }
     }
 
-    async fn prepare_engine(
+    async fn prepare_provider(
         &self,
         session: &Session,
-        slot: &mut Option<Engine>,
+        slot: &mut Option<Provider>,
         id: String,
     ) -> Result<()> {
         ensure!(
@@ -75,29 +75,29 @@ impl Manager {
             Rejected("Serena is shutting down")
         );
         let instance = health(&self.settings).await?;
-        self.retire_stale_engine(session, slot, &instance).await?;
+        self.retire_stale_provider(session, slot, &instance).await?;
         if slot.is_none() {
             let project = Project {
                 project_id: id,
                 folder: session.folder.clone(),
             };
-            *slot = Some(self.start_engine(Some(&project)).await?);
+            *slot = Some(self.start_provider(Some(&project)).await?);
             self.activity.opened(&project.project_id);
             session.running.store(true, Ordering::Release);
         }
         Ok(())
     }
 
-    async fn retire_stale_engine(
+    async fn retire_stale_provider(
         &self,
         session: &Session,
-        slot: &mut Option<Engine>,
+        slot: &mut Option<Provider>,
         instance: &str,
     ) -> Result<()> {
-        if let Some(engine) = slot.as_mut()
-            && (!engine.usable() || engine.instance() != instance)
+        if let Some(provider) = slot.as_mut()
+            && (!provider.usable() || provider.instance() != instance)
         {
-            engine.stop().await?;
+            provider.stop().await?;
             *slot = None;
             session.running.store(false, Ordering::Release);
         }
@@ -110,12 +110,12 @@ impl Manager {
         request: CallToolRequestParams,
     ) -> Result<CallToolResult> {
         let lease = self.lease(&id).await?;
-        let mut slot = lease.0.engine.lock().await;
-        self.prepare_engine(&lease.0, &mut slot, id).await?;
-        let engine = slot.as_mut().unwrap();
+        let mut slot = lease.0.provider.lock().await;
+        self.prepare_provider(&lease.0, &mut slot, id).await?;
+        let provider = slot.as_mut().unwrap();
         let response = tokio::select! {
             _ = self.shutdown.cancelled() => None,
-            result = tokio::time::timeout(Duration::from_secs(300), engine.client().call_tool_once(request)) => Some(result),
+            result = tokio::time::timeout(Duration::from_secs(300), provider.client().call_tool_once(request)) => Some(result),
         };
         match response {
             Some(Ok(Ok(CallToolResponse::Complete(result)))) => Ok(result),

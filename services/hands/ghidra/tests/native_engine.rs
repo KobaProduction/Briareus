@@ -316,8 +316,8 @@ async fn startup_rejects_unknown_existing_session() {
 
 #[test]
 fn rejects_untrusted_origins_and_preserves_project_identity() {
-    assert!(Engine::new("http://ghidra-engine:8089", "secret", &[]).is_err());
-    assert!(Engine::new("http://ghidra-engine:8089", "", &["ghidra-engine".into()]).is_err());
+    assert!(Engine::new("http://ghidra-provider:8089", "secret", &[]).is_err());
+    assert!(Engine::new("http://ghidra-provider:8089", "", &["ghidra-provider".into()]).is_err());
     assert!(Engine::new("http://127.0.0.1:8089/redirect", "", &[]).is_err());
     assert!(Engine::new("http://user:password@localhost:8089", "", &[]).is_err());
     assert_eq!(

@@ -1,7 +1,7 @@
 //! Durable registry and serialized per-project sessions. No replay of mutations.
 use crate::{
     config::{Project, Rejected, Settings, validate_id},
-    engine::{Engine, health, resolve_folder},
+    provider::{Provider, health, resolve_folder},
 };
 use anyhow::{Context, Result, ensure};
 use rmcp::model::{
@@ -67,7 +67,7 @@ pub struct Status {
     idle_seconds: f64,
 }
 struct Session {
-    engine: Mutex<Option<Engine>>,
+    provider: Mutex<Option<Provider>>,
     folder: std::path::PathBuf,
     running: std::sync::atomic::AtomicBool,
     active: AtomicUsize,
@@ -151,10 +151,10 @@ fn write_registry(temp: &Path, path: &Path, registry: &Registry) -> Result<()> {
 
 fn session_usable(session: &Session, instance: Option<&str>) -> bool {
     session.running.load(Ordering::Acquire)
-        && session.engine.try_lock().is_ok_and(|engine| {
-            engine
+        && session.provider.try_lock().is_ok_and(|provider| {
+            provider
                 .as_ref()
-                .is_some_and(|engine| engine.usable() && instance == Some(engine.instance()))
+                .is_some_and(|provider| provider.usable() && instance == Some(provider.instance()))
         })
 }
 
@@ -174,7 +174,7 @@ fn describe_session(
 
 fn new_session(folder: PathBuf) -> Arc<Session> {
     Arc::new(Session {
-        engine: Mutex::new(None),
+        provider: Mutex::new(None),
         folder,
         running: std::sync::atomic::AtomicBool::new(false),
         active: AtomicUsize::new(0),
@@ -282,9 +282,9 @@ impl Manager {
                 Rejected("Project has active operations; it cannot be stopped")
             );
             {
-                let mut slot = session.engine.lock().await;
-                if let Some(engine) = slot.as_mut() {
-                    engine.stop().await?;
+                let mut slot = session.provider.lock().await;
+                if let Some(provider) = slot.as_mut() {
+                    provider.stop().await?;
                 }
                 *slot = None;
                 session.running.store(false, Ordering::Release);
@@ -312,13 +312,13 @@ impl Manager {
         Ok(())
     }
     async fn refresh_catalog(&self) -> Result<CachedCatalog> {
-        let mut engine = self.start_engine(None).await?;
+        let mut provider = self.start_provider(None).await?;
         let result = tokio::select! {
-            _ = self.shutdown.cancelled() => { engine.stop().await?; anyhow::bail!(Rejected("Serena is shutting down")); },
-            result = tokio::time::timeout(Duration::from_secs(60), engine.client().list_all_tools()) => result,
+            _ = self.shutdown.cancelled() => { provider.stop().await?; anyhow::bail!(Rejected("Serena is shutting down")); },
+            result = tokio::time::timeout(Duration::from_secs(60), provider.client().list_all_tools()) => result,
         };
-        let instance = engine.instance().to_owned();
-        engine.stop().await?;
+        let instance = provider.instance().to_owned();
+        provider.stop().await?;
         Ok(CachedCatalog {
             instance,
             tools: result??,
@@ -366,7 +366,7 @@ impl Manager {
                 now() + self.settings.sweep.as_millis() as i64,
             ));
         }
-        // The last active lease may replace the engine before releasing its count.
+        // The last active lease may replace the provider before releasing its count.
         if !self.activity.current(job) {
             return Some(Outcome::Cancelled);
         }
@@ -400,9 +400,9 @@ impl Manager {
         let mut cleanup = tokio::task::JoinSet::new();
         for (_, session) in sessions {
             cleanup.spawn(async move {
-                let mut slot = session.engine.lock().await;
-                if let Some(engine) = slot.as_mut()
-                    && engine.stop().await.is_err()
+                let mut slot = session.provider.lock().await;
+                if let Some(provider) = slot.as_mut()
+                    && provider.stop().await.is_err()
                 {
                     eprintln!("Serena child cleanup failed");
                 }
@@ -424,7 +424,7 @@ fn protocol_error_result(error: ErrorData) -> CallToolResult {
 
 async fn interrupted_operation_result(
     session: &Session,
-    slot: &mut Option<Engine>,
+    slot: &mut Option<Provider>,
 ) -> CallToolResult {
     session.running.store(false, Ordering::Release);
     let cleanup = slot.as_mut().unwrap().stop().await;

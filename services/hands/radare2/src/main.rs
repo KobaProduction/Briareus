@@ -139,11 +139,11 @@ async fn serve(config: Config, backend: Backend, telemetry: Telemetry) -> anyhow
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
-    let backend = Backend::new(config.engine.clone());
+    let backend = Backend::new(config.provider.clone());
     backend
         .tools()
         .await
-        .map_err(|_| anyhow::anyhow!("Independent radare2 engine is not ready"))?;
+        .map_err(|_| anyhow::anyhow!("Independent radare2 provider is not ready"))?;
     let telemetry_config = config.telemetry.clone();
     let telemetry =
         tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??;

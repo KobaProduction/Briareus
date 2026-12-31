@@ -15,7 +15,7 @@ This is an **ownership map**, not a copy of real Coolify variable values.
 | Dependencies + Gateway | `CLICKHOUSE_PASSWORD` | Environment Shared Variable, unique per node; internal address `http://clickhouse:8123` and user `briareus_mcp` are fixed defaults, not additional Shared Variables |
 | Serena Rust Hand + external Serena provider | `SERENA_MAX_PROCESSES` (`0` = unlimited), `SERENA_IDLE_SECONDS`, `SERENA_REAP_INTERVAL_SECONDS`, shared `SERENA_STATE_VOLUME`, and `SERENA_HAND_MEMORY_LIMIT` (Hand Compose cgroup) | The provider is an independently deployed runtime with its own memory cgroup and operator configuration. The legacy `SERENA_MEMORY_LIMIT` environment entry is not consumed by the Briareus Rust Hand; do not treat the provider as a Briareus Engine. |
 | Playwright | `BROWSER_CLICK_TIMEOUT_MS`, CDP connect/reconnect and idle cleanup settings | Runtime behavior, not Chromium cgroup |
-| radare2 Hand + external engine | `RADARE2_ENGINE_TOKEN` (dedicated protected credential), private `RADARE2_ENGINE_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
+| radare2 Hand + external provider | `RADARE2_PROVIDER_TOKEN` (dedicated protected credential), private `RADARE2_PROVIDER_URL`; engine-only `RADARE2_WORKSPACE_VOLUME`, `RADARE2_STATE_VOLUME` | Actual existing external volumes; no engine mounts in Hand |
 | Appium Hand | Existing node `POSTGRES_*`, existing shared `BRIAREUS_SERVICE_TOKEN` for inbound Panel administration | Appium owns revisioned profiles in its own schema; API is an authorized editor, not runtime storage. No static profile seed or external file bind |
 | Provider Hands | Provider account selectors, scoped policies and upstream URLs | Credentials and runtime policies are stored in each Hand's schema in the node's shared PostgreSQL database through the shared provider-account contract; the Panel is an authenticated management client. Follow [runtime ownership](../core/runtime.md#runtime-independence-from-control-panel) |
 
@@ -47,3 +47,21 @@ resource scope, or an API IP allowlist. Do not work around it with another
 account or a root token without explicit operator authorization.
 
 For exact service environment requirements and defaults, inspect the owner native Rust settings sources and `docker-compose.yaml`, generated Coolify Compose and saved Coolify resource configuration. These layers can differ; do not infer live state from this document.
+
+### Native provider naming cutover
+
+The Ghidra external Compose service is `ghidra-provider` (formerly
+`ghidra-engine`). Update the Coolify dependency service and any DNS/host
+allowlists or explicit worker URLs that reference the old service name together.
+The existing external `ghidra-data`, `ghidra-projects`, and `koba-artifacts`
+volumes must remain attached to the replacement service; never create fresh
+volumes for this naming change. Confirm the provider health and the Hand's
+worker connections before retiring the old container.
+
+The disabled radare2 Hand uses `RADARE2_PROVIDER_URL` and
+`RADARE2_PROVIDER_TOKEN` (formerly `RADARE2_ENGINE_*`), with default provider
+host `radare2-provider`. Update the separate provider's network alias and its
+credential configuration before enabling that Hand. Serena's Hand-internal
+`provider` module and `--check-provider` command are renamed, but the upstream
+Serena protocol socket `.engine.sock` is intentionally unchanged until the
+independent provider repository migrates that wire contract.
