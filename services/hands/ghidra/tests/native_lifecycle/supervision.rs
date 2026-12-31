@@ -256,12 +256,31 @@ async fn stale_restart(app: Router, worker: &Value) {
 }
 
 #[cfg(unix)]
+fn recovery_catalog() -> briareus_ghidra::catalog::LiveCatalog {
+    use briareus_ghidra::catalog::{CatalogRuntime, LiveCatalog};
+    let runtime = CatalogRuntime {
+        management: true,
+        supervisor: true,
+        ..Default::default()
+    };
+    LiveCatalog::new(runtime.recovery_only(), runtime)
+}
+
+#[cfg(unix)]
+fn restart_test_app(
+    pool: &ProjectPool,
+    supervisor: briareus_ghidra::supervisor::Supervisor,
+) -> Router {
+    let router = pool.restart_router(Some(supervisor), None, recovery_catalog());
+    briareus_scheduler::protected_routes("test", router)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn stale_restart_does_not_touch_the_new_assignment() {
     let (dir, state, pool, server) = setup(false).await;
     let (supervisor, _pid, fifo, _reader) = fixture_supervisor(&dir);
-    let app =
-        briareus_scheduler::protected_routes("test", pool.restart_router(Some(supervisor), None));
+    let app = restart_test_app(&pool, supervisor);
     let idle = pool.workers().await["workers"][0].clone();
     let a = pool.create_project("first", "").await.unwrap();
     let mut previous = pool.workers().await["workers"][0].clone();
@@ -286,7 +305,7 @@ async fn restart_rejects_a_new_reservation_and_a_lost_save_reply() {
     let (supervisor, _pid, fifo, _reader) = fixture_supervisor(&dir);
     let journal = tempfile::tempdir().unwrap();
     let jobs = Jobs::open(journal.path(), None, false).unwrap();
-    let router = pool.restart_router(Some(supervisor), Some(jobs.clone()));
+    let router = pool.restart_router(Some(supervisor), Some(jobs.clone()), recovery_catalog());
     let app = briareus_scheduler::protected_routes("test", router);
     let result = pool.create_project("test", "").await.unwrap();
     let snapshot = pool.workers().await["workers"][0].clone();

@@ -54,6 +54,22 @@ impl ProjectPool {
         Ok(pool)
     }
 
+    pub async fn quarantine_unconfirmed_workers(
+        &self,
+        indices: &[usize],
+    ) -> Result<(), EngineError> {
+        let _allocation = self.allocation.lock().await;
+        for &index in indices {
+            let worker = self
+                .workers
+                .get(index)
+                .ok_or(EngineError::InvalidResponse)?;
+            *worker.state.lock().await = Slot::Uncertain;
+            eprintln!("Ghidra worker {index} quarantined: unconfirmed managed job");
+        }
+        Ok(())
+    }
+
     pub(super) async fn idle_metadata(worker: &Worker) -> Result<Value, EngineError> {
         worker
             .engine
@@ -101,20 +117,26 @@ impl ProjectPool {
         Ok(())
     }
 
+    async fn verify_idle_slot(&self, index: usize, worker: &Worker) -> Result<bool, EngineError> {
+        if self.pending_worker_fenced(index, worker).await? {
+            return Ok(false);
+        }
+        if let Err(error) = self.verified_idle_worker(worker).await {
+            *worker.state.lock().await = Slot::Uncertain;
+            eprintln!("Ghidra worker {index} failed idle verification; quarantining: {error}");
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     async fn verify_idle_workers(&self) -> Result<(), EngineError> {
         let _allocation = self.allocation.lock().await;
         let mut available = 0;
         for (index, worker) in self.workers.iter().enumerate() {
-            if self.pending_worker_fenced(index, worker).await? {
-                continue;
-            }
-            self.verified_idle_worker(worker).await?;
-            available += 1;
+            available += usize::from(self.verify_idle_slot(index, worker).await?);
         }
         if available == 0 {
-            return Err(EngineError::Rejected(
-                "No verified Ghidra worker is available".into(),
-            ));
+            eprintln!("No verified Ghidra worker is available; pool is quarantined");
         }
         Ok(())
     }

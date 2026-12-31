@@ -68,21 +68,37 @@ async fn start_telemetry(config: &config::Config) -> anyhow::Result<Telemetry> {
     Ok(tokio::task::spawn_blocking(move || Telemetry::start(telemetry_config)).await??)
 }
 
+async fn probe_available_schemas(
+    engines: &[Engine],
+) -> anyhow::Result<Vec<briareus_ghidra::engine::NativeSchema>> {
+    let mut schemas = Vec::new();
+    for (index, engine) in engines.iter().enumerate() {
+        if engine.has_pending_operation()? {
+            continue;
+        }
+        match engine.probe_schema().await {
+            Ok(schema) => schemas.push(schema),
+            Err(error) => eprintln!("Ghidra worker {index} schema unavailable: {error}"),
+        }
+    }
+    Ok(schemas)
+}
+
 async fn agreed_catalog(
     engines: &[Engine],
     runtime: CatalogRuntime,
 ) -> anyhow::Result<LiveCatalog> {
-    let mut schemas = Vec::new();
-    for engine in engines {
-        if !engine.has_pending_operation()? {
-            schemas.push(engine.probe_schema().await?);
-        }
-    }
-    let mut schemas = schemas.into_iter();
-    let first = schemas
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No verified Ghidra worker is available"))?;
-    let catalog = runtime.build(first)?;
+    let mut schemas = probe_available_schemas(engines).await?;
+    let mut schemas = schemas.drain(..);
+    let first = schemas.next();
+    let catalog = if let Some(schema) = first {
+        runtime.build(schema)?
+    } else {
+        eprintln!(
+            "Ghidra starts in recovery-only mode; refresh the native catalog after restoring workers"
+        );
+        runtime.recovery_only()
+    };
     for schema in schemas {
         let other = runtime.build(schema)?;
         ensure!(catalog.same_contract(&other), "Worker catalogs differ");
@@ -143,11 +159,15 @@ impl IdleLifecycle {
         app: axum::Router,
         token: &str,
         supervisor: Option<Supervisor>,
+        catalog: LiveCatalog,
     ) -> axum::Router {
         let owner = self
             .projects
             .policy_router()
-            .merge(self.projects.restart_router(supervisor, self.jobs.clone()));
+            .merge(
+                self.projects
+                    .restart_router(supervisor, self.jobs.clone(), catalog),
+            );
         match &self.scheduler {
             Some(s) => app.merge(briareus_scheduler::router_with_owner_routes(
                 s.queue.clone(),
@@ -271,13 +291,14 @@ struct ReadyService {
 impl ReadyService {
     fn new(config: config::Config, handler: Ghidra, lifecycle: IdleLifecycle) -> Self {
         let supervisor = handler.supervisor.clone();
+        let catalog = handler.catalog.clone();
         let app = private_mcp_router(
             handler,
             config.identity.clone(),
             config.discovery.environment.clone(),
             config.private_http,
         );
-        let app = lifecycle.with_scheduler(app, &config.service_token, supervisor);
+        let app = lifecycle.with_scheduler(app, &config.service_token, supervisor, catalog);
         let enabled = lifecycle.telemetry.enabled();
         Self {
             identity: config.identity,

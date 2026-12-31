@@ -1,5 +1,41 @@
 use super::*;
 
+fn reconcile_record(
+    journal: &mut Journal,
+    supervisor: Option<&crate::supervisor::Supervisor>,
+    mut record: Record,
+) -> Result<(), EngineError> {
+    match restart_record_confirmed(supervisor, &record) {
+        Ok(true) => {
+            confirm_termination(&mut record);
+            journal.put(record)?;
+        }
+        Ok(false) => {}
+        Err(EngineError::Rejected(reason)) if reason.starts_with("Unconfirmed previous job") => {
+            eprintln!(
+                "Ghidra job {} remains quarantined during startup: {reason}",
+                record.job_id
+            );
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn copy_worker_indices(record: &Record) -> impl Iterator<Item = usize> + '_ {
+    ["worker_source", "worker_destination"]
+        .into_iter()
+        .filter_map(|stage| {
+            record
+                .transfer_progress
+                .as_ref()?
+                .get(stage)?
+                .get("worker_index")?
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+        })
+}
+
 fn journal_usage(journal: &Journal) -> Value {
     json!({
         "retained_record_count":journal.records.values().filter(|record|
@@ -176,13 +212,26 @@ impl Jobs {
             .filter(|record| unresolved_record(record))
             .cloned()
             .collect::<Vec<_>>();
-        for mut record in pending {
-            if restart_record_confirmed(self.supervisor.as_ref(), &record)? {
-                confirm_termination(&mut record);
-                journal.put(record)?;
-            }
+        for record in pending {
+            reconcile_record(&mut journal, self.supervisor.as_ref(), record)?;
         }
         Ok(())
+    }
+
+    pub fn unresolved_worker_indices(&self) -> Result<Vec<usize>, EngineError> {
+        let journal = self.journal.lock().map_err(|_| storage())?;
+        let mut indices = std::collections::BTreeSet::new();
+        for record in journal
+            .records
+            .values()
+            .filter(|record| unresolved_record(record))
+        {
+            indices.extend(record.worker_index);
+            if record.operation == "cross_project_copy" {
+                indices.extend(copy_worker_indices(record));
+            }
+        }
+        Ok(indices.into_iter().collect())
     }
     pub fn reserve_idle_close(
         &self,

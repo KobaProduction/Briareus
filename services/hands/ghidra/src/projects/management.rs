@@ -323,7 +323,7 @@ impl ProjectPool {
         !budget.is_zero() && worker.engine.recovery_idle(budget).await
     }
 
-    async fn released_worker_assignment(&self, index: usize) -> Option<String> {
+    pub(super) async fn released_worker_assignment(&self, index: usize) -> Option<String> {
         let mut routes = self.routes.lock().await;
         let previous = routes
             .assignments

@@ -34,6 +34,10 @@ pub(super) fn routes() -> Router<AdminState> {
         .route("/admin/api/analysis/project-policy", get(read).put(write))
         .route("/admin/api/analysis/workers/{index}/recover", post(restart))
         .route(
+            "/admin/api/analysis/workers/{index}/emergency-recovery",
+            post(emergency_recovery),
+        )
+        .route(
             "/admin/api/analysis/projects/{id}/save-status",
             get(save_status),
         )
@@ -60,6 +64,70 @@ async fn restart(
     tokio::spawn(finish_restart(s, index, p))
         .await
         .map_err(|_| ApiError::provider())?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmergencyRecovery {
+    assignment_token: String,
+    project_id: Option<String>,
+    discard_unsaved: bool,
+}
+
+async fn emergency_recovery(
+    State(s): State<AdminState>,
+    Path(index): Path<u32>,
+    Input(p): Input<EmergencyRecovery>,
+) -> Result<Json<Value>, ApiError> {
+    if !p.discard_unsaved || p.assignment_token.is_empty() {
+        return Err(ApiError::validation(
+            "Explicit discard-unsaved confirmation required",
+        ));
+    }
+    tokio::spawn(finish_emergency_recovery(s, index, p))
+        .await
+        .map_err(|_| ApiError::provider())?
+}
+
+async fn finish_emergency_recovery(
+    s: AdminState,
+    index: u32,
+    p: EmergencyRecovery,
+) -> Result<Json<Value>, ApiError> {
+    let reply = send_emergency_recovery(&s, index, p).await;
+    crate::runtime_reconciliation::OVERVIEW_CHANGED.notify_one();
+    let result = reply?;
+    s.publish(
+        "management.events",
+        "analysis.worker.emergency-recovery",
+        result.clone(),
+    )
+    .await;
+    Ok(Json(result))
+}
+
+async fn send_emergency_recovery(
+    s: &AdminState,
+    index: u32,
+    p: EmergencyRecovery,
+) -> Result<Value, ApiError> {
+    let url = s
+        .hands
+        .ghidra_admin
+        .join("emergency-recovery")
+        .map_err(|_| ApiError::unavailable())?;
+    let http = PrivateHttp::new(
+        s.hands.ghidra_token(&s.core.token),
+        Duration::from_secs(110),
+    )
+    .map_err(|_| ApiError::unavailable())?;
+    let request = http.request(Method::POST, url).json(&serde_json::json!({
+        "worker_index": index,
+        "assignment_token": p.assignment_token,
+        "project_id": p.project_id,
+        "discard_unsaved": true,
+    }));
+    super::object(http.json(request, 16384, rejection).await?)
 }
 
 async fn finish_restart(s: AdminState, index: u32, p: Restart) -> Result<Json<Value>, ApiError> {

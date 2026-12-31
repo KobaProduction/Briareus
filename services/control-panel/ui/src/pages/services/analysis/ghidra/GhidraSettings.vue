@@ -6,6 +6,7 @@ import { notifications } from "@/shared/notifications/bus"
 import NumberInput from "@/shared/ui/NumberInput.vue"
 import Switch from "@/shared/ui/Switch.vue"
 import Button from "@/shared/ui/Button.vue"
+import GhidraRecovery from "./GhidraRecovery.vue"
 
 const { t } = useI18n()
 const settings = ref<ProjectPolicyState | null>(null)
@@ -118,5 +119,6 @@ onMounted(load)
         </label>
       </fieldset>
     </form>
+    <GhidraRecovery />
   </div>
 </template>

@@ -123,6 +123,20 @@ impl CatalogRuntime {
             .with_jobs(&schema, self)?
             .with_stored_scripts(self.jobs && self.transfers && self.scripts)
     }
+
+    /// A native schema is not available while every worker is quarantined.
+    /// Keep only Hand-owned management tools; refresh restores the full catalog.
+    pub fn recovery_only(self) -> Catalog {
+        let flags = CatalogRuntime {
+            transfers: false,
+            storage: false,
+            jobs: false,
+            scripts: false,
+            ..self
+        };
+        let entries = local_catalog_entries(&BTreeMap::new(), flags);
+        Catalog(Arc::new(entries), Arc::new(BTreeMap::new()))
+    }
 }
 
 /// Atomic agreed snapshots shared by all MCP sessions. Explicit discovery

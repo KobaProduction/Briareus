@@ -111,6 +111,8 @@ export const analysisApi = {
   hardStopWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/hard-stop`, { method: "POST", body: "{}" }),
   startWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/start`, { method: "POST", body: "{}" }),
   clearAnalysisWorkerQueue: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/clear-queue`, { method: "POST", body: "{}" }),
+  emergencyRecoverAnalysisWorker: (index: number, token: string, project: string | null): Promise<Record<string, unknown>> =>
+    request(`/api/analysis/workers/${index}/emergency-recovery`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project, discard_unsaved: true }) }),
   recoverAnalysisWorker: (index: number, token: string, project: string | null, reopen = false): Promise<Record<string, unknown>> =>
     request(`/api/analysis/workers/${index}/recover`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project, ...(reopen ? { reopen_project: true } : {}) }) }),
   inspectAnalysisProgram: (id: string, program: string, view: string, offset = 0, functionAddress = ""): Promise<unknown> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program?program=${encodeURIComponent(program)}&view=${encodeURIComponent(view)}&offset=${offset}&function=${encodeURIComponent(functionAddress)}`),

@@ -223,3 +223,43 @@ fn interrupted_cross_project_copy_fences_source_and_destination_without_replay()
         "outcome_unknown"
     );
 }
+
+fn unresolved_worker_fixture(root: &std::path::Path, index: usize) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut journal = Journal::open(root).unwrap();
+    journal
+        .put(Record {
+            job_id: id,
+            project_id: "ghp_blocked".into(),
+            operation: "project_analysis".into(),
+            worker_index: Some(index),
+            worker_pid: Some(42),
+            state: State::OutcomeUnknown,
+            native_termination_confirmed: false,
+            fingerprint: "unconfirmed-fixture".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    id
+}
+
+#[test]
+fn unconfirmed_single_worker_job_does_not_abort_router_reconciliation() {
+    let root = tempfile::tempdir().unwrap();
+    let id = unresolved_worker_fixture(root.path(), 0);
+    let jobs = Jobs::open(root.path(), None, false).unwrap();
+    jobs.reconcile_restart().unwrap();
+    assert!(jobs.ensure_project_available("ghp_blocked").is_err());
+    assert!(jobs.ensure_project_available("ghp_healthy").is_ok());
+    let record = jobs.status(&id.to_string()).unwrap();
+    assert_eq!(record["state"], "outcome_unknown");
+    assert_eq!(record["native_termination_confirmed"], false);
+}
+
+#[test]
+fn unconfirmed_job_worker_is_exposed_for_quarantine() {
+    let root = tempfile::tempdir().unwrap();
+    unresolved_worker_fixture(root.path(), 3);
+    let jobs = Jobs::open(root.path(), None, false).unwrap();
+    assert_eq!(jobs.unresolved_worker_indices().unwrap(), vec![3]);
+}

@@ -167,10 +167,16 @@ fn verify_ready(engines: &[Engine], jobs: &Jobs) -> anyhow::Result<()> {
             eprintln!("Ghidra worker {index} has an unresolved durable operation; quarantining");
             continue;
         }
-        engine.ensure_worker_ready()?;
-        available += 1;
+        match engine.ensure_worker_ready() {
+            Ok(()) => available += 1,
+            Err(error) => {
+                eprintln!("Ghidra worker {index} is not ready; isolating: {error}");
+            }
+        }
     }
-    ensure!(available > 0, "No verified Ghidra worker is available");
+    if available == 0 {
+        eprintln!("Ghidra has no verified workers; analysis is unavailable until recovery");
+    }
     jobs.reconcile_restart()?;
     Ok(())
 }
@@ -260,12 +266,20 @@ impl OwnerServices {
         .await
     }
 
+    async fn recovery_pool(&self) -> anyhow::Result<ProjectPool> {
+        let projects =
+            ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
+        projects
+            .quarantine_unconfirmed_workers(&self.jobs.unresolved_worker_indices()?)
+            .await?;
+        Ok(projects)
+    }
+
     pub(super) async fn start(self, config: config::Config) -> anyhow::Result<ReadyService> {
         verify_ready(&self.engines, &self.jobs)?;
         let catalog =
             agreed_catalog(&self.engines, self.catalog_runtime(config.allow_scripts)).await?;
-        let projects =
-            ProjectPool::connect_with_storage(self.engines.clone(), self.storage.clone()).await?;
+        let projects = self.recovery_pool().await?;
         let telemetry = start_telemetry(&config).await?;
         self.jobs.start_queue(&projects, telemetry.clone())?;
         let lifecycle = self.lifecycle(&projects, &telemetry).await?;

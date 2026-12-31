@@ -12,6 +12,18 @@ fn inventory_query(filter: Value) -> NativeSchema {
 }
 
 #[test]
+fn recovery_only_catalog_exposes_management_without_native_schema() {
+    let runtime = CatalogRuntime {
+        management: true,
+        supervisor: true,
+        ..Default::default()
+    };
+    let catalog = runtime.recovery_only();
+    let result = catalog.check("recover_worker,list_projects");
+    assert_eq!(result["summary"], "2/2 callable");
+}
+
+#[test]
 fn sweep_accepts_only_an_optional_empty_inventory_filter() {
     let filter = json!({"name":"filter","type":"string","source":"query","default":""});
     let mut schema = inventory_query(filter.clone());
