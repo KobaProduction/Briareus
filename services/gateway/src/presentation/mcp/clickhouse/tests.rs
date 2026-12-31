@@ -219,6 +219,33 @@ fn sampled_trace_columns_match_the_call_metadata() {
 }
 
 #[test]
+fn projected_ids_survive_replay_and_distinguish_reused_offsets() {
+    let a = projected_call_id(0, 1_767_180_000_000);
+    let b = projected_call_id(0, 1_767_180_000_001);
+    assert_eq!(a, projected_call_id(0, 1_767_180_000_000));
+    assert_ne!(a, b);
+    assert_ne!(a, projected_call_id(1, 1_767_180_000_000));
+    assert_ne!(a & (1 << 63), 0);
+}
+
+#[tokio::test]
+async fn stale_cursor_recovers_empty_replaced_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = ClickHouseConfig {
+        url: "http://127.0.0.1:1".into(),
+        node: "fixture".into(),
+        user: "fixture".into(),
+        password: "unused".into(),
+    };
+    let mut projection = Projection::open(dir.path(), config);
+    persist_cursor(&projection.cursor_file, 26_056_146).unwrap();
+    projection.cursor = projection.source.resume(&projection.cursor_file);
+    projection.flush().await;
+    assert_eq!(projection.cursor, 0);
+    assert_eq!(read_cursor(&projection.cursor_file).unwrap(), 0);
+}
+
+#[test]
 fn cursor_is_replayable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clickhouse.cursor");

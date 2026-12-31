@@ -108,6 +108,16 @@ fn persist_cursor(path: &std::path::Path, cursor: u64) -> Result<(), ()> {
     std::fs::rename(tmp, path).map_err(|_| ())
 }
 
+// Stable across retries and independent of journal byte-offset reuse.
+fn projected_call_id(offset: u64, timestamp_ms: u64) -> u64 {
+    let mut x = timestamp_ms ^ offset.wrapping_mul(0x9e3779b97f4a7c15);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d049bb133111eb);
+    (x ^ (x >> 31)) | (1 << 63)
+}
+
 fn project_call(node: &str, value: &Value) -> Option<Value> {
     let id = value.get("id")?.as_u64()?;
     let tool = value.get("tool")?.as_str()?;
@@ -117,7 +127,7 @@ fn project_call(node: &str, value: &Value) -> Option<Value> {
     let timestamp = value.get("occurred_at_ms")?.as_u64()?;
     let event_time = chrono::DateTime::from_timestamp_millis(timestamp as i64)?.to_rfc3339();
     Some(json!({
-        "node_id":node,"call_id":id,"event_time":event_time,
+        "node_id":node,"call_id":projected_call_id(id, timestamp),"event_time":event_time,
         "trace_id":value.get("trace_id").and_then(Value::as_str).unwrap_or_default(),
         "span_id":value.get("span_id").and_then(Value::as_str).unwrap_or_default(),
         "hand":value.get("service").and_then(Value::as_str).unwrap_or(""),
@@ -129,6 +139,22 @@ fn project_call(node: &str, value: &Value) -> Option<Value> {
     }))
 }
 
+async fn next_page(source: &mut Source, cursor: &mut u64) -> Result<Value, ()> {
+    match source.journal.page(*cursor, 65536).await {
+        Ok(page) => Ok(page),
+        Err(_) => {
+            let first = source.journal.page(0, 65536).await.map_err(|_| ())?;
+            let total = first["total_bytes"].as_u64().ok_or(())?;
+            if *cursor <= total {
+                return Err(());
+            }
+            *cursor = 0;
+            source.recovery_cursor = 0;
+            Ok(first)
+        }
+    }
+}
+
 async fn drain(
     client: &reqwest::Client,
     source: &mut Source,
@@ -137,7 +163,7 @@ async fn drain(
     cursor: &mut u64,
 ) -> Result<(), ()> {
     loop {
-        let page = source.journal.page(*cursor, 65536).await.map_err(|_| ())?;
+        let page = next_page(source, cursor).await?;
         let next = page["next_cursor"].as_u64().ok_or(())?;
         project_page(client, config, source, &page).await?;
         persist_cursor(cursor_file, next)?;
@@ -281,7 +307,7 @@ pub(super) async fn lookup(
     summary: &Value,
 ) -> Result<Option<Value>, ()> {
     let at = summary["occurred_at_ms"].as_u64().ok_or(())?;
-    let res = lookup_request(client, config, id, at)
+    let res = lookup_request(client, config, projected_call_id(id, at), at)
         .send()
         .await
         .map_err(|_| ())?
