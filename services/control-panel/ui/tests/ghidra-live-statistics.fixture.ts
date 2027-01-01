@@ -15,9 +15,9 @@ export function liveStatisticsFixture() {
     covered: Array.from({ length: 12 }, () => 3),
     get listeners() { return eventBus.state.subscriptions },
     get waiting() { return !!release },
-    task: (state: string, revision: number, processed = 0, session_generation = "confirmed") =>
+    task: (state: string, revision: number, processed = 0, session_generation = "confirmed", functions_scanned = 0, total_modules?: number) =>
       eventBus.publishMock("management.events", "analysis.statistics.task", {
-        state, revision, processed, task_id:"test-task", project_id:"fixture-project", session_generation,
+        state, revision, processed, functions_scanned, total_modules, task_id:"test-task", project_id:"fixture-project", session_generation,
       }),
     finish: () => { release?.(); release = undefined },
     signal: (paths: number[], id = "fixture-project") => eventBus.publishMock("management.events",

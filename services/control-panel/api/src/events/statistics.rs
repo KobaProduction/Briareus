@@ -70,6 +70,10 @@ struct StatisticsTask {
     state: String,
     revision: u64,
     processed: u64,
+    #[serde(default)]
+    functions_scanned: u64,
+    #[serde(default)]
+    total_modules: Option<u64>,
 }
 
 impl StatisticsTask {

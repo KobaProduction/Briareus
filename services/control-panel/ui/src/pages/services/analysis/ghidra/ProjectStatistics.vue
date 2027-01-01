@@ -93,7 +93,16 @@ defineExpose({ load })
     <div v-if="observed || !live || refreshing || progress" class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground" role="status">
       <time v-if="observed" :datetime="new Date(observed).toISOString()">{{ t('ghPolicy.snapshot') }} · {{ new Date(observed).toLocaleString(locale) }}</time>
       <span v-if="!live" class="text-amber-700 dark:text-amber-400">{{ t('ghStats.offline') }}</span>
-      <span v-if="progress">{{ t('ghStats.task.' + progress.state, { n: progress.processed }) }}</span>
+      <template v-if="progress">
+        <span v-if="progress.state !== 'running'">{{ t('ghStats.task.' + progress.state) }}</span>
+        <span v-else-if="!progress.processed && !progress.functions_scanned">{{ t("ghStats.task.starting") }}</span>
+        <span v-if="progress.total_modules || progress.processed" class="tabular-nums">
+          {{ t("ghStats.task.running", { n: format(progress.processed) }) }}<template v-if="progress.total_modules"> / {{ format(progress.total_modules) }}</template>
+        </span>
+        <span v-if="progress.functions_scanned" class="tabular-nums">
+          {{ t("ghStats.task.functions", { n: format(progress.functions_scanned) }) }}
+        </span>
+      </template>
       <span v-else-if="refreshing">{{ t('ghStats.loading') }}</span>
       <span v-else-if="queued">{{ t('ghStats.queued') }}</span>
     </div>

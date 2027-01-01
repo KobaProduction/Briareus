@@ -1,5 +1,6 @@
 //! Direct HTTP contract of the Ghidra engine. No Python MCP transport.
 mod operations;
+mod statistics;
 use std::{collections::BTreeMap, time::Duration};
 
 use reqwest::{Client, Method, Url, header};
@@ -147,7 +148,6 @@ fn http_client(token: &str) -> Result<Client, EngineError> {
         .build()
         .map_err(|_| EngineError::Configuration)
 }
-
 // A single request owns its endpoint, arguments and timeout; no transport
 // failure causes an implicit replay of an arbitrary native mutation.
 pub struct NativeCall<'a> {

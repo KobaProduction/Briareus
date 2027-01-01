@@ -12,12 +12,20 @@ fn statistics_tasks_are_scoped_and_validate_phase_and_generation() {
     assert_eq!(event.kind, "analysis.statistics.task");
     assert_eq!(event.data["state"], "waiting");
     assert_eq!(event.data["processed"], 3);
+    let mut progress = task.clone();
+    progress["functions_scanned"] = json!(24561);
+    progress["total_modules"] = json!(119);
+    let event = decode(&serde_json::to_vec(&progress).unwrap()).unwrap();
+    assert_eq!(event.data["functions_scanned"], 24561);
+    assert_eq!(event.data["total_modules"], 119);
     assert_bad_task_fields(task);
 }
 fn assert_bad_task_fields(task: serde_json::Value) {
     for (field, invalid) in [
         ("state", json!("unknown")),
         ("revision", json!(0)),
+        ("functions_scanned", json!(-1)),
+        ("total_modules", json!("invalid")),
         ("project_id", json!("project")),
         ("session_generation", json!("other")),
         ("task_id", json!("secret")),

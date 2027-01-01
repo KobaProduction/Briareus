@@ -1,5 +1,6 @@
 //! The panel only reads immutable, generation-scoped projections. A single
 //! background reader per project shares the native session's safety checks.
+mod parallel;
 mod refresh;
 mod task;
 use super::{projection::Projection, *};
@@ -80,7 +81,19 @@ impl Entry {
         true
     }
 
+    /// Keep retries for open modules separate from new edits that arrived
+    /// during the closed-file scan. Only retries require the live session.
     fn next(&mut self) -> BTreeSet<String> {
+        if let Some(view) = &self.snapshot
+            && !self.dirty.full
+            && !view.busy.is_empty()
+            && view.busy.is_subset(&self.dirty.paths)
+        {
+            for path in &view.busy {
+                self.dirty.paths.remove(path);
+            }
+            return view.busy.clone();
+        }
         let dirty = std::mem::take(&mut self.dirty);
         if let Some(view) = &self.snapshot
             && !dirty.full
@@ -133,7 +146,7 @@ impl Index {
     fn expire_idle(&self) {
         let mut entries = self.lock();
         entries.retain(|id, e| {
-            if e.last_read.elapsed() >= RECHECK {
+            if e.last_read.elapsed() >= RECHECK && (!e.running || e.task.stalled()) {
                 if e.running {
                     e.progress(self, id, "cancelled", None);
                     self.job_finished();

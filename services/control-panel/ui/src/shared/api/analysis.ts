@@ -39,6 +39,8 @@ export interface StatisticsTask {
   session_generation: string
   revision: number
   processed: number
+  functions_scanned?: number
+  total_modules?: number | null
   state: "queued" | "running" | "waiting" | "failed" | "completed" | "cancelled"
 }
 export interface PendingStatistics {

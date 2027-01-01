@@ -78,7 +78,14 @@ impl Scan<'_> {
             generation: self.generation.into(),
             passive: true,
         };
-        let snapshot = self.snapshot(&session, paths).await?;
+        // Busy rows are retried through the ordinary lease, after publishing
+        // all closed modules. Only that retry may inspect dirty open programs.
+        let retry = !paths.is_empty() && previous.is_some_and(|view| paths.is_subset(&view.busy));
+        let snapshot = if !retry && let Some(view) = self.closed(paths).await? {
+            view
+        } else {
+            self.snapshot(&session, paths).await?
+        };
         let copies = self.index.copies(self.id).await.unwrap_or(Value::Null);
         Projection::build(previous, snapshot, paths, copies)
     }

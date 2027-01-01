@@ -195,6 +195,32 @@ impl Drop for ProjectOperation<'_> {
 }
 
 impl ProjectPool {
+    /// The provider verifies the marker path and pins its project lifetime per
+    /// page. Do not acquire the mutable worker slot for closed-file reads.
+    pub(crate) async fn statistics_reader(
+        &self,
+        id: &str,
+        generation: &str,
+    ) -> Result<(Engine, String), EngineError> {
+        let routes = self.routes.lock().await;
+        let index = *routes
+            .assignments
+            .get(id)
+            .ok_or(EngineError::InvalidResponse)?;
+        let project = routes.records.get(id).ok_or(EngineError::InvalidResponse)?;
+        let worker = &self.workers[index];
+        Self::require_worker_enabled(worker)?;
+        if self.activity.generation(id).as_deref() != Some(generation) || project.id()? != id {
+            return Err(EngineError::InvalidResponse);
+        }
+        if let Ok(state) = worker.state.try_lock()
+            && !matches!(&*state, Slot::Active(current) if current == project)
+        {
+            return Err(EngineError::InvalidResponse);
+        }
+        Ok((worker.engine.clone(), project.path.clone()))
+    }
+
     /// Subscribe before testing occupancy. A release racing the check will
     /// either be visible in the flag or wake this receiver.
     pub(crate) async fn statistics_waiter(

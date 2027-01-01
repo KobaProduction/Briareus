@@ -33,17 +33,26 @@ as agent operations.
 - The first request schedules one transient statistics task for the live
   project generation. Concurrent readers share its ID and immutable result.
   The authenticated management stream sends `analysis.statistics.task` with
-  project ID, session generation, task ID, revision, state and processed
-  module count. The HTTP response includes the same task state so reconnects
+  project ID, session generation, task ID, revision, state, completed module
+  count (`processed`), manifest size (`total_modules`, when available) and
+  `functions_scanned`. Partial pages advance progress without publishing
+  incomplete coverage. The HTTP response includes the same task state so reconnects
   do not rely on replay. The panel ignores progress for another generation.
 - States are queued, waiting, running, completed, failed and cancelled.
-  A busy lease is a wait, including between pages. Release wakes the task
-  without an agent command or an HTTP poll. A separate
+  The internal authenticated provider route `POST /worker/statistics`
+  partitions one sorted manifest between up to two read-only cursors.
+  Each page checks the project marker and pins its lifetime through the read.
+  Closed files use independent read-only handles outside the command queue.
+  Open files are reported as busy and revisited under the normal live session
+  lease after the closed-file projection has been published. A provider without
+  the route (HTTP 404 on manifest creation) uses the existing serialized scan.
+  Release wakes a waiting task without an agent command or an HTTP poll. A separate
   `analysis.statistics.changed` event carries paths ready for reading.
   Coalescing preserves phase changes and combines progress within a phase.
   A locked native file can yield a partial snapshot and a bounded retry.
 - After 90 seconds without readers, edits accumulate until the next request.
-  Five minutes without readers retires the task and cache on the next sweep.
+  Five minutes without readers retires the cache on the next sweep. A running
+  task is kept while it continues to deliver pages within that window.
   A new read after five minutes requests a complete reconciliation. Session
   changes and closure retire the projection, recent deltas and cached views.
   The task is disposable and never stored in the native mutation journal.

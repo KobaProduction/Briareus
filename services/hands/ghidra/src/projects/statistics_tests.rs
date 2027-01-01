@@ -132,8 +132,12 @@ impl Fixture {
     }
 
     async fn with_locked_file(locked: bool) -> Self {
+        Self::with_routes(locked, Router::new()).await
+    }
+
+    async fn with_routes(locked: bool, extra: Router) -> Self {
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let routes = Self::routes(requests.clone(), locked);
+        let routes = Self::routes(requests.clone(), locked).merge(extra);
         let (worker, engine) = fixture(routes).await;
         let pool = pool(&worker).await;
         let id = activate(&pool).await;
@@ -283,6 +287,7 @@ async fn statistics_after_lease(warm: bool) {
     drop(lease);
     await_completion(&f, &mut tasks, &id, waiting, warm).await;
 }
+mod parallel;
 type TaskEvents = tokio::sync::mpsc::Receiver<Value>;
 async fn await_contention(f: &Fixture, tasks: &mut TaskEvents, warm: bool) -> (String, Value) {
     let accepted = f.read(json!({})).await;

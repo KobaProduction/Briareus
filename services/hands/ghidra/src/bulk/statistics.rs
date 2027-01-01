@@ -361,7 +361,7 @@ async fn pages(
         let page = load_page(session, scope, &cursor, task).await?;
         let next = snapshot.absorb(&page, scope.deduplicate)?;
         if let Some(task) = task {
-            task.processed(snapshot.paths.len());
+            task.processed(&page);
         }
         if next.is_empty() {
             let complete = snapshot.partial.is_none();
