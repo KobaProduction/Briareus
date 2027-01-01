@@ -50,8 +50,6 @@ pub struct AdminState {
     pub telemetry: crate::frontend_telemetry::Telemetry,
     pub provider_account_admin: Option<ProviderAccountAdminClients>,
     pub settings_lock: Arc<Mutex<()>>,
-    pub coverage_wake: Arc<tokio::sync::Notify>,
-    pub(crate) statistics_history: Arc<Mutex<crate::admin_hands::statistics_history::History>>,
     verification: account_management::CandidateVerificationAdmission,
 }
 impl AdminState {
@@ -66,8 +64,6 @@ impl AdminState {
             telemetry: deps.telemetry,
             provider_account_admin: None,
             settings_lock: Arc::new(Mutex::new(())),
-            coverage_wake: Arc::new(tokio::sync::Notify::new()),
-            statistics_history: Default::default(),
             verification: Default::default(),
         }
     }
@@ -240,7 +236,6 @@ fn section_owner(section: &str) -> Option<&'static str> {
         "files" | "terminal" => Some("server"),
         "browser" => Some("playwright"),
         "appium" => Some("appium"),
-        "analysis" => Some("ghidra"),
         _ => None,
     }
 }

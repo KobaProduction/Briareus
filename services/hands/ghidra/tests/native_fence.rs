@@ -449,15 +449,32 @@ async fn interrupted_open_reserves_only_its_project_across_router_restart() {
     other_server.abort();
 }
 
+fn assert_quarantined(status: &serde_json::Value) {
+    assert_eq!(status["degraded"], true);
+    assert_eq!(status["recovery_required_workers"], 1);
+    let worker = &status["workers"][0];
+    assert_eq!(worker["state"], "uncertain");
+    assert_eq!(worker["healthy"], false);
+    assert_eq!(worker["recovery_required"], true);
+    assert_eq!(worker["pending_operation"]["outcome"], "unknown");
+    assert!(
+        worker["assignment_token"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+}
+
 #[tokio::test]
-async fn unresolved_only_worker_still_prevents_false_ready_pool() {
+async fn quarantined_only_worker_exposes_recovery_but_cannot_serve_projects() {
     let (dir, state, url, server) = setup().await;
-    let first = engine(dir.path(), &url);
     let marker = dir.path().join("analyzer-worker-0.json");
-    interrupt_mutation(&first, &state, &marker).await;
-    drop(first);
-    let blocked = engine(dir.path(), &url);
-    assert!(ProjectPool::connect(vec![blocked]).await.is_err());
-    assert!(marker.exists(), "failure must not clear the journal");
+    let blocked = quarantined_worker(dir.path(), &state, &url, &marker).await;
+    let pool = ProjectPool::connect(vec![blocked.clone()])
+        .await
+        .expect("diagnostics must remain available for supervisor recovery");
+    let status = pool.workers().await;
+    assert_quarantined(&status);
+    check_quarantine(&pool, &marker, &blocked).await;
+    assert!(blocked.has_pending_operation().unwrap());
     server.abort();
 }

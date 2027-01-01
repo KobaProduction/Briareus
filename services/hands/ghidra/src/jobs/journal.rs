@@ -246,11 +246,16 @@ impl Journal {
     }
     pub(super) fn open(root: &Path) -> Result<Self, EngineError> {
         let dir = journal_directory(root)?;
+        Self::load(dir)
+    }
+
+    fn load(dir: Dir) -> Result<Self, EngineError> {
         let lock = locked_journal(&dir)?;
         let records = read_journal_records(&dir)?;
         let limits = crate::job_capacity::load(&dir)?;
         Self::clean_terminal_logs(&dir, records.values())?;
         let mut journal = Self {
+            notify: None,
             dir,
             _lock: lock,
             sequence: Self::last_sequence(&records),
@@ -269,16 +274,36 @@ impl Journal {
         if self.failed {
             return Err(storage());
         }
+        self.persist(&mut record)?;
+        let committed = self.records.entry(record.job_id).insert_entry(record);
+        if let Some(notify) = &self.notify {
+            Self::announce(committed.get(), notify);
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self, record: &mut Record) -> Result<(), EngineError> {
         let temp = format!(".job-{}.tmp", Uuid::new_v4());
         let target = format!("{}.json", record.job_id);
         let previous = self.records.get(&record.job_id);
-        let result = write_journal_file(&self.dir, &temp, &target, previous, &mut record);
+        let result = write_journal_file(&self.dir, &temp, &target, previous, record);
         if result.is_err() {
             let _ = self.dir.remove_file(&temp);
             self.failed = true;
             return result;
         }
-        self.records.insert(record.job_id, record);
         Ok(())
+    }
+
+    fn announce(record: &Record, notify: &super::JobNotifier) {
+        // Every reader of the compact queue sees the new record before its
+        // hint. The bounded publisher coalesces per project without awaiting I/O.
+
+        notify(&record.project_id);
+        if let Some(destination) = &record.destination_project_id
+            && destination != &record.project_id
+        {
+            notify(destination);
+        }
     }
 }

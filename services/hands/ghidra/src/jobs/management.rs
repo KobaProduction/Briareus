@@ -357,6 +357,17 @@ impl Jobs {
     pub fn list(&self, project: &str, offset: usize, limit: usize) -> Result<Value, EngineError> {
         self.list_view(project, (offset, limit), false, None)
     }
+    pub(crate) fn running_for_statistics(&self, id: &str) -> bool {
+        self.journal
+            .lock()
+            .is_ok_and(|j| !j.failed && Self::busy(&j, id, true))
+    }
+
+    pub(crate) fn copy_summary(&self, repository: &str) -> Option<Value> {
+        let journal = self.journal.lock().ok()?;
+        (!journal.failed).then(|| completed_copies(&journal, repository))
+    }
+
     pub(crate) fn list_view(
         &self,
         project: &str,

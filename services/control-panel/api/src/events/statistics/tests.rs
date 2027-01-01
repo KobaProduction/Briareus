@@ -4,6 +4,32 @@ use crate::events::Events;
 const PROJECT: &str = "ghp_0123456789abcdef01234567";
 
 #[test]
+fn statistics_tasks_are_scoped_and_validate_phase_and_generation() {
+    let task = json!({"kind":"statistics_task","project_id":PROJECT,
+        "task_id":uuid::Uuid::new_v4().to_string(), "revision":1, "processed":3,
+        "session_generation":uuid::Uuid::new_v4().to_string(),"state":"waiting"});
+    let event = decode(&serde_json::to_vec(&task).unwrap()).unwrap();
+    assert_eq!(event.kind, "analysis.statistics.task");
+    assert_eq!(event.data["state"], "waiting");
+    assert_eq!(event.data["processed"], 3);
+    assert_bad_task_fields(task);
+}
+fn assert_bad_task_fields(task: serde_json::Value) {
+    for (field, invalid) in [
+        ("state", json!("unknown")),
+        ("revision", json!(0)),
+        ("project_id", json!("project")),
+        ("session_generation", json!("other")),
+        ("task_id", json!("secret")),
+        ("notes", json!("private")),
+    ] {
+        let mut bad = task.clone();
+        bad[field] = invalid;
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_none());
+    }
+}
+
+#[test]
 fn statistics_validates_and_projects_only_owner_hints() {
     let encode = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
     let hint = json!({"project_id":PROJECT,"full":false,"paths":["/Boot/u.elf"]});
@@ -44,6 +70,37 @@ fn statistics_rejects_path_traversal_oversized_and_unscoped_events() {
     assert!(decode(&vec![0; 65537]).is_none());
 }
 
+#[test]
+fn owner_signals_are_scoped_and_never_forward_extra_fields() {
+    for (kind, expected) in [
+        ("jobs", "analysis.jobs.changed"),
+        ("contents", "analysis.project.contents"),
+    ] {
+        let payload = json!({"kind":kind,"project_id":PROJECT});
+        let event = decode(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(event.kind, expected);
+        assert_eq!(event.data, json!({"project_id":PROJECT}));
+    }
+    assert!(decode(br#"{"kind":"overview"}"#).is_some());
+    for bad in [
+        json!({"kind":"overview","project_id":PROJECT}),
+        json!({"kind":"jobs"}),
+        json!({"kind":"contents","project_id":"unknown"}),
+        json!({"kind":"jobs","project_id":PROJECT,"comment":"secret"}),
+    ] {
+        assert!(decode(&serde_json::to_vec(&bad).unwrap()).is_none());
+    }
+}
+
+fn check_change(online: bool, change: &Envelope) {
+    assert_eq!(change.data["available"], online);
+    if online {
+        assert_eq!(change.data["full"], true);
+    } else {
+        assert_eq!(change.kind, "analysis.statistics.unavailable");
+    }
+}
+
 #[tokio::test]
 async fn statistics_reconciles_on_attach_without_overwriting_other_snapshots() {
     let bus = Events::local();
@@ -52,15 +109,16 @@ async fn statistics_reconciles_on_attach_without_overwriting_other_snapshots() {
     for online in [true, false, true] {
         bus.statistics_status(online);
         bus.statistics_status(online);
-        let change = rx.try_recv().unwrap();
-        assert_eq!(change.data["available"], online);
+        check_change(online, &rx.try_recv().unwrap());
+        if online {
+            for kind in ["analysis.project.contents", "analysis.jobs.changed"] {
+                let event = rx.try_recv().unwrap();
+                assert_eq!(event.kind, kind);
+                assert_eq!(event.data["full"], true);
+            }
+        }
         assert!(rx.try_recv().is_err());
         assert_eq!(bus.statistics_online(), online);
-        if online {
-            assert_eq!(change.data["full"], true);
-        } else {
-            assert_eq!(change.kind, "analysis.statistics.unavailable");
-        }
     }
     assert_eq!(bus.snapshot(TOPIC).await.unwrap().kind, "account.created");
 }

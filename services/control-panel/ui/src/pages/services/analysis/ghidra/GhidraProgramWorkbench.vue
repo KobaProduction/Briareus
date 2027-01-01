@@ -103,7 +103,7 @@ async function load(target: Destination) {
     return
   }
   try {
-    const args = [props.projectId, target.program, target.address, abort.signal, target.fileId] as const
+    const args = [props.projectId, target.program, target.address, abort.signal, target.fileId, props.sessionGeneration] as const
     let data: AnalysisFunction
     try {
       data = await analysisApi.analysisFunction(...args)
@@ -143,7 +143,7 @@ async function go(target: Destination, mode: "new" | "back" | "next" | "reload" 
     await ensureOpen(target.program)
     if (source && !target.address && fn.value) {
       const current = fn.value
-      const fresh = await analysisApi.analysisFunction(props.projectId, current.program, current.address, undefined, current.file_id)
+      const fresh = await analysisApi.analysisFunction(props.projectId, current.program, current.address, undefined, current.file_id, props.sessionGeneration)
       if (current.file_id !== fresh.file_id || current.session_generation !== fresh.session_generation) throw Error(t("ghEditor.old"))
       const resolved = resolvedCall(fresh.calls, source)
       if (!resolved?.address) throw Error(t("ghEditor.unmapped"))
@@ -278,7 +278,7 @@ async function save() {
       <div v-if="error" role="alert" class="flex items-center justify-between gap-1 border-b border-border px-3 py-1 text-xs text-destructive"><span class="break-words">{{ error }}</span><Button v-if="(!fn || metadataOnly) && position.address" size="sm" variant="outline" @click="go(snapshot(), 'reload')">{{ t('common.retry') }}</Button><Button size="sm" variant="ghost" @click="error = ''">{{ t('common.close') }}</Button></div>
       <div class="flex min-h-0 flex-1" :inert="blocked && !sessionChanged" :aria-disabled="sessionChanged || undefined">
         <aside v-show="!narrow || pane === 'browser'" class="min-w-0 shrink-0 border-r border-border" :class="narrow ? 'w-full' : 'w-[clamp(12rem,20%,18rem)]'" :aria-label="t('ghEditor.tree')">
-          <FunctionBrowser ref="browser" :project-id="projectId" :selected="selected" :address="position.address" :folder="folder" :files="files" :folders="folders" :revision="revision" :active="active" :files-unavailable="filesUnavailable"
+          <FunctionBrowser ref="browser" :session-generation="sessionGeneration" :project-id="projectId" :selected="selected" :address="position.address" :folder="folder" :files="files" :folders="folders" :revision="revision" :active="active" :files-unavailable="filesUnavailable"
             @navigate="emit('folder', $event)" @open="choose($event)" @choose="chooseFunction" @identity="identify"/>
         </aside>
         <div v-show="wide || (narrow ? pane === 'code' : pane !== 'inspector')" class="flex min-w-0 flex-1 flex-col">
@@ -292,7 +292,7 @@ async function save() {
             </form>
             <Button v-if="fn" size="icon" class="size-8" variant="ghost" :title="t('ghEditor.refresh')" :aria-label="t('ghEditor.refresh')" @click="go(snapshot(), 'reload')"><RefreshCw class="size-4"/></Button>
           </div>
-          <ProgramData v-if="selected && view !== 'pseudocode'" :key="selected + view" :project="projectId" :program="selected" :view="view" />
+          <ProgramData v-if="selected && view !== 'pseudocode'" :key="selected + view" :session-generation="sessionGeneration" :project="projectId" :program="selected" :view="view" />
           <FunctionCode v-if="fn && !metadataOnly" v-show="view === 'pseudocode'" ref="code" :fn="fn" :position="position" @jump="jump"/>
           <div v-else-if="view === 'pseudocode'" class="m-auto flex min-h-0 max-w-sm flex-col items-center gap-3 overflow-y-auto p-4 text-center text-sm text-muted-foreground">
             <CodeXml class="size-8" :class="{ 'animate-pulse': busy || opening }"/>

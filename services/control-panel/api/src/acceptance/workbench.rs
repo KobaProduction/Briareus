@@ -152,7 +152,7 @@ async fn check_save_and_release(f: &Fixture) {
     assert!(
         calls
             .iter()
-            .any(|(name, args)| name == "release_project_session"
+            .any(|(name, args)| name == "private_commands/release-session"
                 && args == &json!({"project_id":"ghp_fixture","close_project":true,"session_generation":"confirmed"}))
     );
     assert!(calls.iter().all(|(name, _)| name != "diagnostics"));

@@ -278,6 +278,9 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn worker_fence(&self) -> Option<&crate::worker_fence::WorkerFence> {
+        self.fence.as_deref()
+    }
     pub(crate) fn has_worker_fence(&self) -> bool {
         self.fence.is_some()
     }

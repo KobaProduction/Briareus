@@ -152,7 +152,7 @@ impl ProviderFixture {
         })
     }
 
-    async fn tool_result(&self, name: &str, args: &Value) -> Option<Value> {
+    pub(super) async fn tool_result(&self, name: &str, args: &Value) -> Option<Value> {
         if let Some(value) = self.project_policy(name, args).await {
             return Some(value);
         }

@@ -34,6 +34,7 @@ impl Jobs {
         }
         let cancelled = *cancel.borrow();
         self.persist_completion(&work, result, cancelled);
+        pool.statistics_job_finished();
         if ready_to_run {
             Self::refresh_statistics(&pool, &work);
         }

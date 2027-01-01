@@ -322,7 +322,7 @@ impl ProjectPool {
             })
     }
 
-    fn confirmed_lease_project(
+    pub(super) fn confirmed_lease_project(
         worker: &Worker,
         state: &mut Slot,
         id: &str,
@@ -423,6 +423,7 @@ impl ProjectPool {
         let project = Self::confirmed_lease_project(worker, &mut state, id)?;
         Ok(ProjectLease {
             _operation: ProjectOperation::new(worker),
+            passive: false,
             pool: self,
             worker,
             features: None,

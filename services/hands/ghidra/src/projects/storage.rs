@@ -149,6 +149,7 @@ impl ProjectPool {
         let mut routes = self.routes.lock().await;
         routes.assignments.remove(target.id);
         routes.records.remove(target.id);
+        self.overview_changed();
         self.recent.remove(target.id);
         *state = Slot::Idle;
         target.receipt()
@@ -296,6 +297,7 @@ impl ProjectPool {
         Self::confirm_rename_reply(&mut routes, state, source.id, reply, evidence)?;
         routes.assignments.remove(source.id);
         routes.records.remove(source.id);
+        self.overview_changed();
         self.recent.remove(source.id);
         self.recent.used(&new_id);
         routes.records.insert(new_id.clone(), dest.clone());

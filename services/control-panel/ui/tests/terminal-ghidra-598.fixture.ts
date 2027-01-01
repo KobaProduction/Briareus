@@ -112,7 +112,6 @@ controlPanelApi.projectStatistics = async (id, scope) => {
       changes:[{field:"hypothesis",before:2,after:3}]}] : [],
     modules, selected_programs:n, excluded:[], unavailable:[], completed_copies:{incoming:7, outgoing:2, incomplete:false}}
 }
-controlPanelApi.analysisCoverage = async () => ({})
 controlPanelApi.setAnalysisWorker = async () => { throw new Error("Worker mutation not allowed by fixture") }
 controlPanelApi.deleteAnalysisProject = async () => { throw new Error("Delete not allowed by fixture") }
 controlPanelApi.deleteWorkspace = async () => { throw new Error("Delete not allowed by fixture") }
@@ -229,6 +228,59 @@ if (view === "settings") {
     if (token !== "first" || project !== "fixture-project") throw new Error("Unexpected assignment")
     fixture.restarts.push(index)
     return {}
+  }
+}
+if (new URLSearchParams(location.search).has("contents")) {
+  const { eventBus } = await import("@/shared/events/bus")
+  eventBus.setSessionActive(true)
+  const signal = (project_id: string, type = "analysis.project.contents") =>
+    eventBus.publishMock("management.events", type, { project_id })
+  const mock = Object.assign(fixture, { signal, reads: 0, jobs: 0, currentGeneration: "confirmed" })
+  const inspect = controlPanelApi.analysisProject
+  const jobs = controlPanelApi.analysisJobs
+  controlPanelApi.analysisJobs = async (...args) => { mock.jobs++; return jobs(...args) }
+  controlPanelApi.analysisProject = async (...args) => {
+    const current = await inspect(...args)
+    current.session.session_generation = mock.currentGeneration
+    if (++mock.reads === 1) {
+      signal(args[0])
+      signal(args[0])
+    } else if (mock.reads !== 4) return current
+    // Omit completion on the fourth read to exercise missed-event recovery.
+    return { ...current, files: {}, programs: [], refreshing: true, programs_refreshing: true,
+      warnings: ["programs_unavailable", "project_files_unavailable"] }
+  }
+}
+if (new URLSearchParams(location.search).has("workers")) {
+  const { settingsApi } = await import("@/shared/api/settings")
+  settingsApi.analysisVocabulary = async () => ({ vocabulary: "standard" })
+  const { eventBus } = await import("@/shared/events/bus")
+  eventBus.setSessionActive(true)
+  const mock = Object.assign(fixture, { assignment: "first", emergencies: 0, workerReads: 0,
+    advance(assignment: string) {
+      mock.assignment = assignment
+      eventBus.publishMock("management.events", "analysis.overview.changed", {})
+    }
+  })
+  controlPanelApi.analysisWorkers = async () => {
+    mock.workerReads++
+    return { count: 2, workers: [
+      { worker_index: 0, assignment_token: mock.assignment, project_id: "fixture-project", project_name: "Fixture project", state: mock.assignment === "healthy" ? "idle" : "busy", enabled: true,
+        recovery_required: mock.assignment !== "healthy", pending_operation: mock.assignment === "healthy" ? null :
+          {kind:"http",operation_id:mock.assignment === "first" ? "current-operation" : "new-operation"} },
+      { worker_index: 1, project_id: null, state: "idle" },
+    ] }
+  }
+  controlPanelApi.recoverAnalysisWorker = async (index, token, project) => {
+    if (index !== 0 || token !== "first" || project !== "fixture-project") throw Error("Wrong worker")
+    fixture.restarts.push(index)
+    return { worker_index: index, previous_project_id: project, recovered: true }
+  }
+  controlPanelApi.emergencyRecoverAnalysisWorker = async (index, token, project, operation) => {
+    if (operation !== "current-operation") throw Error("Unexpected native operation")
+    if (index !== 0 || token !== "first" || project !== "fixture-project") throw Error("Wrong worker")
+    mock.emergencies++
+    return { worker_index: index, previous_project_id: project, recovered: false, pending: true }
   }
 }
 if (new URLSearchParams(location.search).has("editor")) {

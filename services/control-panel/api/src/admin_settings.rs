@@ -33,12 +33,6 @@ impl Settings {
     }
 }
 async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
-    if !s.hands.connected("ghidra").await {
-        if idle.is_some_and(|seconds| seconds != 900.0) {
-            return Err(ApiError::unavailable());
-        }
-        return Ok(unavailable_analysis());
-    }
     let (tool, arguments) = match idle {
         Some(seconds) => (
             "set_project_idle_timeout",
@@ -46,8 +40,12 @@ async fn reverse(s: &AdminState, idle: Option<f64>) -> Result<Value, ApiError> {
         ),
         None => ("project_session_settings", json!({})),
     };
-    let value = s.hands.call("ghidra", tool, arguments).await?;
-    validate_reverse_settings(value)
+    let result = crate::admin_hands::ghidra_settings_command(s, tool, arguments).await;
+    match (idle, result) {
+        (_, Ok(value)) => validate_reverse_settings(value),
+        (None, Err(_)) => Ok(unavailable_analysis()),
+        (Some(_), Err(error)) => Err(error),
+    }
 }
 
 fn validate_reverse_settings(value: Value) -> Result<Value, ApiError> {

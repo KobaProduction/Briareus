@@ -29,7 +29,7 @@ impl ProjectPool {
     }
 }
 
-pub(super) fn status(error: EngineError) -> StatusCode {
+pub(crate) fn status(error: EngineError) -> StatusCode {
     match error {
         EngineError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         EngineError::CallerRejected(_) => StatusCode::CONFLICT,

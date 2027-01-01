@@ -1,5 +1,6 @@
 //! Native public MCP facade. The Gateway remains the authorization boundary.
 mod response;
+pub(crate) use response::failure_category;
 use response::{annotate_ghidra, get_help};
 mod context;
 pub(crate) mod editor;
@@ -156,7 +157,7 @@ fn is_worker_tool(kind: LocalTool) -> bool {
     )
 }
 impl Ghidra {
-    async fn local(
+    pub(crate) async fn local(
         &self,
         kind: LocalTool,
         args: Arguments,
@@ -220,18 +221,49 @@ impl Ghidra {
         checked_native_context(entries, request)
     }
 
+    async fn native_lease(
+        &self,
+        id: &str,
+        passive: bool,
+    ) -> Result<crate::projects::ProjectLease<'_>, EngineError> {
+        if passive {
+            self.projects.try_index_lease(id).await
+        } else {
+            self.projects.lease(id).await
+        }
+    }
+
+    fn check_read_session(
+        native: &crate::engine::NativeTool,
+        session: Option<&str>,
+        generation: Option<&str>,
+        passive: bool,
+    ) -> Result<(), EngineError> {
+        if (passive || native.path == crate::bulk::STATS)
+            && session.is_some()
+            && generation != session
+        {
+            return Err(EngineError::CallerRejected(
+                "Project session changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn native_call(
         &self,
         native: &crate::engine::NativeTool,
         mut args: Arguments,
         session: Option<&str>,
+        passive: bool,
     ) -> Result<Value, EngineError> {
         let id = string_arg(&args, "project_id", true)?.to_owned();
         require_function_selector(native, &args)?;
         let editor = editor::Guard::take(&native.path, &mut args, session)?;
         let mut request = crate::dispatch::NativeRequest::from_descriptor(native, args, true)?;
-        let mut lease = self.projects.lease(&id).await?;
+        let mut lease = self.native_lease(&id, passive).await?;
         let generation = self.projects.activity.generation(&id);
+        Self::check_read_session(native, session, generation.as_deref(), passive)?;
         editor.check(&mut lease, generation.as_deref()).await?;
         Self::native_context(&mut lease, &mut request).await?;
         let result = lease
@@ -240,7 +272,7 @@ impl Ghidra {
         editor.receipt(result, &native.path, generation)
     }
 
-    fn notify_project_change(&self, target: &Target) {
+    pub(crate) fn notify_project_change(&self, target: &Target) {
         if (matches!(target, Target::Local(LocalTool::OpenProject))
             || matches!(target,Target::Native(t) if t.path=="/open_program"))
             && let Some(j) = &self.jobs
@@ -258,7 +290,7 @@ impl Ghidra {
             Ok(self.catalog.snapshot().await)
         }
     }
-    async fn invoke(&self, name: &str, args: Arguments) -> Result<Value, EngineError> {
+    pub(crate) async fn invoke(&self, name: &str, args: Arguments) -> Result<Value, EngineError> {
         let catalog = self.invocation_catalog(name).await?;
         let entry = catalog
             .get(name)
@@ -268,7 +300,7 @@ impl Ghidra {
             Target::Local(kind) => self.local(*kind, args, &catalog).await,
             Target::Native(native) => {
                 context::guard_public_documentation(native, &args)?;
-                self.native_call(native, args, None).await
+                self.native_call(native, args, None, false).await
             }
             Target::Evidence => crate::bulk::invoke(self, &catalog, name, args).await,
         };

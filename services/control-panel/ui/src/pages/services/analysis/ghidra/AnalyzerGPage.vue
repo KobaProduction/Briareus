@@ -8,6 +8,7 @@ import { notifications } from "@/shared/notifications/bus"
 import Button from "@/shared/ui/Button.vue"
 import PageHeader from "@/shared/ui/PageHeader.vue"
 import GhidraProjects from "./GhidraProjects.vue"
+import GhidraRecovery from "./GhidraRecovery.vue"
 
 const { t } = useI18n()
 const owner = ref<AnalysisVocabularySnapshot | null>(null)
@@ -103,5 +104,6 @@ watch(settings, active => { if (active && !owner.value) void load() }, { immedia
       </div>
       <p class="mt-4 text-xs text-muted-foreground">{{ t("analyzerG.clientRefresh") }}</p>
     </section>
+    <GhidraRecovery v-if="settings" />
   </div>
 </template>

@@ -36,7 +36,7 @@ export class StatisticsQueue {
     }
     const started = this.firstAt ?? now
     if (this.firstAt === null || this.dueAt > now) {
-      this.dueAt = Math.min(started + 5000, now + 3000)
+      this.dueAt = Math.min(started + 800, now + 250)
     }
     if (immediate) this.dueAt = now
     this.firstAt = started

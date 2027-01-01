@@ -34,7 +34,26 @@ export interface StatisticsChange {
   observed_ms: number
   changes: { field: keyof FunctionCounts; before: number; after: number }[]
 }
+export interface StatisticsTask {
+  task_id: string
+  session_generation: string
+  revision: number
+  processed: number
+  state: "queued" | "running" | "waiting" | "failed" | "completed" | "cancelled"
+}
+export interface PendingStatistics {
+  task?: StatisticsTask
+  project_id: string
+  pending: true
+  refreshing: true
+  live_available: boolean
+}
+
 export interface ProjectStatistics {
+  task?: StatisticsTask
+  pending?: false
+  refreshing?: boolean
+  refresh_failed?: boolean
   recent_changes?: StatisticsChange[]
   live_available?: boolean
   incremental?: boolean
@@ -53,7 +72,7 @@ export interface ProjectStatistics {
 export interface StatisticsScope { tree: string; deduplicate: boolean; exclude: string; paths?: string }
 
 export interface AnalysisState { overview: Record<string, unknown>; meta: Record<string, unknown> }
-export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[] }
+export interface AnalysisProjectState { session: Record<string, unknown>; files: Record<string, unknown>; programs: unknown[]; folder: string; warnings?: string[]; refreshing?: boolean; programs_refreshing?: boolean; cached?: boolean; observed_ms?: number | null }
 
 export interface QueueJob {
   folder?: string | null
@@ -94,7 +113,8 @@ export const analysisApi = {
     }, { notifyErrors: false }),
   cancelAnalysisJob: (id: string): Promise<unknown> => request(`/api/analysis/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   analysis: (): Promise<AnalysisState> => request("/api/analysis", { signal: AbortSignal.timeout(30000) }),
-  projectStatistics: (id: string, scope: StatisticsScope, signal: AbortSignal): Promise<ProjectStatistics> => {
+  refreshAnalysis: (): Promise<AnalysisState> => request("/api/analysis?refresh=true", { signal: AbortSignal.timeout(30000) }),
+  projectStatistics: (id: string, scope: StatisticsScope, signal: AbortSignal): Promise<ProjectStatistics | PendingStatistics> => {
     return request(statisticsEndpoint(id, scope), { signal }, { notifyErrors: false })
   },
   analysisProject: (id: string, folder = "/", signal?: AbortSignal): Promise<AnalysisProjectState> => request(`/api/analysis/projects/${encodeURIComponent(id)}?folder=${encodeURIComponent(folder)}`, { signal }, { notifyErrors: false }),
@@ -111,16 +131,15 @@ export const analysisApi = {
   hardStopWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/hard-stop`, { method: "POST", body: "{}" }),
   startWorker: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/start`, { method: "POST", body: "{}" }),
   clearAnalysisWorkerQueue: (index: number): Promise<Record<string, unknown>> => request(`/api/analysis/workers/${index}/clear-queue`, { method: "POST", body: "{}" }),
-  emergencyRecoverAnalysisWorker: (index: number, token: string, project: string | null): Promise<Record<string, unknown>> =>
-    request(`/api/analysis/workers/${index}/emergency-recovery`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project, discard_unsaved: true }) }),
+  emergencyRecoverAnalysisWorker: (index: number, token: string, project: string | null, operation_id?: string): Promise<Record<string, unknown>> =>
+    request(`/api/analysis/workers/${index}/emergency-recovery`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project, operation_id, discard_unsaved: true }) }),
   recoverAnalysisWorker: (index: number, token: string, project: string | null, reopen = false): Promise<Record<string, unknown>> =>
     request(`/api/analysis/workers/${index}/recover`, { method: "POST", body: jsonBody({ assignment_token: token, project_id: project, ...(reopen ? { reopen_project: true } : {}) }) }),
-  inspectAnalysisProgram: (id: string, program: string, view: string, offset = 0, functionAddress = ""): Promise<unknown> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program?program=${encodeURIComponent(program)}&view=${encodeURIComponent(view)}&offset=${offset}&function=${encodeURIComponent(functionAddress)}`),
+  inspectAnalysisProgram: (id: string, program: string, view: string, offset: number, functionAddress: string, generation: string, signal?: AbortSignal): Promise<unknown> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program?program=${encodeURIComponent(program)}&view=${encodeURIComponent(view)}&offset=${offset}&function=${encodeURIComponent(functionAddress)}&session_generation=${encodeURIComponent(generation)}`, { signal }),
   createAnalysisLabel: (id: string, program: string, address: string, name: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/label`, { method: "POST", body: jsonBody({ program, ...identity, address, name }) }),
-  openAnalysisProgram: (id: string, path: string, signal?: AbortSignal): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/open`, { method: "POST", signal, body: jsonBody({ path }) }),
+  openAnalysisProgram: (id: string, path: string, generation: string, signal?: AbortSignal): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/open`, { method: "POST", signal, body: jsonBody({ path, session_generation: generation }) }),
   renameAnalysisVariable: (id: string, program: string, address: string, oldName: string, newName: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable/rename`, { method: "POST", body: jsonBody({ program, ...identity, address, old_name: oldName, new_name: newName }) }),
   setAnalysisVariableType: (id: string, program: string, address: string, variableName: string, newType: string, expectedType: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/variable`, { method: "POST", body: jsonBody({ program, ...identity, address, variable_name: variableName, new_type: newType, expected_type: expectedType }) }),
   setAnalysisPrototype: (id: string, program: string, address: string, prototype: string, expectedPrototype: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/function/prototype`, { method: "POST", body: jsonBody({ program, ...identity, address, prototype, expected_prototype: expectedPrototype }) }),
   saveAnalysisProgram: (id: string, program: string, identity: ProgramIdentity): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/program/save`, { method: "POST", body: jsonBody({ program, ...identity }) }),
-  analysisCoverage: (id: string, program: string, full = false): Promise<Record<string, unknown>> => request(`/api/analysis/projects/${encodeURIComponent(id)}/coverage?program=${encodeURIComponent(program)}&full=${full}`),
 }

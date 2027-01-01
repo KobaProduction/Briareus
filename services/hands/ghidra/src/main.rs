@@ -154,20 +154,18 @@ struct IdleLifecycle {
 
 use briareus_ghidra::scheduling;
 impl IdleLifecycle {
-    fn with_scheduler(
-        &self,
-        app: axum::Router,
-        token: &str,
-        supervisor: Option<Supervisor>,
-        catalog: LiveCatalog,
-    ) -> axum::Router {
-        let owner = self
-            .projects
+    fn owner_routes(&self, handler: &Ghidra, reads: axum::Router) -> axum::Router {
+        self.projects
             .policy_router()
-            .merge(
-                self.projects
-                    .restart_router(supervisor, self.jobs.clone(), catalog),
-            );
+            .merge(reads)
+            .merge(self.projects.restart_router(
+                handler.supervisor.clone(),
+                self.jobs.clone(),
+                handler.catalog.clone(),
+            ))
+    }
+
+    fn with_scheduler(&self, app: axum::Router, token: &str, owner: axum::Router) -> axum::Router {
         match &self.scheduler {
             Some(s) => app.merge(briareus_scheduler::router_with_owner_routes(
                 s.queue.clone(),
@@ -289,16 +287,20 @@ struct ReadyService {
 }
 
 impl ReadyService {
-    fn new(config: config::Config, handler: Ghidra, lifecycle: IdleLifecycle) -> Self {
-        let supervisor = handler.supervisor.clone();
-        let catalog = handler.catalog.clone();
+    fn new(
+        config: config::Config,
+        handler: Ghidra,
+        lifecycle: IdleLifecycle,
+        reads: axum::Router,
+    ) -> Self {
+        let owner = lifecycle.owner_routes(&handler, reads);
         let app = private_mcp_router(
             handler,
             config.identity.clone(),
             config.discovery.environment.clone(),
             config.private_http,
         );
-        let app = lifecycle.with_scheduler(app, &config.service_token, supervisor, catalog);
+        let app = lifecycle.with_scheduler(app, &config.service_token, owner);
         let enabled = lifecycle.telemetry.enabled();
         Self {
             identity: config.identity,

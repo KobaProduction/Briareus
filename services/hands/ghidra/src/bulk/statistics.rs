@@ -1,8 +1,11 @@
 use super::*;
+mod index;
+pub(crate) use index::Index;
+mod projection;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, serde::Serialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct Scope {
     tree: String,
@@ -234,6 +237,7 @@ impl Partial {
 
 #[derive(Default)]
 struct Snapshot {
+    fingerprints: Option<BTreeMap<String, [u8; 32]>>,
     totals: Counts,
     partial: Option<Partial>,
     modules: Vec<Value>,
@@ -264,12 +268,28 @@ impl Snapshot {
     fn add_module(&mut self, row: Value, partial: Partial, dedup: bool) -> Result<(), EngineError> {
         let path = partial.path.clone();
         self.paths.insert(path.clone());
+        if let Some(keys) = self.fingerprints.as_mut() {
+            let mut digest = Sha256::new();
+            partial.hash(&row, &mut digest);
+            keys.insert(path.clone(), digest.finalize().into());
+        }
         partial.hash(&row, &mut self.digest);
+        self.classify_module(row, &path, &partial, dedup)?;
+        Ok(())
+    }
+
+    fn classify_module(
+        &mut self,
+        row: Value,
+        path: &str,
+        partial: &Partial,
+        dedup: bool,
+    ) -> Result<(), EngineError> {
         if row["unavailable"].is_string() {
             self.unavailable.push(row);
         } else if row["excluded"] == true {
             self.excluded.push(row);
-        } else if dedup && let Some(original) = self.duplicate(&row, &path) {
+        } else if dedup && let Some(original) = self.duplicate(&row, path) {
             self.excluded
                 .push(json!({"path":path,"duplicate_of":original}));
         } else {
@@ -307,10 +327,13 @@ impl Snapshot {
     fn finish(self, project: &str) -> Value {
         let mut totals = metrics(&self.totals);
         totals["programs"] = json!(self.modules.len());
-        json!({"project_id":project,"observed_ms":self.observed,"started_ms":self.started,
+        let mut result = json!({"project_id":project,"observed_ms":self.observed,"started_ms":self.started,
             "snapshot_version":hex(&self.digest.finalize()),"complete":self.unavailable.is_empty(),
-            "selected_programs":self.paths.len(),"totals":totals,"modules":self.modules,
-            "unavailable":self.unavailable,"excluded":self.excluded})
+            "selected_programs":self.paths.len(),"totals":totals});
+        result["modules"] = Value::Array(self.modules);
+        result["unavailable"] = Value::Array(self.unavailable);
+        result["excluded"] = Value::Array(self.excluded);
+        result
     }
 }
 
@@ -323,7 +346,7 @@ pub(super) async fn run(session: &Session<'_>, args: Args) -> Result<Value, Engi
     snapshot
         .digest
         .update(json!([session.project, scope.deduplicate]).to_string());
-    pages(session, &scope, &mut snapshot).await?;
+    pages(session, &scope, &mut snapshot, None).await?;
     Ok(snapshot.finish(&session.project))
 }
 
@@ -331,14 +354,15 @@ async fn pages(
     session: &Session<'_>,
     scope: &Scope,
     snapshot: &mut Snapshot,
+    task: Option<&index::Scan<'_>>,
 ) -> Result<(), EngineError> {
     let mut cursor = String::new();
     loop {
-        let body = json!({"paths":scope.paths,"exclude":scope.exclude_paths,"after":cursor});
-        let page = session
-            .call(STATS, json!({"program_tree":scope.tree}), body)
-            .await?;
+        let page = load_page(session, scope, &cursor, task).await?;
         let next = snapshot.absorb(&page, scope.deduplicate)?;
+        if let Some(task) = task {
+            task.processed(snapshot.paths.len());
+        }
         if next.is_empty() {
             let complete = snapshot.partial.is_none();
             return complete.then_some(()).ok_or_else(protocol);
@@ -349,6 +373,22 @@ async fn pages(
         cursor = next;
     }
 }
+
+async fn load_page(
+    session: &Session<'_>,
+    scope: &Scope,
+    cursor: &str,
+    task: Option<&index::Scan<'_>>,
+) -> Result<Value, EngineError> {
+    let body = json!({"paths":scope.paths,"exclude":scope.exclude_paths,"after":cursor});
+    if let Some(task) = task {
+        return task.page(session, scope, body).await;
+    }
+    session
+        .call(STATS, json!({"program_tree":scope.tree}), body)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

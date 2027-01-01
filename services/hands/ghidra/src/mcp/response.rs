@@ -59,7 +59,7 @@ const SAVE_FAILURES: &[&str] = &[
     "Cannot save detached program before close",
 ];
 
-fn failure_category(error: &EngineError) -> &'static str {
+pub(crate) fn failure_category(error: &EngineError) -> &'static str {
     let (EngineError::Rejected(message) | EngineError::CallerRejected(message)) = error else {
         return error.code();
     };

@@ -66,6 +66,8 @@ fn address_ok(address: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
+    file_id: Option<String>,
+    session_generation: Option<String>,
     program: String,
     #[serde(default)]
     q: String,
@@ -78,23 +80,32 @@ async fn functions(
     Path(id): Path<String>,
     Query(query): Query<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    program(&id, &query.program)?;
+    validate_search(&id, &query)?;
+    let mut args =
+        json!({"project_id":id,"program":query.program,"offset":query.offset,"limit":101});
+    if !query.q.trim().is_empty() {
+        args["filter"] = json!(query.q.trim());
+    }
+    let data = ghidra_reads::editor(
+        &s,
+        "list_functions_enhanced",
+        args,
+        query.file_id.as_deref(),
+        query.session_generation.as_deref(),
+    )
+    .await?;
+    views::page(data, &query.program, query.offset).map(Json)
+}
+
+fn validate_search(id: &str, query: &Search) -> Result<(), ApiError> {
+    program(id, &query.program)?;
     if query.q.len() > 512
         || query.q.chars().any(char::is_control)
         || query.offset > i32::MAX as u32 - 101
     {
         return Err(ApiError::validation("Invalid function search"));
     }
-    let mut args =
-        json!({"project_id":id,"program":query.program,"offset":query.offset,"limit":101});
-    if !query.q.trim().is_empty() {
-        args["filter"] = json!(query.q.trim());
-    }
-    let data = s
-        .hands
-        .call("ghidra", "list_functions_enhanced", args)
-        .await?;
-    views::page(data, &query.program, query.offset).map(Json)
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -102,6 +113,7 @@ async fn functions(
 struct Target {
     #[serde(default)]
     metadata: bool,
+    session_generation: Option<String>,
     file_id: Option<String>,
     program: String,
     address: String,
@@ -116,6 +128,22 @@ pub(super) fn validate(id: &str, path: &str, address: &str) -> Result<(), ApiErr
 }
 
 impl Target {
+    async fn read(
+        &self,
+        s: &AdminState,
+        operation: &'static str,
+        args: Value,
+    ) -> Result<Value, ApiError> {
+        ghidra_reads::editor(
+            s,
+            operation,
+            args,
+            self.file_id.as_deref(),
+            self.session_generation.as_deref(),
+        )
+        .await
+    }
+
     fn args(&self, id: &str) -> Result<Value, ApiError> {
         validate(id, &self.program, &self.address)?;
         if let Some(id) = &self.file_id {
@@ -150,14 +178,11 @@ async fn function(
 ) -> Result<Json<Value>, ApiError> {
     let mut args = target.args(&id)?;
     if target.metadata {
-        let data = s
-            .hands
-            .call("ghidra", "get_function_by_address", args)
-            .await?;
+        let data = target.read(&s, "get_function_by_address", args).await?;
         return views::metadata(&target, data);
     }
     args["structured"] = json!(true);
-    let view = object(s.hands.call("ghidra", "decompile_function", args).await?)?;
+    let view = object(target.read(&s, "decompile_function", args).await?)?;
     views::decompiled(&target, view)
 }
 
@@ -196,10 +221,7 @@ async fn comments(
     Path(id): Path<String>,
     Query(target): Query<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    let data = s
-        .hands
-        .call("ghidra", "get_comment", target.args(&id)?)
-        .await?;
+    let data = target.read(&s, "get_comment", target.args(&id)?).await?;
     target.verify(&data)?;
     let address = &data["address_full"];
     verify_address(&target.address, &data["address_full"])?;
@@ -219,9 +241,8 @@ async fn evidence(
     Path(id): Path<String>,
     Query(target): Query<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    let result = s
-        .hands
-        .call("ghidra", "read_function_evidence", target.args(&id)?)
+    let result = target
+        .read(&s, "read_function_evidence", target.args(&id)?)
         .await?;
     if !["file_id", "revision", "raw_name", "name", "confidence"]
         .iter()
@@ -343,21 +364,6 @@ async fn rename(
     .await
 }
 
-fn check_write(
-    tool: &str,
-    result: Result<Value, crate::dependencies::ProviderError>,
-) -> Result<Value, ApiError> {
-    let result = match result {
-        Err(crate::dependencies::ProviderError::EditRejected) => {
-            return Err(ApiError::conflict(
-                "Ghidra rejected the edit. Reload the function and check the current annotation.",
-            ));
-        }
-        other => object(other?)?,
-    };
-    confirm_edit(tool, result)
-}
-
 fn confirm_edit(tool: &str, result: Value) -> Result<Value, ApiError> {
     if result["status"] == "rejected" {
         return Err(ApiError::validation(
@@ -407,8 +413,8 @@ pub(super) async fn edit(
     )?;
     args["project_id"] = json!(id);
     let location = json!({"project_id":id,"program":args["program"],"file_id":args["file_id"]});
-    let result = s.hands.call("ghidra", tool, args).await;
-    let result = check_write(tool, result)?;
+    let result = ghidra_reads::native_command(s, tool, args).await?;
+    let result = confirm_edit(tool, result)?;
     s.publish("management.events", event, location).await;
     Ok(Json(result))
 }

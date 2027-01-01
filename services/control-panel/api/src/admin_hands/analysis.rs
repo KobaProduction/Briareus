@@ -1,9 +1,6 @@
 //! Ghidra project, worker and coverage administration.
-use super::{PublishedMutation, array, change, object, valid_id};
-use crate::{
-    admin::{AdminState, ApiError},
-    snapshots::{self, CoverageParameters, OVERVIEW},
-};
+use super::{PublishedMutation, array, change, ghidra_reads, valid_id};
+use crate::admin::{AdminState, ApiError};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -28,7 +25,6 @@ fn project_routes() -> Router<AdminState> {
             "/admin/api/analysis/projects/{id}/release",
             post(release_project),
         )
-        .route("/admin/api/analysis/projects/{id}/coverage", get(coverage))
 }
 fn worker_routes() -> Router<AdminState> {
     let jobs = get(project_jobs).post(super::analysis_jobs::start);
@@ -67,9 +63,27 @@ fn worker_action_routes() -> Router<AdminState> {
         )
 }
 
-async fn analysis(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let (overview, meta) = s.snapshots.view(OVERVIEW).await?;
-    Ok(Json(json!({"overview":overview,"meta":meta})))
+#[derive(Deserialize, Default)]
+struct OverviewRefresh {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn analysis(
+    State(s): State<AdminState>,
+    Query(query): Query<OverviewRefresh>,
+) -> Result<Json<Value>, ApiError> {
+    // The Hand owns the catalog and coalesces scans. Read it directly even
+    // when the dashboard has no snapshot yet (for example after startup).
+    let overview = ghidra_reads::overview(&s, query.refresh).await?;
+    if query.refresh {
+        // Only the reconciler can complete an overview claim. Writing here
+        // would hide this change from subscribers in other tabs.
+        crate::runtime_reconciliation::OVERVIEW_CHANGED.notify_one();
+    }
+    Ok(Json(
+        json!({"overview":overview,"meta":{"status":"ready","stale":false}}),
+    ))
 }
 fn root() -> String {
     "/".into()
@@ -79,89 +93,13 @@ struct Folder {
     #[serde(default = "root")]
     folder: String,
 }
-pub(super) fn project_programs(value: Value) -> Result<Value, ApiError> {
-    if value.is_array() {
-        return Ok(value);
-    }
-    value
-        .get("programs")
-        .or_else(|| value.get("open_programs"))
-        .filter(|value| value.is_array())
-        .cloned()
-        .ok_or_else(ApiError::provider)
-}
-
-async fn active_project_contents(
-    s: &AdminState,
-    id: &str,
-    folder: &str,
-) -> (Value, Value, Vec<&'static str>) {
-    // Native operations on a single project worker are dispatched sequentially.
-    let (files, file_warning) = read_project_files(s, id, folder).await;
-    let (programs, program_warning) = read_active_programs(s, id).await;
-    let warnings = [file_warning, program_warning]
-        .into_iter()
-        .flatten()
-        .collect();
-    (files, programs, warnings)
-}
-
-async fn read_project_files(
-    s: &AdminState,
-    id: &str,
-    folder: &str,
-) -> (Value, Option<&'static str>) {
-    let result = s
-        .hands
-        .call(
-            "ghidra",
-            "list_project_files",
-            json!({"project_id":id,"folder":folder}),
-        )
-        .await;
-    match result.ok().and_then(|v| object(v).ok()) {
-        Some(value) => (value, None),
-        None => (
-            json!({"files":[],"folders":[]}),
-            Some("project_files_unavailable"),
-        ),
-    }
-}
-
-async fn read_active_programs(s: &AdminState, id: &str) -> (Value, Option<&'static str>) {
-    let result = s
-        .hands
-        .call("ghidra", "list_open_programs", json!({"project_id":id}))
-        .await;
-    match result.ok().and_then(|v| project_programs(v).ok()) {
-        Some(value) => (value, None),
-        None => (json!([]), Some("programs_unavailable")),
-    }
-}
-
-pub(super) async fn project_session(s: &AdminState, id: &str) -> Result<Value, ApiError> {
-    object(
-        s.hands
-            .call("ghidra", "project_session_info", json!({"project_id":id}))
-            .await?,
-    )
-}
-
 async fn project(
     State(s): State<AdminState>,
     Path(id): Path<String>,
     Query(q): Query<Folder>,
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
-    let session = project_session(&s, &id).await?;
-    let (files, programs, warnings) = if session["session"] == "active" {
-        active_project_contents(&s, &id, &q.folder).await
-    } else {
-        (json!({}), json!([]), Vec::new())
-    };
-    Ok(Json(
-        json!({"session":session,"files":files,"programs":programs,"folder":q.folder,"warnings":warnings}),
-    ))
+    Ok(Json(ghidra_reads::project(&s, &id, &q.folder).await?))
 }
 
 #[derive(Deserialize)]
@@ -204,11 +142,7 @@ async fn open_project(
 mod guarded;
 use guarded::{delete_project, release_project};
 async fn job_capacity(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(object(
-        s.hands
-            .call("ghidra", "job_capacity_settings", json!({}))
-            .await?,
-    )?))
+    Ok(Json(ghidra_reads::capacity(&s).await?))
 }
 #[derive(Deserialize)]
 struct JobCapacityInput {
@@ -248,7 +182,7 @@ async fn workers(State(s): State<AdminState>) -> Result<Json<Value>, ApiError> {
     ))
 }
 async fn worker_state(s: &AdminState, index: u32) -> Result<Value, ApiError> {
-    let v = snapshots::overview(&s.hands).await?;
+    let v = super::project_policy::assignments(s).await?;
     v["workers"]
         .as_array()
         .and_then(|v| {
@@ -287,15 +221,7 @@ async fn heap(
     State(s): State<AdminState>,
     Path(index): Path<u32>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(object(
-        s.hands
-            .call(
-                "ghidra",
-                "worker_heap_settings",
-                json!({"worker_index":index}),
-            )
-            .await?,
-    )?))
+    Ok(Json(ghidra_reads::heap(&s, index).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -352,7 +278,7 @@ async fn worker_operation(
     tool: &str,
     args: Value,
 ) -> Result<Json<Value>, ApiError> {
-    let result = object(s.hands.call("ghidra", tool, args).await?)?;
+    let result = ghidra_reads::command(s, tool, args).await?;
     let worker = worker_state(s, index).await?;
     let response = json!({"operation":op,"result":result,"worker":worker});
     s.publish(
@@ -377,43 +303,6 @@ async fn clear_queue(
     .await
 }
 #[derive(Deserialize)]
-struct Coverage {
-    program: String,
-    #[serde(default)]
-    full: bool,
-}
-async fn enqueue_coverage(s: &AdminState, params: &CoverageParameters) -> Result<String, ApiError> {
-    let key = snapshots::coverage_key(params);
-    s.snapshots
-        .ensure(
-            &key,
-            "reverse_coverage",
-            json!(params),
-            if params.full { 1800 } else { 600 },
-        )
-        .await?;
-    s.coverage_wake.notify_one();
-    Ok(key)
-}
-
-async fn coverage(
-    State(s): State<AdminState>,
-    Path(id): Path<String>,
-    Query(q): Query<Coverage>,
-) -> Result<Json<Value>, ApiError> {
-    valid_id(&id)?;
-    valid_id(&q.program)?;
-    let params = CoverageParameters {
-        project_id: id,
-        program: q.program,
-        full: q.full,
-    };
-    let key = enqueue_coverage(&s, &params).await?;
-    let (coverage, meta) = s.snapshots.view(&key).await?;
-    Ok(Json(json!({"coverage":coverage,"meta":meta})))
-}
-
-#[derive(Deserialize)]
 struct JobPage {
     #[serde(default)]
     offset: usize,
@@ -426,7 +315,7 @@ async fn project_jobs(
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
     let args = json!({"project_id":id,"limit":100,"offset":page.offset,"compact":true});
-    let result = object(s.hands.call("ghidra", "job_list", args).await?)?;
+    let result = ghidra_reads::jobs(&s, args).await?;
     if result["project_id"] != id
         || !result["jobs"].is_array()
         || !result["journal_healthy"].is_boolean()
@@ -444,7 +333,7 @@ async fn cancel_job(
         .map_err(|_| ApiError::bad("invalid job_id"))?
         .to_string();
     let args = json!({"job_id":id});
-    let result = object(s.hands.call("ghidra", "job_cancel", args).await?)?;
+    let result = ghidra_reads::command(&s, "job_cancel", args).await?;
     validate_cancel(&id, &result)?;
     s.publish(
         "management.events",

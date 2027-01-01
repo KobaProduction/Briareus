@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(all(test, unix))]
+#[path = "completion_tests.rs"]
+mod tests;
+
 pub(super) fn partial_analysis(progress: &Progress, export_c: bool) -> bool {
     progress.stage == "finished"
         && progress.total > 0
@@ -77,16 +81,19 @@ fn summary_is_partial(record: &Record, work: &Work, value: &Value) -> bool {
             && review::finished_with_missing_functions(progress))
 }
 
-fn complete_failure(record: &mut Record, error: EngineError, cancelled: bool) {
+fn failure_state(record: &Record, error: &EngineError, cancelled: bool) -> State {
     let dispatched = record.state == State::Running;
     let ambiguous = dispatched && matches!(error, EngineError::OutcomeUnknown);
-    let state = if ambiguous {
+    if ambiguous {
         State::OutcomeUnknown
     } else if matches!(error, EngineError::Queue("cancelled")) || (cancelled && !dispatched) {
         State::Cancelled
     } else {
         State::Failed
-    };
+    }
+}
+fn complete_failure(record: &mut Record, error: EngineError, cancelled: bool) {
+    let state = failure_state(record, &error, cancelled);
     let code = match state {
         State::Cancelled => "cancelled",
         _ => error.code(),
@@ -95,7 +102,10 @@ fn complete_failure(record: &mut Record, error: EngineError, cancelled: bool) {
     record.retryable = error.retryable() && !cancelled;
     record.read_plan = None;
     record.restored = false;
-    record.finish(state, None, Some(error.to_string()), !ambiguous);
+    // A verified worker recovery may have observed Running after the lease
+    // dropped. Termination is known even though the operation outcome is not.
+    let terminated = state != State::OutcomeUnknown || record.native_termination_confirmed;
+    record.finish(state, None, Some(error.to_string()), terminated);
 }
 
 fn final_progress(record: &mut Record) {

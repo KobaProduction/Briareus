@@ -147,6 +147,7 @@ impl ProjectPool {
         *state = Slot::Active(candidate.project.clone());
         touch_worker(candidate.worker);
         self.activity.opened(candidate.id);
+        self.overview_changed();
         self.recent.used(candidate.id);
         Ok(session_receipt(
             candidate.id,

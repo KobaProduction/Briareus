@@ -132,6 +132,10 @@ impl Jobs {
     pub fn start_queue(&self, pool: &ProjectPool, telemetry: Telemetry) -> Result<(), EngineError> {
         self.telemetry.set(telemetry).map_err(|_| storage())?;
         let mut journal = self.journal.lock().map_err(|_| storage())?;
+        journal.notify = Some(pool.job_notifier());
+        self.restore_queue(pool, &mut journal)
+    }
+    fn restore_queue(&self, pool: &ProjectPool, journal: &mut Journal) -> Result<(), EngineError> {
         let restored = journal
             .records
             .values()

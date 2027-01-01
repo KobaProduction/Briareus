@@ -102,18 +102,25 @@ function update(id: string, operation: string, program: string, input: object): 
   return request(path(id, operation), { method: "POST", body: jsonBody({ ...input, program }) })
 }
 
+function identity(file?: string, generation?: string): Record<string, string> {
+  const query: Record<string, string> = {}
+  if (file) query.file_id = file
+  if (generation) query.session_generation = generation
+  return query
+}
+
 export const editorApi = {
-  analysisFunctions: (id: string, program: string, q: string, offset = 0, signal?: AbortSignal) =>
-    read<AnalysisFunctionPage>(id, "functions", { program, q, offset: String(offset) }, signal),
-  analysisFunction: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string) =>
-    read<AnalysisFunction>(id, "function", { program, address, ...(expectedFileId ? { file_id: expectedFileId } : {}) }, signal),
-  analysisFunctionMetadata: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string) =>
+  analysisFunctions: (id: string, program: string, q: string, offset = 0, signal?: AbortSignal, generation?: string, file?: string) =>
+    read<AnalysisFunctionPage>(id, "functions", { program, q, offset: String(offset), ...identity(file, generation) }, signal),
+  analysisFunction: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string, generation?: string) =>
+    read<AnalysisFunction>(id, "function", { program, address, ...identity(expectedFileId, generation) }, signal),
+  analysisFunctionMetadata: (id: string, program: string, address: string, signal?: AbortSignal, expectedFileId?: string, generation?: string) =>
     read<Pick<AnalysisFunction, "program" | "address" | "name" | "signature" | keyof ProgramIdentity>>(
-      id, "function", { program, address, metadata: "true", ...(expectedFileId ? { file_id: expectedFileId } : {}) }, signal),
-  analysisComments: (id: string, program: string, address: string, signal?: AbortSignal) =>
-    read<AnalysisComments>(id, "function/comments", { program, address }, signal),
-  analysisAnnotation: (id: string, program: string, address: string, signal?: AbortSignal) =>
-    read<AnalysisAnnotation>(id, "function/annotation", { program, address }, signal),
+      id, "function", { program, address, metadata: "true", ...identity(expectedFileId, generation) }, signal),
+  analysisComments: (id: string, program: string, address: string, signal?: AbortSignal, target?: ProgramIdentity) =>
+    read<AnalysisComments>(id, "function/comments", { program, address, ...identity(target?.file_id, target?.session_generation) }, signal),
+  analysisAnnotation: (id: string, program: string, address: string, signal?: AbortSignal, target?: ProgramIdentity) =>
+    read<AnalysisAnnotation>(id, "function/annotation", { program, address, ...identity(target?.file_id, target?.session_generation) }, signal),
   setAnalysisComment: (id: string, program: string, input: AnalysisCommentInput) =>
     update(id, "function/comments", program, input),
   annotateFunction: (id: string, program: string, input: AnalysisAnnotationInput) =>

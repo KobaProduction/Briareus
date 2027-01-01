@@ -84,6 +84,8 @@ let unsubscribe: (() => void) | undefined
 let clock: ReturnType<typeof setInterval>
 onMounted(() => {
   unsubscribe = eventBus.subscribe("management.events", event => {
+    const id = (event.data as { project_id?: string } | null)?.project_id
+    if (event.type === "analysis.jobs.changed" && id && id !== props.project) return
     if (["analysis.jobs.changed","analysis.worker.clear_queue","snapshot","reconcile"].includes(event.type)) void load()
   })
   clock = setInterval(() => { now.value = Date.now() }, 1000)

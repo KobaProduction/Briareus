@@ -40,6 +40,16 @@ pub(super) async fn write(f: &Fixture, api: &str, body: Value) -> Value {
         .await
 }
 
+pub(super) async fn open_boot(f: &Fixture, project: &str) {
+    let status = f.get(&format!("{project}/save-status")).await;
+    write(
+        f,
+        &format!("{project}/program/open"),
+        json!({"path":BOOT, "session_generation":status["session_generation"]}),
+    )
+    .await;
+}
+
 async fn detail(f: &Fixture, api: &str, program: &str, address: &str) -> Value {
     f.get(&format!(
         "{api}/function?program={program}&address={address}"
@@ -73,7 +83,7 @@ async fn follow_external(f: &Fixture, api: &str) {
     assert_eq!(pending["reason"], "program_closed", "{source}");
     assert_eq!(pending["program"], LIB);
     assert!(pending["address"].is_null());
-    write(f, &format!("{api}/open"), json!({"path":LIB})).await;
+    open_external(f, api, &source).await;
     let source = detail(f, api, BOOT, EXTERNAL).await;
     let call = &source["calls"][0];
     assert_eq!(call["kind"], "external");
@@ -83,6 +93,25 @@ async fn follow_external(f: &Fixture, api: &str) {
     assert_eq!(target["name"], "ReadTicks");
     assert_eq!(target["file_id"], pending["file_id"]);
     assert_eq!(call["file_id"], target["file_id"]);
+}
+
+async fn open_external(f: &Fixture, api: &str, source: &Value) {
+    let open = format!("{api}/open");
+    f.mutate(
+        reqwest::Method::POST,
+        &open,
+        json!({"path":LIB, "session_generation":"stale"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let unchanged = detail(f, api, BOOT, EXTERNAL).await;
+    assert_eq!(unchanged["calls"][0]["reason"], "program_closed");
+    write(
+        f,
+        &open,
+        json!({"path":LIB, "session_generation":source["session_generation"]}),
+    )
+    .await;
 }
 
 async fn reject_stale_symbols(f: &Fixture, api: &str, view: &Value) {
@@ -195,7 +224,7 @@ pub(super) async fn release(f: &Fixture, project: &str) {
 
 async fn verify_after_reopen(f: &Fixture, project: &str, api: &str) {
     write(f, &format!("{project}/open"), json!({})).await;
-    write(f, &format!("{api}/open"), json!({"path":BOOT})).await;
+    open_boot(f, project).await;
     let read = format!("{api}/function/annotation?program={BOOT}&address={MAIN}");
     let evidence = f.get(&read).await;
     assert_eq!(evidence["raw_name"], "read_sensor_pair__GUESS");
@@ -212,7 +241,7 @@ async fn authenticated_editor_against_disposable_ghidra() {
     let project = project(&f).await;
     let api = format!("{project}/program");
     write(&f, &format!("{project}/open"), json!({})).await;
-    write(&f, &format!("{api}/open"), json!({"path":BOOT})).await;
+    open_boot(&f, &project).await;
     let view = lookup(&f, &api).await;
     follow_external(&f, &api).await;
     reject_stale_symbols(&f, &api, &view).await;

@@ -23,12 +23,13 @@ async fn project_analysis_routes_only_native_scope() {
 }
 
 async fn check_arguments(f: &Fixture, folder: &str, id: &str) {
-    let calls = f.provider.calls.lock().await;
-    let (_, args) = calls
-        .iter()
-        .rev()
-        .find(|(t, _)| t == "start_project_analysis_job")
-        .unwrap();
+    let calls = std::mem::take(&mut *f.provider.calls.lock().await);
+    let [(read, scope), (command, args)] = calls.as_slice() else {
+        panic!("expected exactly one owner read and one command");
+    };
+    assert_eq!(read, "private_project");
+    assert_eq!(scope, &json!({"project_id":"ghp_idle","folder":"/"}));
+    assert_eq!(command, "private_commands/start-project-analysis");
     assert_eq!(
         args,
         &json!({"project_id":"ghp_idle","folder":folder,"job_id":id,"session_generation":"confirmed"})
@@ -74,9 +75,5 @@ async fn project_analysis_blocks_invalid_or_unauthorized_requests() {
 
 async fn assert_no_dispatch(f: &Fixture) {
     let calls = f.provider.calls.lock().await;
-    assert!(
-        !calls
-            .iter()
-            .any(|(t, _)| t == "start_project_analysis_job" || t == "close_program")
-    );
+    assert!(calls.iter().all(|(name, _)| name == "private_project"));
 }

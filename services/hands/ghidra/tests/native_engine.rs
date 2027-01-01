@@ -306,10 +306,16 @@ async fn ambiguous_http_failure_is_not_retried() {
 }
 
 #[tokio::test]
-async fn startup_rejects_unknown_existing_session() {
+async fn startup_quarantines_unknown_session_without_taking_ownership() {
     let (state, engine, task) = fixture().await;
     *state.active.lock().await = Some("alpha".into());
-    assert!(ProjectPool::connect(vec![engine]).await.is_err());
+    let pool = ProjectPool::connect(vec![engine]).await.unwrap();
+    let status = pool.workers().await;
+    assert_eq!(status["workers"][0]["state"], "uncertain");
+    assert_eq!(status["recovery_required_workers"], 1);
+    assert!(pool.open_project(&id("alpha")).await.is_err());
+    assert!(pool.open_project(&id("beta")).await.is_err());
+    assert_eq!(state.active.lock().await.as_deref(), Some("alpha"));
     assert_eq!(state.opened.load(Ordering::SeqCst), 0);
     task.abort();
 }

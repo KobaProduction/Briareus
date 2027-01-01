@@ -2,9 +2,12 @@
 mod publisher;
 #[cfg(test)]
 mod tests;
+mod views;
 
 use super::*;
+use crate::bulk::statistics::Index;
 use briareus_hand_core::DiscoveryConfig;
+use std::sync::Weak;
 use std::{collections::BTreeSet, sync::OnceLock};
 use tokio::sync::mpsc;
 
@@ -14,7 +17,11 @@ const MAX_PROJECTS: usize = 64;
 const COALESCE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Default)]
-pub(super) struct CoverageEvents(Arc<OnceLock<Sender>>);
+pub(super) struct CoverageEvents(
+    Arc<OnceLock<Sender>>,
+    Arc<OnceLock<Weak<Index>>>,
+    Arc<views::Views>,
+);
 
 struct Sender {
     changes: mpsc::Sender<Change>,
@@ -25,6 +32,8 @@ enum Scope {
     Program(String),
     Project,
     Autosave,
+    Signal(&'static str),
+    Task(Value),
 }
 
 enum Effect {
@@ -49,7 +58,10 @@ pub(super) struct Pending<'a> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         if let Some(change) = self.change.take() {
-            self.events.send(change);
+            self.events.dispatched(&change, self.endpoint);
+            if self.endpoint != "/switch_program" {
+                self.events.send(change);
+            }
         }
     }
 }
@@ -60,6 +72,7 @@ fn affects_coverage(call: &ProjectCall<'_>) -> bool {
             call.path,
             "/save_program"
                 | "/save_all_programs"
+                | "/switch_program"
                 | "/open_program"
                 | "/close_program"
                 | "/load_program_from_project"
@@ -113,6 +126,24 @@ fn effect(call: &ProjectCall<'_>) -> Effect {
 
 impl CoverageEvents {
     fn send(&self, change: Change) {
+        if let Some(index) = self.1.get().and_then(Weak::upgrade) {
+            let edited = matches!(change.effect, Effect::Edit);
+            let refreshing = match &change.scope {
+                Scope::Program(path) => index.invalidate(&change.project, Some(path), edited),
+                Scope::Project => index.invalidate(&change.project, None, edited),
+                Scope::Autosave => index.saved(&change.project),
+                Scope::Signal(_) | Scope::Task(_) => return,
+            };
+            // The edit itself is not a new snapshot. For a live reader the
+            // projection commit publishes the coalesced paths after the scan.
+            if refreshing {
+                return;
+            }
+        }
+        self.emit(change);
+    }
+
+    fn emit(&self, change: Change) {
         let Some(tx) = self.0.get() else { return };
         if let Err(mpsc::error::TrySendError::Full(event)) = tx.changes.try_send(change) {
             tx.overflow.store(true, Ordering::Release);
@@ -122,7 +153,16 @@ impl CoverageEvents {
         }
     }
 
+    pub(super) fn forget(&self, id: &str) {
+        self.2.project(id, true);
+        self.signal("overview", "");
+        if let Some(index) = self.1.get().and_then(Weak::upgrade) {
+            index.forget(id);
+        }
+    }
+
     pub(super) fn saved(&self, project: &str) {
+        self.2.saved(project);
         self.send(Change {
             project: project.into(),
             scope: Scope::Autosave,
@@ -131,6 +171,10 @@ impl CoverageEvents {
     }
 
     pub(crate) fn project(&self, project: &str) {
+        self.2.project(project, false);
+        if self.2.cache.get().is_some() {
+            self.signal("contents", project);
+        }
         self.send(Change {
             project: project.into(),
             scope: Scope::Project,
@@ -139,7 +183,9 @@ impl CoverageEvents {
     }
 
     fn pending<'a>(&'a self, project: &Project, call: &ProjectCall<'a>) -> Option<Pending<'a>> {
-        self.0.get()?;
+        if self.0.get().is_none() && self.1.get().is_none() && self.2.cache.get().is_none() {
+            return None;
+        }
         if !affects_coverage(call) {
             return None;
         }
@@ -206,12 +252,23 @@ fn definitely_unchanged(result: &Result<Value, EngineError>) -> bool {
 }
 
 #[derive(Default)]
-struct Paths {
-    full: bool,
-    paths: BTreeSet<String>,
+pub(crate) struct Paths {
+    pub(crate) full: bool,
+    pub(crate) paths: BTreeSet<String>,
 }
 
 impl Paths {
+    pub(crate) fn mark(&mut self, path: Option<&str>) {
+        match path {
+            Some(path) => self.add(path.into()),
+            None => self.invalidate(),
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.full || !self.paths.is_empty()
+    }
+
     fn add(&mut self, path: String) {
         if self.full {
             return;
@@ -227,7 +284,7 @@ impl Paths {
         self.paths.clear();
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         if other.full {
             self.invalidate();
         }
@@ -245,27 +302,54 @@ struct Buffer {
     // after that physical save, not the entire project on every timer.
     dirty: Projects,
     ready: Projects,
+    signals: BTreeSet<(&'static str, String)>,
+    tasks: Vec<Value>,
     full: bool,
 }
 
 impl Buffer {
+    fn push_task(&mut self, task: Value) {
+        if let Some(last) = self.tasks.last_mut()
+            && last["task_id"] == task["task_id"]
+            && last["state"] == task["state"]
+        {
+            *last = task;
+        } else if self.tasks.len() < CAPACITY {
+            self.tasks.push(task);
+        } else {
+            self.full = true;
+        }
+    }
+    fn push_signal(&mut self, kind: &'static str, project: String) {
+        if self.signals.len() < MAX_PROJECTS * 3 {
+            self.signals.insert((kind, project));
+        } else {
+            self.full = true;
+        }
+    }
     fn push(&mut self, event: Change) {
         let Change {
             project,
             scope,
             effect,
         } = event;
-        if matches!(scope, Scope::Autosave) {
-            if let Some(paths) = self.dirty.remove(&project) {
-                self.ready.entry(project).or_default().merge(paths);
+        match scope {
+            Scope::Task(task) => return self.push_task(task),
+            Scope::Signal(kind) => return self.push_signal(kind, project),
+            Scope::Autosave => self.commit_edits(project),
+            _ => {
+                self.track(&project, &scope, effect);
+                Self::touch(self.ready.entry(project).or_default(), &scope);
             }
-        } else {
-            self.track(&project, &scope, effect);
-            Self::touch(self.ready.entry(project).or_default(), &scope);
         }
         self.bound_projects();
     }
 
+    fn commit_edits(&mut self, project: String) {
+        if let Some(paths) = self.dirty.remove(&project) {
+            self.ready.entry(project).or_default().merge(paths);
+        }
+    }
     fn bound_projects(&mut self) {
         if self.dirty.len() > MAX_PROJECTS {
             self.dirty.clear();
@@ -312,17 +396,89 @@ impl Buffer {
         if lost {
             self.dirty.clear();
         }
+        let signals = std::mem::take(&mut self.signals);
+        let tasks = std::mem::take(&mut self.tasks);
         if full || lost {
             return vec![json!({"full":true})];
         }
-        events
+        tasks
             .into_iter()
-            .map(|(id, paths)| json!({"project_id":id,"paths":paths.paths,"full":paths.full}))
+            .chain(events.into_iter().map(Self::project_event))
+            .chain(signals.into_iter().map(Self::signal_value))
             .collect()
+    }
+    fn project_event((id, paths): (String, Paths)) -> Value {
+        json!({"project_id":id,"paths":paths.paths,"full":paths.full})
+    }
+    fn signal_value((kind, id): (&'static str, String)) -> Value {
+        if id.is_empty() {
+            json!({"kind":kind})
+        } else {
+            json!({"kind":kind,"project_id":id})
+        }
     }
 }
 
 impl ProjectPool {
+    pub(crate) fn view_cache(
+        &self,
+        config: &DiscoveryConfig,
+    ) -> anyhow::Result<crate::view_cache::ViewCache> {
+        let client = if config.environment.is_empty() || config.password.is_empty() {
+            None
+        } else {
+            Some(publisher::client(config)?)
+        };
+        let prefix = format!(
+            "{}:ghidra:{}:views:v1",
+            config.namespace.trim_end_matches(':'),
+            config.environment
+        );
+        Ok(crate::view_cache::ViewCache::new(
+            self.activity.clone(),
+            client,
+            prefix,
+        ))
+    }
+
+    pub(crate) fn attach_index(&self, index: &Arc<Index>) {
+        let _ = self.coverage.1.set(Arc::downgrade(index));
+    }
+
+    pub(crate) fn statistics_task(&self, id: &str, mut task: Value) {
+        task["kind"] = json!("statistics_task");
+        task["project_id"] = json!(id);
+        self.coverage.emit(Change {
+            project: id.into(),
+            scope: Scope::Task(task),
+            effect: Effect::Refresh,
+        });
+    }
+
+    // Completion is a notification, never another invalidation.
+    pub(crate) fn statistics_ready(&self, id: &str, paths: &BTreeSet<String>) {
+        let emit = |scope| {
+            self.coverage.emit(Change {
+                project: id.into(),
+                scope,
+                effect: Effect::Refresh,
+            })
+        };
+        if paths.is_empty() {
+            emit(Scope::Project);
+        } else {
+            for path in paths {
+                emit(Scope::Program(path.clone()));
+            }
+        }
+    }
+
+    pub(crate) fn statistics_job_finished(&self) {
+        if let Some(index) = self.coverage.1.get().and_then(Weak::upgrade) {
+            index.job_finished();
+        }
+    }
+
     pub(crate) fn statistics_changed(&self, id: &str) {
         self.coverage.project(id);
     }

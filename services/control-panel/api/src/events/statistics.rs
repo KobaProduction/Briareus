@@ -47,12 +47,73 @@ impl Change {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Signal {
+    Overview {},
+    Jobs {
+        project_id: String,
+    },
+    Contents {
+        project_id: String,
+    },
+    #[serde(rename = "statistics_task")]
+    StatisticsTask(StatisticsTask),
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct StatisticsTask {
+    project_id: String,
+    task_id: String,
+    session_generation: String,
+    state: String,
+    revision: u64,
+    processed: u64,
+}
+
+impl StatisticsTask {
+    fn valid(&self) -> bool {
+        valid_project(&self.project_id)
+            && uuid::Uuid::try_parse(&self.task_id).is_ok()
+            && uuid::Uuid::try_parse(&self.session_generation).is_ok()
+            && self.revision > 0
+            && matches!(
+                self.state.as_str(),
+                "queued" | "waiting" | "running" | "completed" | "failed" | "cancelled"
+            )
+    }
+
+    fn envelope(self) -> Option<Envelope> {
+        self.valid()
+            .then(|| Envelope::new(TOPIC, "analysis.statistics.task", json!(self)))
+    }
+}
+
 fn decode(bytes: &[u8]) -> Option<Envelope> {
     if bytes.len() > 64 * 1024 {
         return None;
     }
-    let change: Change = serde_json::from_slice(bytes).ok()?;
-    change.valid().then(|| change.envelope())
+    if let Ok(change) = serde_json::from_slice::<Change>(bytes) {
+        return change.valid().then(|| change.envelope());
+    }
+    signal_envelope(serde_json::from_slice(bytes).ok()?)
+}
+
+fn signal_envelope(signal: Signal) -> Option<Envelope> {
+    let (kind, id) = match signal {
+        Signal::Overview {} => {
+            return Some(Envelope::new(
+                TOPIC,
+                "analysis.overview.invalidated",
+                json!({}),
+            ));
+        }
+        Signal::StatisticsTask(task) => return task.envelope(),
+        Signal::Jobs { project_id } => ("analysis.jobs.changed", project_id),
+        Signal::Contents { project_id } => ("analysis.project.contents", project_id),
+    };
+    valid_project(&id).then(|| Envelope::new(TOPIC, kind, json!({"project_id":id})))
 }
 
 impl Events {
@@ -83,14 +144,34 @@ impl Events {
                 json!({"available":false}),
             )
         };
-        let _ = self.sender.send(event);
+        self.deliver_owner_event(event);
+    }
+
+    fn deliver_owner_event(&self, event: Envelope) {
+        let lost = event.kind == CHANGE
+            && event.data["full"] == true
+            && event.data.get("project_id").is_none();
+        let overview = event.kind == "analysis.overview.invalidated";
+        if lost || overview {
+            crate::runtime_reconciliation::OVERVIEW_CHANGED.notify_one();
+        }
+        if !overview {
+            let _ = self.sender.send(event);
+        }
+        if lost {
+            for kind in ["analysis.project.contents", "analysis.jobs.changed"] {
+                let _ = self
+                    .sender
+                    .send(Envelope::new(TOPIC, kind, json!({"full":true})));
+            }
+        }
     }
 
     pub(super) fn statistics_message(&self, message: &redis::Msg) {
         if message.get_channel_name() == &*self.statistics_channel
             && let Some(change) = decode(message.get_payload_bytes())
         {
-            let _ = self.sender.send(change);
+            self.deliver_owner_event(change);
         }
     }
 

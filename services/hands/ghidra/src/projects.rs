@@ -5,16 +5,19 @@ pub(crate) use autosave::{receipt_errors, saved};
 #[cfg(test)]
 mod autosave_tests;
 mod coverage_events;
+pub(crate) use coverage_events::Paths as CoveragePaths;
 mod creation;
 mod idle;
 mod inventory;
 mod lease;
 mod management;
 mod open;
-mod policy;
+pub(crate) mod policy;
 mod recent;
 mod release;
 mod restart;
+#[cfg(test)]
+mod statistics_tests;
 mod storage;
 use std::{
     collections::BTreeMap,
@@ -93,7 +96,8 @@ struct Worker {
     state: Mutex<Slot>,
     // Set only during operations scoped to a verified open project.
     project_leased: AtomicBool,
-    releasing: Mutex<()>,
+    released: tokio::sync::watch::Sender<()>,
+    releasing: Arc<Mutex<()>>,
     assignment: std::sync::Mutex<uuid::Uuid>,
     save_revision: AtomicUsize,
     queued: AtomicUsize,
@@ -154,6 +158,7 @@ pub(crate) struct ProjectLease<'a> {
     pool: &'a ProjectPool,
     worker: &'a Worker,
     _operation: ProjectOperation<'a>,
+    pub(crate) passive: bool,
     features: Option<WorkerFeatures>,
     state: tokio::sync::MutexGuard<'a, Slot>,
     project: Project,
@@ -162,6 +167,9 @@ pub(crate) struct ProjectLease<'a> {
 
 impl Drop for ProjectLease<'_> {
     fn drop(&mut self) {
+        if self.passive {
+            return;
+        }
         if matches!(&*self.state, Slot::Active(_))
             && let Ok(id) = self.project.id()
         {
@@ -182,6 +190,23 @@ impl<'a> ProjectOperation<'a> {
 impl Drop for ProjectOperation<'_> {
     fn drop(&mut self) {
         self.0.project_leased.store(false, Ordering::Release);
+        self.0.released.send_replace(());
+    }
+}
+
+impl ProjectPool {
+    /// Subscribe before testing occupancy. A release racing the check will
+    /// either be visible in the flag or wake this receiver.
+    pub(crate) async fn statistics_waiter(
+        &self,
+        id: &str,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        let worker = &self.workers[self.assigned_worker(id).await.ok()?];
+        let signal = worker.released.subscribe();
+        worker
+            .project_leased
+            .load(Ordering::Acquire)
+            .then_some(signal)
     }
 }
 
@@ -393,7 +418,8 @@ fn idle_worker(engine: Engine) -> Worker {
         engine,
         state: Mutex::new(Slot::Idle),
         project_leased: AtomicBool::new(false),
-        releasing: Mutex::new(()),
+        released: tokio::sync::watch::channel(()).0,
+        releasing: Arc::new(Mutex::new(())),
         assignment: std::sync::Mutex::new(uuid::Uuid::new_v4()),
         save_revision: AtomicUsize::new(0),
         queued: AtomicUsize::new(0),

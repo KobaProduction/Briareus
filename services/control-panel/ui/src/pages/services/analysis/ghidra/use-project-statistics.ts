@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type ComputedRef } from "vue"
-import { statisticsEndpoint, type ProjectStatistics, type StatisticsScope } from "@/shared/api/analysis"
+import { statisticsEndpoint, type ProjectStatistics, type StatisticsScope, type StatisticsTask } from "@/shared/api/analysis"
 import { controlPanelApi } from "@/shared/api/control-panel"
 import { eventBus, type BusEvent } from "@/shared/events/bus"
 import { pageActivity } from "@/shared/lib/page-activity"
@@ -7,7 +7,7 @@ import { changedStatistics, coverageDelta, patchStatistics, validSnapshot } from
 import { affectedModules, StatisticsQueue, type Change } from "./statistics-events"
 
 const topic = "management.events"
-type StatsProps = { projectId: string; active: boolean }
+type StatsProps = { projectId: string; active: boolean; generation: string }
 type Version = Pick<ProjectStatistics, "observed_ms" | "snapshot_version">
 
 function requestScope(id: string, scope: StatisticsScope, change: Change, previous: ProjectStatistics | null) {
@@ -25,6 +25,20 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
   const delta = ref<number | null>(null)
   const sessionDelta = ref<number | null>(null)
   const failed = ref(false)
+  const unavailableCount = ref(0)
+  const refreshing = ref(false)
+  const task = shallowRef<StatisticsTask>()
+  let taskRevision = 0
+
+  function track(next: StatisticsTask) {
+    if (next.session_generation !== props.generation) return
+    const previous = task.value
+    if (previous?.task_id === next.task_id && previous.revision >= next.revision) return
+    task.value = next
+    taskRevision++
+  }
+  let catchup: ReturnType<typeof setTimeout> | undefined
+  let attempts = 0
   const loading = ref(false)
   const queued = ref(false)
   const available = ref(false)
@@ -42,6 +56,10 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
 
   function stop() {
     clearTimeout(timer)
+    clearTimeout(catchup)
+    attempts = 0
+    task.value = undefined
+    refreshing.value = false
     controller?.abort()
     controller = undefined
     pending.take()
@@ -54,6 +72,7 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
     changed.value = { keys: new Set(), paths: new Set() }
     snapshot.value = patch.value = null
     delta.value = sessionDelta.value = null
+    unavailableCount.value = 0
     started = failed.value = available.value = false
   }
 
@@ -72,6 +91,7 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
       clearTimeout(flash)
       flash = setTimeout(() => { changed.value = { keys: new Set(), paths: new Set() } }, 3500)
     }
+    unavailableCount.value = 0
     snapshot.value = next
     patch.value = update
     failed.value = false
@@ -97,43 +117,74 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
     schedule()
   }
 
+  // A connected tab receives an owner event when indexing finishes. Limit
+  // fallback reads to the current refresh when the event stream is unavailable.
+  function reconcile() {
+    if (!refreshing.value) { attempts = 0; return }
+    clearTimeout(catchup)
+    if (live.value || attempts >= 4) return
+    const delay = 1000 * 3 ** attempts++
+    catchup = setTimeout(() => enqueue("full", true), delay)
+  }
+
   async function refresh() {
     if (loading.value || !visible.value) return
+    clearTimeout(catchup)
     const id = props.projectId
     const change = pending.take()
     const previous = snapshot.value
     const query = requestScope(id, scope.value, change, previous)
     const current = new AbortController()
     const revision = availabilityRevision
+    const observedTask = taskRevision
     controller = current
     loading.value = true
     queued.value = false
     try {
       const result = await controlPanelApi.projectStatistics(id, query, current.signal)
       if (current.signal.aborted) return
-      if (!validSnapshot(result, id)) throw new Error("Invalid statistics snapshot")
+      if (result.project_id !== id) throw new Error("Unexpected project")
       if (revision === availabilityRevision) available.value = result.live_available === true
+      if (result.task && result.task.session_generation !== props.generation) {
+        snapshot.value = null
+        throw new Error("Statistics session changed")
+      }
+      if (result.task && (observedTask === taskRevision || task.value?.task_id === result.task.task_id)) track(result.task)
+      refreshing.value = result.refreshing === true
+      if (result.pending) {
+        failed.value = false
+        return
+      }
+      if (!validSnapshot(result, id)) throw new Error("Invalid statistics snapshot")
       if (query.paths && previous && change !== "full") {
         const merged = patchStatistics(previous, result, change)
         if (!merged) { enqueue("full", true); return }
         publish(merged, { observed_ms: result.observed_ms, snapshot_version: result.snapshot_version })
       } else {
         if (result.incremental) throw new Error("Expected a complete scope")
-        // Busy modules are not evidence of a changed program population.
-        // Keep the last complete rows (and the table's search/page state)
-        // until a full response confirms the new files and coverage.
-        if (!result.complete && previous?.complete) failed.value = true
-        else publish(result, null)
-        if (!result.complete) retryOnce()
+        const busy = !result.complete && result.unavailable.every(row => row.unavailable === "busy")
+        if (busy && previous?.complete) {
+          unavailableCount.value = result.refreshing ? 0 : result.unavailable.length
+          failed.value = false
+        } else publish(result, null)
+        // The Hand backs off for five seconds after exhausting its busy retries.
+        if (busy && !result.refreshing && !retried) {
+          retried = true
+          clearTimeout(catchup)
+          catchup = setTimeout(() => enqueue("full", true), 5200)
+        }
       }
+      if (result.refresh_failed) failed.value = true
     } catch {
       if (current.signal.aborted) return
+      refreshing.value = false
       failed.value = true
       retryOnce()
     } finally {
       if (controller === current) {
         controller = undefined
         loading.value = false
+        reconcile()
         schedule()
       }
     }
@@ -143,6 +194,8 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
     if (loading.value || !props.active) return
     started = true
     retried = false
+    attempts = 0
+    clearTimeout(catchup)
     clearTimeout(timer)
     pending.add("full", performance.now(), true)
     return refresh()
@@ -154,11 +207,25 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
     if (event.type === "analysis.statistics.unavailable") {
       availabilityRevision++
       available.value = false
+      reconcile()
+      return
+    }
+    if (event.type === "analysis.statistics.task") {
+      const update = event.data as (StatisticsTask & { project_id: string }) | null
+      if (update?.project_id !== props.projectId || update.session_generation !== props.generation) return
+      track(update)
+      if (update.state === "cancelled" && task.value === update) enqueue("full")
+      // The separate changed event includes paths. Progress alone never triggers a scan.
       return
     }
     if (event.type !== "analysis.statistics.changed") return
     const change = affectedModules(event.data, props.projectId, scope.value)
-    if (change === null) return
+    if (change === null) {
+      // A filtered view may have observed a refresh in another folder.
+      // Reconcile its indicator once that project finishes.
+      if (refreshing.value && (event.data as { project_id?: string } | null)?.project_id === props.projectId) enqueue("full")
+      return
+    }
     const state = (event.data as { available?: boolean }).available
     if (typeof state === "boolean") {
       availabilityRevision++
@@ -167,7 +234,7 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
     enqueue(change)
   }
 
-  watch([() => props.projectId, scope], () => {
+  watch([() => props.projectId, () => props.generation, scope], () => {
     const reload = started && props.active
     reset()
     if (reload) { started = true; enqueue("full") }
@@ -178,8 +245,13 @@ export function useProjectStatistics(props: StatsProps, scope: ComputedRef<Stati
   }, { flush: "sync" })
   watch([ready, () => eventBus.state.resumeEpoch], ([connected]) => {
     if (connected) enqueue("full")
+    else if (visible.value) reconcile()
   })
   onMounted(() => { unsubscribe = eventBus.subscribe(topic, receive) })
   onBeforeUnmount(() => { unsubscribe?.(); reset() })
-  return { snapshot, patch, changed, delta, sessionDelta, failed, loading, queued, live, load }
+  const progress = computed(() => {
+    const current = task.value
+    return current && ["queued", "running", "waiting"].includes(current.state) ? current : null
+  })
+  return { snapshot, patch, changed, delta, sessionDelta, unavailableCount, failed, loading, refreshing, queued, live, load, progress }
 }

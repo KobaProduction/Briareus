@@ -35,7 +35,7 @@ impl ProjectPool {
         let (session, running) = Self::worker_session(worker);
         let pending = worker.engine.pending_diagnostic();
         let has_pending = pending.as_ref().is_ok_and(Option::is_some);
-        let recovery_required = !running && (has_pending || session == "uncertain");
+        let recovery_required = has_pending || session == "uncertain";
         let diagnostic = Self::worker_diagnostic((has_pending, pending.is_err()), session);
         json!({"worker_index":index,"project_id":project_id,"project_name":project_id.and_then(|id|routes.records.get(id)).map(|p|&p.name),
             "assignment_token":worker.assignment_token(session),

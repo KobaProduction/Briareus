@@ -4,29 +4,36 @@ import { useI18n } from "vue-i18n"
 import { ArrowUp, Folder, LoaderCircle, Play } from "lucide-vue-next"
 import { controlPanelApi as api } from "@/shared/api/control-panel"
 import Button from "@/shared/ui/Button.vue"
+import { createUuid } from "@/shared/lib/uuid"
 
 const props = defineProps<{ project: string; folder: string; generation: string; disabled: boolean }>()
 const emit = defineEmits<{ cancel: []; submitted: []; busy: [value: boolean] }>()
 const { t } = useI18n()
+// A confirmed folder belongs to the project session that was inspected.
+const project = props.project
+const generation = props.generation
+const verified = ref<string | null>(null)
+const sameSession = () => !!generation && generation === props.generation && project === props.project
 const scope = ref(props.folder)
 const folders = ref<string[]>([])
 const loading = ref(false)
 const sending = ref(false)
 const message = ref("")
 const uncertain = ref(false)
-const jobId = crypto.randomUUID()
+const jobId = createUuid()
 const parent = computed(() => scope.value.slice(0, scope.value.lastIndexOf("/")) || "/")
-const canSubmit = computed(() => !props.disabled && !loading.value && !sending.value && !message.value)
+const canSubmit = computed(() => sameSession() && verified.value === scope.value && !props.disabled && !loading.value && !sending.value && !message.value)
 
 async function browse(folder: string) {
   if (loading.value || sending.value || uncertain.value) return
+  verified.value = null
   loading.value = true
   scope.value = folder
   folders.value = []
   message.value = ""
   try {
-    const data = await api.analysisProject(props.project, folder)
-    if (data.session.session !== "active" || !props.generation || data.session.session_generation !== props.generation) {
+    const data = await api.analysisProject(project, folder)
+    if (data.session.session !== "active" || !sameSession() || data.session.session_generation !== generation) {
       message.value = "session"
     } else if (data.warnings?.length || data.folder !== folder || !Array.isArray(data.files.folders)) {
       message.value = "unavailable"
@@ -37,6 +44,7 @@ async function browse(folder: string) {
       folders.value = data.files.folders.filter((v): v is string => typeof v === "string")
         .map(v => v.startsWith("/") ? v : prefix + v)
         .filter(path => path.startsWith(prefix) && path.length > prefix.length)
+      verified.value = folder
     }
   } catch { message.value = "unavailable" }
   finally { loading.value = false }
@@ -47,7 +55,7 @@ async function submit() {
   sending.value = true
   emit("busy", true)
   try {
-    const reply = await api.startProjectAnalysis(props.project, jobId, scope.value, props.generation)
+    const reply = await api.startProjectAnalysis(project, jobId, scope.value, generation)
     if (reply.job_id !== jobId) throw Error()
     emit("submitted")
   } catch (e) {

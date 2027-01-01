@@ -240,6 +240,7 @@ mod bootstrap;
 mod editor;
 mod editor_live;
 mod fanout;
+mod ghidra_reads;
 mod hands;
 mod provider;
 mod server_wire;

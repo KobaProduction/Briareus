@@ -26,19 +26,19 @@ fn routes() -> Router {
         )
 }
 
-async fn fixture(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn fixture(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (url, server)
 }
 
-async fn pool(url: &str) -> ProjectPool {
+pub(super) async fn pool(url: &str) -> ProjectPool {
     let engine = Engine::new(url, "", &[]).unwrap();
     ProjectPool::connect(vec![engine]).await.unwrap()
 }
 
-async fn activate(pool: &ProjectPool) -> String {
+pub(super) async fn activate(pool: &ProjectPool) -> String {
     let project = Project {
         name: "fixture".into(),
         path: "/test/fixture.gpr".into(),

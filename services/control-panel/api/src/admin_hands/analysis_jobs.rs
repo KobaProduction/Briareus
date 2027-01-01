@@ -43,20 +43,26 @@ impl AnalysisRequest {
     }
 }
 
-async fn check_session(s: &AdminState, id: &str, generation: &str) -> Result<(), ApiError> {
-    let args = json!({"project_id":id});
-    let session = super::analysis::project_session(s, id).await?;
-    if session["project_id"] != id
-        || session["session"] != "active"
+fn ensure_analysis_session(project: &Value, generation: &str) -> Result<(), ApiError> {
+    let session = &project["session"];
+    if session["session"] != "active"
         || session["session_generation"] != generation
+        || session["running"] == true
+        || project["programs_refreshing"] == true
+        || project["warnings"]
+            .as_array()
+            .is_none_or(|rows| rows.iter().any(|row| row == "programs_unavailable"))
     {
         return Err(ApiError::conflict("Project session changed or busy"));
     }
-    let open = s.hands.call("ghidra", "list_open_programs", args).await?;
-    if !super::analysis::project_programs(open)?
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
+    Ok(())
+}
+
+async fn check_session(s: &AdminState, id: &str, generation: &str) -> Result<(), ApiError> {
+    // Hand admission remains authoritative. Never launch from missing context.
+    let project = super::ghidra_reads::project(s, id, "/").await?;
+    ensure_analysis_session(&project, generation)?;
+    if !project["programs"].as_array().is_some_and(Vec::is_empty) {
         return Err(ApiError::conflict(
             "Close open programs before project analysis",
         ));
@@ -73,15 +79,12 @@ pub(super) async fn start(
     req.validate()?;
     check_session(&s, &id, &req.session_generation).await?;
     let args = json!({"project_id":id,"folder":req.folder,"job_id":req.job_id,"session_generation":req.session_generation});
-    let result = s
-        .hands
-        .call("ghidra", "start_project_analysis_job", args)
-        .await?;
+    let result = super::ghidra_reads::command(&s, "start_project_analysis_job", args).await?;
     let receipt = req.receipt(&id, object(result)?)?;
     s.publish(
         "management.events",
         "analysis.jobs.changed",
-        json!({"job_id":req.job_id}),
+        json!({"job_id":req.job_id,"project_id":id}),
     )
     .await;
     Ok(receipt)

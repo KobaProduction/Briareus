@@ -10,6 +10,35 @@ fn event(path: &str) -> Change {
     }
 }
 
+impl CoverageEvents {
+    fn task_source(&self) -> mpsc::Receiver<Change> {
+        let (changes, rx) = mpsc::channel(CAPACITY);
+        assert!(
+            self.0
+                .set(Sender {
+                    changes,
+                    overflow: Arc::default()
+                })
+                .is_ok()
+        );
+        rx
+    }
+    pub(in crate::projects) fn test_tasks(&self) -> mpsc::Receiver<Value> {
+        let mut rx = self.task_source();
+        let (send, events) = mpsc::channel(CAPACITY);
+        tokio::spawn(async move {
+            while let Some(change) = rx.recv().await {
+                if let Scope::Task(task) = change.scope
+                    && send.send(task).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+        events
+    }
+}
+
 fn local_bus() -> (CoverageEvents, mpsc::Receiver<Change>) {
     let events = CoverageEvents::default();
     let (changes, rx) = mpsc::channel(CAPACITY);

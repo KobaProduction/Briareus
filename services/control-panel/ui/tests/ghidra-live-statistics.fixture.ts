@@ -15,6 +15,10 @@ export function liveStatisticsFixture() {
     covered: Array.from({ length: 12 }, () => 3),
     get listeners() { return eventBus.state.subscriptions },
     get waiting() { return !!release },
+    task: (state: string, revision: number, processed = 0, session_generation = "confirmed") =>
+      eventBus.publishMock("management.events", "analysis.statistics.task", {
+        state, revision, processed, task_id:"test-task", project_id:"fixture-project", session_generation,
+      }),
     finish: () => { release?.(); release = undefined },
     signal: (paths: number[], id = "fixture-project") => eventBus.publishMock("management.events",
       "analysis.statistics.changed", { project_id: id, full: false, paths: paths.map(i => "/Boot/program_" + i + ".elf") }),

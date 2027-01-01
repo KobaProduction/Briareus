@@ -6,7 +6,7 @@ pub(crate) struct ControlRecord {
     pub before: Option<u32>,
 }
 
-struct RecoveryPlan {
+pub(crate) struct RecoveryPlan {
     action: String,
     heap: Option<u32>,
     before: Option<u32>,
@@ -31,6 +31,24 @@ fn recovery_command(
     }
 }
 
+fn operation_changed() -> EngineError {
+    EngineError::CallerRejected("Native operation changed; refresh worker status".into())
+}
+
+fn http_identity(inner: &Inner) -> Result<(Uuid, u32), EngineError> {
+    if inner.failed {
+        return Err(error());
+    }
+    match &inner.pending {
+        Some(Pending::Http {
+            operation_id: Some(id),
+            pid,
+            ..
+        }) if Some(*pid) == inner.pid => Ok((*id, *pid)),
+        _ => Err(operation_changed()),
+    }
+}
+
 impl WorkerFence {
     /// One-shot operator recovery when the router cannot start. A previously
     /// persisted control command is only reconciled, never sent a second time.
@@ -40,7 +58,16 @@ impl WorkerFence {
         engine: &Engine,
         timeout: Duration,
     ) -> Result<Value, EngineError> {
-        let mut plan = self.recovery_plan()?;
+        self.recover_prepared(engine, timeout, self.recovery_plan()?)
+            .await
+    }
+
+    pub(crate) async fn recover_prepared(
+        &self,
+        engine: &Engine,
+        timeout: Duration,
+        mut plan: RecoveryPlan,
+    ) -> Result<Value, EngineError> {
         let command_sent = plan.command.is_some();
         if let Some((channel, command)) = plan.command.take() {
             channel.send(self.index, command)?;
@@ -59,6 +86,49 @@ impl WorkerFence {
         }
     }
 
+    pub(crate) fn pending_http(&self) -> Result<(Uuid, u32), EngineError> {
+        let inner = self.inner.lock().map_err(|_| error())?;
+        http_identity(&inner)
+    }
+
+    /// Compare and replace one exact native operation while holding the same
+    /// lock as finish(). Never fall back to restarting a now-idle worker.
+    pub(crate) fn interrupt_http(
+        &self,
+        expected: (Uuid, u32),
+    ) -> Result<RecoveryPlan, EngineError> {
+        let mut inner = self.inner.lock().map_err(|_| error())?;
+        if http_identity(&inner)? != expected
+            || self.supervisor.pid(self.index)? != Some(expected.1)
+            || self.supervisor.stopped(self.index)?
+        {
+            return Err(operation_changed());
+        }
+        self.prepare_interruption(&mut inner, expected.1)
+    }
+
+    fn prepare_interruption(
+        &self,
+        inner: &mut Inner,
+        pid: u32,
+    ) -> Result<RecoveryPlan, EngineError> {
+        let channel = self.supervisor.command_channel()?;
+        let before = Some(pid);
+        let pending = Pending::Control {
+            action: "recover".into(),
+            heap: None,
+            before,
+            interrupted: inner.pending.clone().map(Box::new),
+        };
+        self.write(inner, Some(pending))?;
+        Ok(RecoveryPlan {
+            action: "recover".into(),
+            heap: None,
+            before,
+            command: Some((channel, Command::Restart)),
+        })
+    }
+
     pub(crate) fn pending_control(&self) -> Result<Option<ControlRecord>, EngineError> {
         let inner = self.inner.lock().map_err(|_| error())?;
         if inner.failed {
@@ -69,6 +139,7 @@ impl WorkerFence {
                 action,
                 heap,
                 before,
+                ..
             }) => Some(ControlRecord {
                 action: action.clone(),
                 heap: *heap,
@@ -178,5 +249,48 @@ mod tests {
         assert!(verify_record_identity(&record, 2, "http://native:8089/").is_ok());
         assert!(verify_record_identity(&record, 1, "http://native:8089/").is_err());
         assert!(verify_record_identity(&record, 2, "http://other/").is_err());
+    }
+
+    #[cfg(unix)]
+    fn worker_root() -> (tempfile::TempDir, std::fs::File) {
+        let root = tempfile::tempdir().unwrap();
+        let workers = root.path().join("workers");
+        std::fs::create_dir(&workers).unwrap();
+        std::fs::write(workers.join("worker-0.pid"), "321\n").unwrap();
+        let fifo = root.path().join("worker-control.fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .unwrap();
+        (root, reader)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emergency_recovery_rejects_finished_or_replaced_http() {
+        let (root, _reader) = worker_root();
+        let supervisor = Supervisor::new(root.path()).unwrap();
+        let fence = WorkerFence::open(supervisor, 0, "http://local:8089/").unwrap();
+        let id = Uuid::new_v4();
+        let pid = fence.begin("POST", "/test", id).unwrap();
+        let expected = fence.pending_http().unwrap();
+        fence.finish(pid).unwrap();
+        assert!(fence.interrupt_http(expected).is_err());
+        let next = Uuid::new_v4();
+        fence.begin("POST", "/test", next).unwrap();
+        assert!(fence.interrupt_http(expected).is_err());
+        assert_eq!(fence.pending_http().unwrap(), (next, pid));
+        let _plan = fence.interrupt_http((next, pid)).unwrap();
+        assert!(fence.finish(pid).is_err());
+        assert!(fence.pending_control().unwrap().is_some());
+        assert!(fence.interrupt_http((next, pid)).is_err());
     }
 }

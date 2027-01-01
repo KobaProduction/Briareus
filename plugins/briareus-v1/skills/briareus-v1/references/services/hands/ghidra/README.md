@@ -6,6 +6,9 @@ supervision, native job evidence and telemetry. Java remains the only writer of 
 analysis databases. Analyzer-G is an independent semantic MCP decorator over
 Ghidra Hand, with no engine credentials or project/control/workspace mounts.
 
+For direct Control Panel reads, command admission and cache invalidation,
+see [Ghidra panel REST](../../../docs/hands/ghidra-panel-rest.md).
+
 ## Semantic annotations and coverage
 
 Ghidra Hand owns the schema, evidence checks, retry handling and coverage

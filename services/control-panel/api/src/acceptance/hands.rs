@@ -118,7 +118,7 @@ async fn restart_from_list_reopens_only_the_confirmed_project() {
     let calls = f.provider.calls.lock().await;
     let opened: Vec<_> = calls
         .iter()
-        .filter(|(name, _)| name == "open_project")
+        .filter(|(name, _)| name == "private_commands/open-project")
         .collect();
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].1, json!({"project_id":"ghp_fixture"}));
@@ -148,26 +148,6 @@ async fn verify_analysis_worker_administration(f: &Fixture) {
     configure_analysis_worker(f).await;
     operate_analysis_worker(f).await;
     verify_guarded_restart(f).await;
-}
-
-async fn verify_analysis_coverage_reconciliation(f: &Fixture) {
-    let coverage = f
-        .get("/analysis/projects/ghp_fixture/coverage?program=fixture.elf")
-        .await;
-    assert_eq!(coverage["meta"]["status"], "pending");
-    let due = f.admin.snapshots.coverage_due().await.unwrap();
-    assert_eq!(due.len(), 1);
-    let result = crate::snapshots::coverage(&f.admin.hands, &due[0].1)
-        .await
-        .unwrap();
-    assert_eq!(result["sample_size"], 50);
-    assert_eq!(result["total_functions"], 100);
-    f.admin.snapshots.success(&due[0].0, result).await.unwrap();
-    assert_eq!(
-        f.get("/analysis/projects/ghp_fixture/coverage?program=fixture.elf")
-            .await["coverage"]["evaluated_functions"],
-        50
-    );
 }
 
 async fn verify_browser_configuration(f: &Fixture) {
@@ -382,16 +362,31 @@ async fn verify_gateway_realtime_reconciliation(f: &Fixture) {
 async fn failed_save_during_release_returns_validation_error() {
     let fixture = Fixture::start().await;
     for project in ["ghp_unsaved", "ghp_protected"] {
-        fixture
-            .mutate(
-                reqwest::Method::POST,
-                &format!("/analysis/projects/{project}/release"),
-                json!({"session_generation":"current"}),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
-            .await;
+        assert_release_rejected(&fixture, project).await;
     }
+    assert_eq!(
+        fixture
+            .provider
+            .calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(name, _)| name == "private_commands/release-session")
+            .count(),
+        2
+    );
     fixture.db.close().await;
+}
+
+async fn assert_release_rejected(fixture: &Fixture, project: &str) {
+    fixture
+        .mutate(
+            reqwest::Method::POST,
+            &format!("/analysis/projects/{project}/release"),
+            json!({"session_generation":"current"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -409,50 +404,11 @@ async fn busy_project_release_returns_conflict_without_retry() {
     assert_eq!(
         calls
             .iter()
-            .filter(|(name, _)| name == "release_project_session")
+            .filter(|(name, _)| name == "private_commands/release-session")
             .count(),
         1
     );
     fixture.db.close().await;
-}
-
-#[tokio::test]
-async fn reverse_coverage_uses_native_pages_and_qualified_addresses() {
-    let fixture = Fixture::start().await;
-    let params = crate::snapshots::CoverageParameters {
-        project_id: "ghp_fixture".into(),
-        program: "/Boot/large".into(),
-        full: false,
-    };
-    let report = crate::snapshots::coverage(&fixture.admin.hands, &params)
-        .await
-        .unwrap();
-    assert_eq!(report["total_functions"], 1001);
-    assert_eq!(report["evaluated_functions"], 50);
-    let calls = fixture.provider.calls.lock().await.clone();
-    assert_coverage_fixture_calls(&calls);
-    fixture.db.close().await;
-}
-
-fn assert_coverage_fixture_calls(calls: &[(String, Value)]) {
-    let mut measurements = Vec::new();
-    let mut offsets = Vec::new();
-    for (name, args) in calls {
-        assert!(args.get("operation").is_none());
-        assert!(args.get("kind").is_none());
-        match name.as_str() {
-            "list_functions_enhanced" => offsets.push(args["offset"].as_u64().unwrap()),
-            "analyze_function_completeness" => {
-                measurements.push(args["addresses"].as_str().unwrap())
-            }
-            "diagnostics" | "query_actions" | "query_functions" => panic!("Vocabulary dependency"),
-            _ => {}
-        }
-    }
-    assert_eq!(offsets, [0, 1000]);
-    assert_eq!(measurements.len(), 3);
-    assert!(measurements[0].starts_with("mem:0000,"));
-    assert!(measurements[2].ends_with("mem:03e8"));
 }
 
 pub(super) async fn verify_administration() {
@@ -460,7 +416,7 @@ pub(super) async fn verify_administration() {
     verify_server_job_lifecycle(&fixture).await;
     verify_analysis_project_lifecycle(&fixture).await;
     verify_analysis_worker_administration(&fixture).await;
-    verify_analysis_coverage_reconciliation(&fixture).await;
+    super::ghidra_reads::check_retired_coverage(&fixture).await;
     verify_browser_configuration(&fixture).await;
     verify_browser_viewport_and_controls(&fixture).await;
     verify_removed_browser_routes(&fixture).await;

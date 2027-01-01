@@ -1,12 +1,8 @@
 //! Durable panel snapshots. Preserve existing storage keys and stale-state semantics.
-use crate::{
-    database::Database,
-    dependencies::{Hands, ProviderError},
-};
+use crate::{database::Database, dependencies::ProviderError};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const WORKSPACE: &str = "workspace:stats";
@@ -14,13 +10,6 @@ pub const OVERVIEW: &str = "reverse:overview";
 #[derive(Debug, Error)]
 #[error("snapshot unavailable")]
 pub struct SnapshotError;
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoverageParameters {
-    pub project_id: String,
-    pub program: String,
-    pub full: bool,
-}
 #[derive(Clone, Serialize)]
 pub struct Metadata {
     status: String,
@@ -59,15 +48,12 @@ fn payload_contract(category: &str) -> Result<&'static str, SnapshotError> {
     match category {
         "workspace_stats" => Ok("FileStats"),
         "reverse_overview" => Ok("AnalysisOverview"),
-        "reverse_coverage" => Ok("CoverageResult"),
         _ => Err(SnapshotError),
     }
 }
 fn parameters_valid(category: &str, params: &Value) -> bool {
     match category {
         "workspace_stats" | "reverse_overview" => params.as_object().is_some_and(|v| v.is_empty()),
-        "reverse_coverage" => serde_json::from_value::<CoverageParameters>(params.clone())
-            .is_ok_and(|v| !v.project_id.is_empty() && !v.program.is_empty()),
         _ => false,
     }
 }
@@ -284,29 +270,7 @@ impl Snapshots {
         )?;
         Ok(())
     }
-    pub async fn coverage_due(
-        &self,
-    ) -> Result<Vec<(String, CoverageParameters, i32)>, SnapshotError> {
-        let q = "SELECT key,parameters_json,refresh_after_seconds FROM cached_snapshots WHERE category='reverse_coverage' ORDER BY created_at LIMIT 5000";
-        let rows: Vec<(String, String, i32)> = match &self.db {
-            Database::Postgres(p) => sqlx::query_as(q).fetch_all(p).await,
-            Database::Sqlite(p) => sqlx::query_as(q).fetch_all(p).await,
-        }
-        .map_err(|_| SnapshotError)?;
-        rows.into_iter()
-            .map(|(k, p, s)| Ok((k, serde_json::from_str(&p).map_err(|_| SnapshotError)?, s)))
-            .collect()
-    }
 }
-pub fn coverage_key(p: &CoverageParameters) -> String {
-    let mode = if p.full { "full" } else { "quick" };
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{}\0{}\0{}", p.project_id, p.program, mode))
-    );
-    format!("reverse:coverage:{mode}:{}", &digest[..24])
-}
-
 #[derive(Deserialize)]
 struct Overview {
     projects: Vec<Project>,
@@ -364,8 +328,7 @@ fn sort_projects(projects: &mut [Value]) {
     });
 }
 
-pub async fn overview(hands: &Hands) -> Result<Value, ProviderError> {
-    let mut raw = hands.call("ghidra", "list_projects", json!({})).await?;
+pub fn decorate_overview(mut raw: Value) -> Result<Value, ProviderError> {
     let parsed: Overview =
         serde_json::from_value(raw.clone()).map_err(|_| ProviderError::Failed)?;
     let projects = raw["projects"]
@@ -385,9 +348,6 @@ pub fn analysis_summary(v: Value) -> Value {
         "workers":p.as_ref().map_or(0,|p|p.workers.len()),
         "running_workers":p.as_ref().map_or(0,|p|p.workers.iter().filter(|v|v.running).count())})
 }
-
-mod coverage;
-pub use coverage::coverage;
 
 #[cfg(test)]
 mod recent_tests {

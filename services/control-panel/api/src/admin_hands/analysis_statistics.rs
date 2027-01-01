@@ -1,5 +1,5 @@
 //! Read-only projection of Ghidra coverage and the retained project copy journal.
-use super::{object, valid_id};
+use super::{ghidra_reads, valid_id};
 use crate::admin::{AdminState, ApiError};
 use axum::{
     Json, Router,
@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, time::Duration};
+use std::collections::BTreeSet;
 
 pub(super) fn routes() -> Router<AdminState> {
     Router::new().route(
@@ -87,23 +87,6 @@ impl Scope {
     }
 }
 
-async fn copies(s: &AdminState, id: &str) -> Option<Value> {
-    let args = json!({"project_id":id,"limit":1,"offset":0,"compact":true});
-    let call = s.hands.call("ghidra", "job_list", args);
-    let response = tokio::time::timeout(Duration::from_secs(5), call)
-        .await
-        .ok()?
-        .ok()?;
-    if response["project_id"] != id || response["journal_healthy"] != true {
-        return None;
-    }
-    let summary = &response["completed_copies"];
-    Some(
-        json!({"incoming":summary["incoming"].as_u64()?,"outgoing":summary["outgoing"].as_u64()?,
-        "incomplete":summary["incomplete"].as_bool()?}),
-    )
-}
-
 async fn statistics(
     State(s): State<AdminState>,
     Path(id): Path<String>,
@@ -112,17 +95,87 @@ async fn statistics(
     valid_id(&id)?;
     let paths = q.exact_paths()?;
     let args = q.arguments(&id, &paths)?;
-    let call = s.hands.call("ghidra", "project_statistics", args);
-    let (result, transfers) = tokio::join!(call, copies(&s, &id));
-    let mut snapshot = object(result?)?;
-    if !valid_selection(&snapshot, &id, &paths) {
+    let snapshot = ghidra_reads::statistics(&s, args).await?;
+    finish_statistics(&s, &id, &paths, snapshot)
+}
+
+fn finish_statistics(
+    s: &AdminState,
+    id: &str,
+    paths: &[&str],
+    mut snapshot: Value,
+) -> Result<Json<Value>, ApiError> {
+    if snapshot["pending"] == true {
+        return pending_statistics(s, id, &snapshot);
+    }
+    if !valid_selection(&snapshot, id, paths) {
         return Err(ApiError::provider());
     }
-    snapshot["recent_changes"] = s.statistics_history.lock().await.record(&id, &snapshot);
-    snapshot["completed_copies"] = json!(transfers);
+    if !valid_history(&snapshot) {
+        return Err(ApiError::provider());
+    }
+    normalize_copies(&mut snapshot);
     snapshot["live_available"] = json!(s.core.events.statistics_online());
     snapshot["incremental"] = json!(!paths.is_empty());
     Ok(Json(snapshot))
+}
+
+fn pending_statistics(s: &AdminState, id: &str, snapshot: &Value) -> Result<Json<Value>, ApiError> {
+    if snapshot["project_id"] != id || snapshot["refreshing"] != true {
+        return Err(ApiError::provider());
+    }
+    let mut result = json!({"project_id": id, "pending": true, "refreshing": true,
+        "live_available": s.core.events.statistics_online()});
+    if let Some(task) = snapshot.get("task") {
+        result["task"] = task.clone();
+    }
+    Ok(Json(result))
+}
+
+fn normalize_copies(snapshot: &mut Value) {
+    let copies = &snapshot["completed_copies"];
+    snapshot["completed_copies"] = match (
+        copies["incoming"].as_u64(),
+        copies["outgoing"].as_u64(),
+        copies["incomplete"].as_bool(),
+    ) {
+        (Some(incoming), Some(outgoing), Some(incomplete)) => {
+            json!({"incoming":incoming,"outgoing":outgoing,"incomplete":incomplete})
+        }
+        _ => Value::Null,
+    };
+}
+
+fn valid_history(snapshot: &Value) -> bool {
+    let Some(history) = snapshot.get("recent_changes") else {
+        return true;
+    };
+    let Some(history) = history.as_array().filter(|rows| rows.len() <= 100) else {
+        return false;
+    };
+    let paths = snapshot["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["path"].as_str())
+        .collect::<BTreeSet<_>>();
+    history
+        .iter()
+        .all(|event| valid_change_event(event, &paths))
+}
+
+fn valid_change_event(event: &Value, paths: &BTreeSet<&str>) -> bool {
+    event["observed_ms"].is_u64()
+        && event["path"].as_str().is_some_and(|p| paths.contains(p))
+        && event["changes"].as_array().is_some_and(|changes| {
+            changes.iter().all(|change| {
+                change["field"]
+                    .as_str()
+                    .is_some_and(|field| COUNT_FIELDS.contains(&field))
+                    && change["before"].is_u64()
+                    && change["after"].is_u64()
+            })
+        })
 }
 
 // A partial response is a patch, never an authoritative project total.

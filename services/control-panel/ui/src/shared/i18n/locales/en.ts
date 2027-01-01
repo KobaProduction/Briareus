@@ -222,6 +222,7 @@ export default {
     "capacity": "{retained} retained · {identities} identities · {memory} MiB reserved"
   },
   ghStats: {
+    task: { queued: "Statistics queued", waiting: "Waiting for Ghidra to become available", running: "Modules processed · {n}" },
     history: "History",
     recent: "Recent changes",
     changes: "Metric changes",

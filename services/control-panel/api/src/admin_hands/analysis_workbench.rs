@@ -1,6 +1,6 @@
 //! Bounded, explicitly enumerated program inspection and annotation operations.
 mod editor;
-use super::{PublishedMutation, change, valid_id};
+use super::{PublishedMutation, change, ghidra_reads, valid_id};
 use crate::admin::{AdminState, ApiError};
 use axum::{
     Json, Router,
@@ -55,6 +55,8 @@ enum View {
 }
 #[derive(Deserialize)]
 struct Inspect {
+    file_id: Option<String>,
+    session_generation: Option<String>,
     program: String,
     view: View,
     #[serde(default)]
@@ -101,7 +103,14 @@ async fn inspect_program(s: &AdminState, id: &str, q: &Inspect) -> Result<Value,
         args["offset"] = json!(q.offset);
         args["limit"] = json!(100);
     }
-    let mut response = s.hands.call("ghidra", tool, args).await?;
+    let mut response = ghidra_reads::editor(
+        s,
+        tool,
+        args,
+        q.file_id.as_deref(),
+        q.session_generation.as_deref(),
+    )
+    .await?;
     if matches!(q.view, View::Functions) {
         qualify_addresses(&mut response)?;
     }
@@ -128,7 +137,19 @@ async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value
         .ok_or_else(|| ApiError::validation("function required"))?;
     valid_id(address)?;
     let mut args = json!({"project_id":id,"program":q.program,"address":address});
-    let tool = match q.view {
+    let tool = function_tool(&q.view, &mut args)?;
+    ghidra_reads::editor(
+        s,
+        tool,
+        args,
+        q.file_id.as_deref(),
+        q.session_generation.as_deref(),
+    )
+    .await
+}
+
+fn function_tool(view: &View, args: &mut Value) -> Result<&'static str, ApiError> {
+    let tool = match view {
         View::Variables => {
             args["limit"] = json!(200);
             "get_function_variables"
@@ -138,7 +159,7 @@ async fn inspect_function(s: &AdminState, id: &str, q: &Inspect) -> Result<Value
         View::Pseudocode => "decompile_function",
         _ => return Err(ApiError::provider()),
     };
-    Ok(s.hands.call("ghidra", tool, args).await?)
+    Ok(tool)
 }
 
 #[derive(Deserialize)]
@@ -187,12 +208,7 @@ async fn save(
     check_text(&p.session_generation, 512, "Invalid session generation")?;
     let args = json!({"project_id":id,"program":p.program,
         "file_id":p.file_id,"session_generation":p.session_generation});
-    let result = match s.hands.call("ghidra", "save_program", args).await {
-        Err(crate::dependencies::ProviderError::EditRejected) => {
-            return Err(ApiError::conflict("Ghidra rejected this save target"));
-        }
-        other => other?,
-    };
+    let result = ghidra_reads::native_command(&s, "save_program", args).await?;
     let event = save_event(&p, &result)?;
     let location = json!({"project_id":id,"program":p.program,"file_id":p.file_id});
     s.publish("management.events", event, location).await;
@@ -223,6 +239,7 @@ fn save_event(p: &Save, result: &Value) -> Result<&'static str, ApiError> {
 #[serde(deny_unknown_fields)]
 struct Open {
     path: String,
+    session_generation: String,
 }
 async fn open(
     State(s): State<AdminState>,
@@ -231,12 +248,13 @@ async fn open(
 ) -> Result<Json<Value>, ApiError> {
     valid_id(&id)?;
     valid_id(&p.path)?;
+    check_text(&p.session_generation, 512, "Invalid session generation")?;
     change(
         &s,
         "ghidra",
         "open_program",
         json!({
-            "project_id":id,"path":p.path,"auto_analyze":false
+            "project_id":id,"path":p.path,"auto_analyze":false,"session_generation":p.session_generation
         }),
         PublishedMutation::new("management.events", "analysis.program.opened"),
     )

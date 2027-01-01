@@ -224,7 +224,16 @@ pub(super) fn worker_pending_records(journal: &Journal, index: usize) -> Vec<Rec
     journal
         .records
         .values()
-        .filter(|record| record.worker_index == Some(index) && unresolved_record(record))
+        // A managed task drops its worker lease before persisting completion.
+        // Preserve the supervisor proof even if that journal write is still pending.
+        .filter(|record| {
+            record.worker_index == Some(index)
+                && record.operation != "cross_project_copy"
+                && (unresolved_record(record)
+                    || (record.state == State::Running
+                        && record.worker_pid.is_some()
+                        && !record.native_termination_confirmed))
+        })
         .cloned()
         .collect()
 }

@@ -40,10 +40,45 @@ async fn socket(f: &Fixture) -> FixtureSocket {
 }
 
 async fn receive_change(ws: &mut FixtureSocket) -> Value {
-    let event = read_ws(ws).await;
-    assert_eq!(event["topic"], "management.events");
+    receive_statistics(ws, None).await
+}
+
+fn auxiliary_event(event: &Value, project_id: Option<&Value>) -> bool {
+    if event["type"] == "analysis.statistics.task" {
+        if let Some(id) = project_id {
+            assert_eq!(&event["data"]["project_id"], id);
+        }
+        assert!(event["data"]["task_id"].is_string());
+        return true;
+    }
+    if let Some(id) = project_id
+        && matches!(
+            event["type"].as_str(),
+            Some("analysis.project.contents" | "analysis.jobs.changed")
+        )
+    {
+        assert_eq!(&event["data"]["project_id"], id);
+        return true;
+    }
+    false
+}
+async fn receive_statistics(ws: &mut FixtureSocket, project_id: Option<&Value>) -> Value {
+    let event = loop {
+        let event = read_ws(ws).await;
+        assert_eq!(event["topic"], "management.events");
+        if !auxiliary_event(&event, project_id) {
+            break event;
+        }
+    };
     assert_eq!(event["type"], "analysis.statistics.changed");
     assert_eq!(event["data"]["available"], true);
+    if event["data"]["full"] == true && event["data"].get("project_id").is_none() {
+        for kind in ["analysis.project.contents", "analysis.jobs.changed"] {
+            let hint = read_ws(ws).await;
+            assert_eq!(hint["type"], kind);
+            assert_eq!(hint["data"]["full"], true);
+        }
+    }
     event["data"].clone()
 }
 
@@ -82,7 +117,7 @@ use super::super::editor_live::{BOOT, MAIN, endpoint, project, release, write};
 async fn live_project(f: &Fixture) -> String {
     let path = project(f).await;
     write(f, &format!("{path}/open"), json!({})).await;
-    write(f, &format!("{path}/program/open"), json!({"path":BOOT})).await;
+    super::super::editor_live::open_boot(f, &path).await;
     path
 }
 
@@ -116,22 +151,70 @@ fn module(snapshot: &Value) -> &Value {
         .unwrap()
 }
 
-async fn verify_delta(f: &Fixture, project: &str, before: &Value, event: &Value) {
+async fn snapshot_after_event(
+    f: &Fixture,
+    project: &str,
+    before: &Value,
+    ws: &mut FixtureSocket,
+) -> Value {
+    // Program-open notifications can still be in the publisher's coalescing
+    // window when this subscription attaches. Never poll for the new version.
+    // A pending view has to be followed by another scoped WebSocket event.
+    let url = format!("{project}/statistics?paths={BOOT}");
+    for _ in 0..3 {
+        let event = receive_statistics(ws, Some(&before["project_id"])).await;
+        assert_eq!(event["project_id"], before["project_id"]);
+        assert_eq!(event["full"], false);
+        assert_eq!(event["paths"], json!([BOOT]));
+        let delta = f.get(&url).await;
+        assert_eq!(delta["incremental"], true);
+        assert_eq!(delta["selected_programs"], 1);
+        assert_ne!(delta["refresh_failed"], true);
+        if delta["refreshing"] != true {
+            return delta;
+        }
+    }
+    panic!("No statistics completion after the module edit")
+}
+
+async fn verify_delta(f: &Fixture, project: &str, before: &Value, delta: &Value) {
     let url = format!("{project}/statistics");
-    assert_eq!(event["project_id"], before["project_id"]);
-    assert_eq!(event["full"], false);
-    assert_eq!(event["paths"], json!([BOOT]));
-    let delta = f.get(&format!("{url}?paths={BOOT}")).await;
-    assert_eq!(delta["incremental"], true);
-    assert_eq!(delta["selected_programs"], 1);
     let after = f.get(&url).await;
     assert_eq!(after["incremental"], false);
-    assert_eq!(module(&delta)["counts"], module(&after)["counts"]);
+    assert_eq!(module(delta)["counts"], module(&after)["counts"]);
+    let native = native_totals(f, project).await;
+    assert_hypothesis_advanced(before, &after, &native);
+    assert_ne!(before["snapshot_version"], after["snapshot_version"]);
+}
+
+async fn native_totals(f: &Fixture, project: &str) -> Value {
+    let project_id = project.rsplit('/').next().unwrap();
+    f.admin
+        .hands
+        .call(
+            "ghidra",
+            "project_statistics",
+            json!({"project_id":project_id}),
+        )
+        .await
+        .unwrap()
+}
+fn assert_hypothesis_advanced(before: &Value, after: &Value, native: &Value) {
     assert_eq!(
         after["totals"]["hypothesis"].as_u64().unwrap(),
-        before["totals"]["hypothesis"].as_u64().unwrap() + 1
+        before["totals"]["hypothesis"].as_u64().unwrap() + 1,
+        "Expected the first ready event to expose the edit. Before {:?}, after {:?}, refreshing {:?}, failed {:?}, module {}, independent native totals {}",
+        before["snapshot_version"],
+        after["snapshot_version"],
+        after["refreshing"],
+        after["refresh_failed"],
+        module(after)["counts"],
+        native["totals"]
     );
-    assert_ne!(before["snapshot_version"], after["snapshot_version"]);
+    assert_eq!(
+        native["totals"]["hypothesis"],
+        after["totals"]["hypothesis"]
+    );
 }
 
 #[tokio::test]
@@ -146,11 +229,20 @@ async fn project_statistics_live_edit_refreshes_one_module() {
     let sub = tokio::spawn(events.fixture_statistics_subscription(local_config()));
     assert_eq!(receive_change(&mut ws).await["full"], true);
     agent_change(&f, &project).await;
-    let event = receive_change(&mut ws).await;
-    verify_delta(&f, &project, &before, &event).await;
+    let delta = await_edit(&f, &project, &before, &mut ws).await;
+    verify_delta(&f, &project, &before, &delta).await;
     sub.abort();
     release(&f, &project).await;
     f.db.close().await;
+}
+
+async fn await_edit(f: &Fixture, project: &str, before: &Value, ws: &mut FixtureSocket) -> Value {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        snapshot_after_event(f, project, before, ws),
+    )
+    .await
+    .expect("Missing completed Hand snapshot")
 }
 
 async fn link(listener: &tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {

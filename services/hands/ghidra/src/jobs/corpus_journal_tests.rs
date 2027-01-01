@@ -328,5 +328,101 @@ fn assert_incomplete_export_rejects_lost_proofs(mut r: Record) {
     assert!(confirmed_relation_job(&r, "corpus-fixture").is_err());
 }
 
+fn compact(jobs: &Jobs, project: &str) -> Value {
+    let page = jobs.list_view(project, (0, 10), true, None).unwrap();
+    assert_eq!(page["count"], 1);
+    page["jobs"][0].clone()
+}
+
+fn watch_commits(jobs: &Jobs) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    jobs.journal.lock().unwrap().notify = Some(Box::new(move |project| {
+        tx.send(project.to_owned()).unwrap();
+    }));
+    rx
+}
+
+type Hints = std::sync::mpsc::Receiver<String>;
+fn begin_corpus(jobs: &Jobs, id: Uuid, hints: &Hints) -> watch::Receiver<bool> {
+    let mut record = corpus_record(id);
+    record.state = State::Accepted;
+    let (cancel, receiver) = watch::channel(false);
+    jobs.journal
+        .lock()
+        .unwrap()
+        .cancellations
+        .insert(id, cancel);
+    jobs.journal.lock().unwrap().put(record.clone()).unwrap();
+    assert_eq!(hints.try_recv().unwrap(), "corpus-fixture");
+    assert_eq!(compact(jobs, "corpus-fixture")["state"], "accepted");
+
+    record.state = State::Running;
+    jobs.journal.lock().unwrap().put(record).unwrap();
+    assert_eq!(hints.try_recv().unwrap(), "corpus-fixture");
+    assert_eq!(compact(jobs, "corpus-fixture")["state"], "running");
+    receiver
+}
+
+fn verify_checkpoints(jobs: &Jobs, id: Uuid, hints: &Hints) {
+    for verified in [1, 2] {
+        let progress = Progress {
+            verified,
+            total: 3,
+            ..Default::default()
+        };
+        jobs.checkpoint(id, &progress, json!({"event":"program_verified"}))
+            .unwrap();
+        let project = hints.try_recv().unwrap();
+        let row = compact(jobs, &project);
+        assert_eq!(row["verified"], verified);
+        assert_eq!(row["total"], 3);
+    }
+}
+
+#[test]
+fn journal_notifies_running_checkpoints_and_cancellation_after_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let jobs = Jobs::open(root.path(), None, false).unwrap();
+    let hints = watch_commits(&jobs);
+    let id = Uuid::new_v4();
+    let receiver = begin_corpus(&jobs, id, &hints);
+    verify_checkpoints(&jobs, id, &hints);
+    jobs.cancel(&id.to_string()).unwrap();
+    assert!(*receiver.borrow());
+    let project = hints.try_recv().unwrap();
+    assert_eq!(compact(&jobs, &project)["cancel_requested"], true);
+    assert!(hints.try_recv().is_err());
+}
+
+fn copy_record() -> Record {
+    Record {
+        job_id: Uuid::new_v4(),
+        operation: "cross_project_copy".into(),
+        project_id: "source".into(),
+        destination_project_id: Some("destination".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn copy_commits_notify_both_project_queues_and_failed_writes_do_not() {
+    let root = tempfile::tempdir().unwrap();
+    let jobs = Jobs::open(root.path(), None, false).unwrap();
+    let hints = watch_commits(&jobs);
+    let mut copy = copy_record();
+    for state in [State::Accepted, State::Running, State::Succeeded] {
+        copy.state = state;
+        jobs.journal.lock().unwrap().put(copy.clone()).unwrap();
+        for project in ["source", "destination"] {
+            assert_eq!(hints.try_recv().unwrap(), project);
+            assert_eq!(compact(&jobs, project)["state"], json!(state));
+        }
+        assert!(hints.try_recv().is_err());
+    }
+    jobs.journal.lock().unwrap().failed = true;
+    assert!(jobs.journal.lock().unwrap().put(copy).is_err());
+    assert!(hints.try_recv().is_err());
+}
+
 #[path = "corpus_journal_tests/linked.rs"]
 mod linked;

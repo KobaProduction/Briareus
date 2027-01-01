@@ -79,6 +79,83 @@ impl ProjectStorage {
         })
     }
 
+    /// Match the headless provider's depth limit without walking .rep storage,
+    /// links or files outside the verified project root.
+    pub(crate) fn catalog(&self) -> Result<(Vec<Project>, bool), EngineError> {
+        let mut projects = Vec::new();
+        let mut complete = true;
+        let mut pending = vec![PathBuf::new()];
+        while let Some(parent) = pending.pop() {
+            let entries = match self.catalog_entries(&parent) {
+                Ok(entries) => entries,
+                Err(err) if parent.as_os_str().is_empty() => return Err(err),
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            for entry in entries {
+                complete &= self.catalog_entry(entry, &parent, &mut pending, &mut projects)?;
+            }
+        }
+        Ok((projects, complete))
+    }
+
+    fn catalog_entries(&self, parent: &Path) -> Result<cap_std::fs::ReadDir, EngineError> {
+        if parent.as_os_str().is_empty() {
+            return self.dir.entries().map_err(io_error);
+        }
+        self.verify_existing_parents(parent)?;
+        self.dir.read_dir(parent).map_err(io_error)
+    }
+
+    fn catalog_entry(
+        &self,
+        entry: std::io::Result<cap_std::fs::DirEntry>,
+        parent: &Path,
+        pending: &mut Vec<PathBuf>,
+        projects: &mut Vec<Project>,
+    ) -> Result<bool, EngineError> {
+        let Ok((kind, entry)) = entry.and_then(|e| Ok((e.file_type()?, e))) else {
+            return Ok(false);
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Ok(false);
+        };
+        if kind.is_dir()
+            && parent.components().count() < 3
+            && !name.to_ascii_lowercase().ends_with(".rep")
+        {
+            pending.push(parent.join(name));
+        } else if kind.is_file()
+            && let Some(base) = name.strip_suffix(".gpr")
+        {
+            return self.catalog_marker(parent, name, base, projects);
+        }
+        Ok(true)
+    }
+
+    fn catalog_marker(
+        &self,
+        parent: &Path,
+        name: &str,
+        base: &str,
+        projects: &mut Vec<Project>,
+    ) -> Result<bool, EngineError> {
+        let path = self.root.join(parent).join(name);
+        let project = Project {
+            name: base.into(),
+            path: path.to_str().ok_or_else(invalid)?.into(),
+        };
+        match self.presence(&project) {
+            Ok((true, true)) => projects.push(project),
+            Ok(_) => {}
+            Err(_) => return Ok(false),
+        }
+        Ok(true)
+    }
+
     pub(crate) fn matches_engine(&self, info: &Value) -> Result<(), EngineError> {
         if info["project_root"]["path"].as_str() != self.root.to_str()
             || info["project_root"]["exists"] != Value::Bool(true)

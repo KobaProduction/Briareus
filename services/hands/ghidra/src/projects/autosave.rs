@@ -272,6 +272,7 @@ impl ProjectPool {
 
     pub(super) fn forget_project(&self, id: &str) {
         self.activity.forget(id);
+        self.coverage.forget(id);
         if self.saves.generation(id).is_some() {
             self.saves.forget(id);
         }

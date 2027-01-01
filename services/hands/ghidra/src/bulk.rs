@@ -1,6 +1,6 @@
 //! Composite semantic operations over reviewed, project-scoped native descriptors.
 mod batch;
-mod statistics;
+pub(crate) mod statistics;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +109,7 @@ struct Session<'a> {
     catalog: &'a Catalog,
     project: String,
     generation: String,
+    passive: bool,
 }
 
 impl Session<'_> {
@@ -122,7 +123,7 @@ impl Session<'_> {
             return Err(protocol());
         };
         self.hand
-            .native_call(native, args, Some(&self.generation))
+            .native_call(native, args, Some(&self.generation), self.passive)
             .await
     }
 
@@ -132,6 +133,24 @@ impl Session<'_> {
         self.dispatch(path, args.as_object().ok_or_else(protocol)?.clone())
             .await
     }
+}
+
+pub(crate) async fn editor_evidence(
+    hand: &Ghidra,
+    catalog: &Catalog,
+    project: String,
+    generation: String,
+    args: Args,
+) -> Result<Value, EngineError> {
+    Session {
+        hand,
+        catalog,
+        project,
+        generation,
+        passive: true,
+    }
+    .read_evidence(args)
+    .await
 }
 
 pub(crate) async fn invoke(
@@ -152,6 +171,7 @@ pub(crate) async fn invoke(
         catalog,
         project,
         generation,
+        passive: false,
     };
     run_for_project(session, name, args).await
 }

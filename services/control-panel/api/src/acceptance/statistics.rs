@@ -25,12 +25,11 @@ async fn check_scope(f: &Fixture) {
     assert!(
         calls
             .iter()
-            .any(|(tool, args)| tool == "job_list" && args["compact"] == true)
+            .all(|(name, _)| name == "private_project-statistics")
     );
-    assert!(!calls.iter().any(|(tool, _)| tool == "job_query"));
     let args = &calls
         .iter()
-        .find(|(name, _)| name == "project_statistics")
+        .find(|(name, _)| name == "private_project-statistics")
         .unwrap()
         .1;
     assert_eq!(
@@ -63,25 +62,41 @@ async fn project_statistics_browsing_calls_ghidra_without_vocabulary_or_reanalys
     let f = Fixture::start_with_gateway().await;
     let project = f.get("/analysis/projects/ghp_fixture").await;
     assert_eq!(project["programs"][0]["name"], "fixture.elf");
+    let path = "/analysis/projects/ghp_fixture/program/open";
+    check_missing_generation(&f, path).await;
     f.mutate(
         reqwest::Method::POST,
-        "/analysis/projects/ghp_fixture/program/open",
-        json!({"path":"/Boot/a.elf"}),
+        path,
+        json!({"path":"/Boot/a.elf", "session_generation":project["session"]["session_generation"]}),
         StatusCode::OK,
     )
     .await;
     check_ghidra_calls(&f).await;
 }
 
+async fn check_missing_generation(f: &Fixture, path: &str) {
+    let before = f.provider.calls.lock().await.len();
+    f.mutate(
+        reqwest::Method::POST,
+        path,
+        json!({"path":"/Boot/a.elf"}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(f.provider.calls.lock().await.len(), before);
+}
+
 async fn check_ghidra_calls(f: &Fixture) {
     let calls = f.provider.calls.lock().await;
-    assert!(calls.iter().any(|(tool, _)| tool == "list_open_programs"));
+    assert!(calls.iter().any(|(tool, _)| tool == "private_project"));
     assert!(!calls.iter().any(|(tool, _)| tool == "diagnostics"));
-    assert!(calls.iter().any(|(tool, args)| tool == "open_program"
-        && args
-            == &json!({
-                "project_id":"ghp_fixture","path":"/Boot/a.elf","auto_analyze":false
-            })));
+    assert!(calls.iter().any(
+        |(tool, args)| tool == "private_native-commands/open_program"
+            && args
+                == &json!({
+                    "project_id":"ghp_fixture","path":"/Boot/a.elf","auto_analyze":false,"session_generation":"confirmed"
+                })
+    ));
 }
 
 #[tokio::test]
@@ -99,7 +114,7 @@ async fn check_incremental_call(f: &Fixture) {
     let calls = f.provider.calls.lock().await;
     let requests: Vec<_> = calls
         .iter()
-        .filter(|(name, _)| name == "project_statistics")
+        .filter(|(name, _)| name == "private_project-statistics")
         .collect();
     assert_eq!(requests.len(), 1);
     assert_eq!(

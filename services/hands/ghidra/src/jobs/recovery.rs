@@ -109,9 +109,11 @@ impl Jobs {
         let Some(supervisor) = &self.supervisor else {
             return Ok(());
         };
+        // Observe the PID and the running record in the same critical section
+        // as mark_running and persist_completion.
+        let mut journal = self.journal.lock().map_err(|_| storage())?;
         let pid = supervisor.pid(index)?;
         let stopped = supervisor.stopped(index)?;
-        let mut journal = self.journal.lock().map_err(|_| storage())?;
         for mut record in worker_pending_records(&journal, index) {
             if worker_generation_changed(&record, pid, stopped) {
                 confirm_termination(&mut record);

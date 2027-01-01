@@ -19,7 +19,7 @@ async fn verify(headers: HeaderMap, Json(v): Json<Value>) -> Response {
 
 type MockGrafanaPolicy = Arc<Mutex<briareus_grafana_policy::Policy>>;
 
-fn service_fixture_authorized(headers: &HeaderMap) -> bool {
+pub(super) fn service_fixture_authorized(headers: &HeaderMap) -> bool {
     headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -102,13 +102,14 @@ async fn serve_fixture_provider(
     provider: ProviderFixture,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let app = private_mcp_router(
-        provider,
+        provider.clone(),
         ServiceIdentity::new("fixture", "Fixture", "svc").unwrap(),
         "fixture".into(),
         PrivateMcpSettings::from_csv(None, None),
     );
     serve(
-        app.route("/internal/ghidra/v1/assignments", get(assignments))
+        app.merge(super::ghidra_reads::routes(provider.clone()))
+            .route("/internal/ghidra/v1/assignments", get(assignments))
             .route("/internal/ghidra/v1/restart", post(restart)),
     )
     .await

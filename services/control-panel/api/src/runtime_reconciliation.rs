@@ -3,7 +3,7 @@
 use crate::{
     admin::AdminState,
     admin_hands,
-    snapshots::{self, CoverageParameters, OVERVIEW, WORKSPACE},
+    snapshots::{OVERVIEW, WORKSPACE},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -26,7 +26,8 @@ pub(crate) fn spawn(state: &AdminState) -> Vec<JoinHandle<()>> {
         tokio::spawn(reconcile_gateway_tool_calls(state.clone())),
         tokio::spawn(refresh_ghidra_overview(state.clone())),
         tokio::spawn(refresh_workspace_statistics(state.clone())),
-        tokio::spawn(refresh_ghidra_coverage(state.clone())),
+        // Legacy coverage used MCP and competed with agent calls.
+        // Panel statistics now come from the Hand-owned REST projection.
     ]
 }
 
@@ -145,7 +146,6 @@ async fn read_gateway_calls(state: &AdminState, feed: &mut GatewayCallFeed) {
 pub(crate) fn spawn_local_ui_diagnostics(state: AdminState) {
     if std::env::var_os("BRIAREUS_LOCAL_GHIDRA_PORT").is_some() {
         tokio::spawn(refresh_ghidra_overview(state.clone()));
-        tokio::spawn(refresh_ghidra_coverage(state.clone()));
     }
     tokio::spawn(reconcile_gateway_tool_calls(state.clone()));
     tokio::spawn(async move {
@@ -194,24 +194,17 @@ async fn save_overview(state: &AdminState, value: Value) -> bool {
     let rows = changed_rows(&old, &value)
         || meta["stale"] == true
         || meta["error_type"].as_str().is_some_and(|s| !s.is_empty());
-    let jobs =
-        value.get("queue_revision").is_some() && value["queue_revision"] != old["queue_revision"];
     if state.snapshots.success(OVERVIEW, value).await.is_err() {
         return false;
     }
     if rows {
         notify_overview(state).await;
     }
-    if jobs {
-        state
-            .publish("management.events", "analysis.jobs.changed", json!({}))
-            .await;
-    }
     true
 }
 
 async fn update_ghidra_overview_snapshot(state: &AdminState) {
-    if let Ok(value) = snapshots::overview(&state.hands).await
+    if let Ok(value) = crate::admin_hands::ghidra_overview(state).await
         && save_overview(state, value).await
     {
         return;
@@ -220,35 +213,21 @@ async fn update_ghidra_overview_snapshot(state: &AdminState) {
     notify_overview(state).await;
 }
 
-async fn refresh_ghidra_overview_once(state: &AdminState) {
-    if !state.hands.connected("ghidra").await {
-        if let Ok((_, meta)) = state.snapshots.view(OVERVIEW).await
-            && meta["status"] == "ready"
-            && meta["stale"] == true
-            && state.snapshots.error(OVERVIEW).await.is_ok()
-        {
-            notify_overview(state).await;
-        }
-        return;
-    }
-    let interval = i64::from(GHIDRA_OVERVIEW_FRESHNESS_SECONDS) - 10;
+pub(crate) async fn refresh_ghidra_overview_once(state: &AdminState, interval: i64) {
     if claim_due_snapshot(state, OVERVIEW, interval).await {
         update_ghidra_overview_snapshot(state).await;
     }
 }
 
 async fn refresh_ghidra_overview(state: AdminState) {
+    let interval = i64::from(GHIDRA_OVERVIEW_FRESHNESS_SECONDS) - 10;
+    let mut threshold = interval;
     loop {
-        refresh_ghidra_overview_once(&state).await;
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
-            _ = OVERVIEW_CHANGED.notified() => {
-                // One reader processes both periodic reconciliation and coalesced writes.
-                if claim_due_snapshot(&state, OVERVIEW, 0).await {
-                    update_ghidra_overview_snapshot(&state).await;
-                }
-            }
-        }
+        refresh_ghidra_overview_once(&state, threshold).await;
+        threshold = tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(5)) => interval,
+            _ = OVERVIEW_CHANGED.notified() => 0,
+        };
     }
 }
 
@@ -281,43 +260,6 @@ async fn refresh_workspace_statistics(state: AdminState) {
     loop {
         refresh_workspace_once(&state).await;
         tokio::time::sleep(Duration::from_secs(15)).await;
-    }
-}
-
-async fn refresh_coverage_row(
-    state: &AdminState,
-    key: &str,
-    parameters: &CoverageParameters,
-    seconds: i32,
-) {
-    if !claim_due_snapshot(state, key, i64::from(seconds)).await {
-        return;
-    }
-    match snapshots::coverage(&state.hands, parameters).await {
-        Ok(value) => {
-            let _ = state.snapshots.success(key, value).await;
-        }
-        Err(_) => {
-            let _ = state.snapshots.error(key).await;
-        }
-    }
-}
-
-async fn refresh_ghidra_coverage_once(state: &AdminState) {
-    if !state.hands.connected("ghidra").await {
-        return;
-    }
-    if let Ok(due) = state.snapshots.coverage_due().await {
-        for (key, parameters, seconds) in due {
-            refresh_coverage_row(state, &key, &parameters, seconds).await;
-        }
-    }
-}
-
-async fn refresh_ghidra_coverage(state: AdminState) {
-    loop {
-        refresh_ghidra_coverage_once(&state).await;
-        let _ = tokio::time::timeout(Duration::from_secs(60), state.coverage_wake.notified()).await;
     }
 }
 

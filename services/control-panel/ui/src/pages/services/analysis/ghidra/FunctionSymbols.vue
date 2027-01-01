@@ -31,7 +31,7 @@ async function loadVariables() {
   error.value = ""
   loading.value = true
   try {
-    const data = await analysisApi.inspectAnalysisProgram(project, fn.program, "variables", 0, fn.address)
+    const data = await analysisApi.inspectAnalysisProgram(project, fn.program, "variables", 0, fn.address, fn.session_generation)
     const result = data as Record<string, unknown> | null
     const entries = (list: unknown, parameter: boolean) => Array.isArray(list) ? list.filter(v => v && typeof v === "object").map(v => ({
       name: String(v.name ?? v.variable_name ?? ""), type: String(v.type ?? v.data_type ?? ""), parameter,

@@ -264,6 +264,110 @@ impl ProjectPool {
         native_projects(value)
     }
 
+    /// The configured root is checked against each worker during startup.
+    /// No worker lock is awaited and no JVM is contacted for a panel list.
+    #[cfg(test)]
+    pub(crate) async fn panel_catalog(&self) -> Result<Value, EngineError> {
+        self.panel_catalog_at(|| true).await
+    }
+
+    async fn scan_catalog(&self) -> Result<ProjectListing, EngineError> {
+        let mut listing = ProjectListing::new();
+        if let Some(storage) = self.storage.clone() {
+            let scan = tokio::task::spawn_blocking(move || storage.catalog()).await;
+            if let Ok(Ok((records, complete))) = scan {
+                listing.complete = complete;
+                listing.extend(records)?;
+            }
+        }
+        Ok(listing)
+    }
+
+    fn mark_running(result: &mut Value) -> Result<(), EngineError> {
+        for row in result["projects"]
+            .as_array_mut()
+            .ok_or(EngineError::InvalidResponse)?
+        {
+            let running = row["session"] == "busy";
+            if running {
+                row["session"] = if row["session_generation"].is_string() {
+                    json!("active")
+                } else {
+                    json!("uncertain")
+                };
+            }
+            row["running"] = json!(running);
+        }
+        Ok(())
+    }
+
+    fn reconcile_listing(
+        routes: &mut Routes,
+        listing: &mut ProjectListing,
+    ) -> Result<(), EngineError> {
+        if !listing.reached
+            || routes
+                .assignments
+                .keys()
+                .any(|id| !listing.records.contains_key(id))
+        {
+            listing.complete = false;
+        }
+        listing.reconcile(routes, "")
+    }
+    pub(crate) async fn panel_catalog_at(
+        &self,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Value, EngineError> {
+        let mut listing = self.scan_catalog().await?;
+        let mut routes = self.routes.lock().await;
+        // A completed rename/delete advances the revision while holding this
+        // same routes lock. Never reinsert a record from an older disk scan.
+        if !current() {
+            return Err(EngineError::CallerRejected(
+                "Project catalog changed".into(),
+            ));
+        }
+        Self::reconcile_listing(&mut routes, &mut listing)?;
+        let mut result = self.project_listing_items(&routes, listing, "");
+        drop(routes);
+        Self::mark_running(&mut result)?;
+        self.recent
+            .annotate(&mut result, self.storage.clone())
+            .await;
+        self.add_save_statuses(&mut result).await;
+        Ok(result)
+    }
+
+    fn index_worker(&self, index: usize) -> Result<&Worker, EngineError> {
+        let worker = &self.workers[index];
+        if worker.queued.load(Ordering::Acquire) > 0 || worker.releasing.try_lock().is_err() {
+            return Err(EngineError::Queue("busy"));
+        }
+        Ok(worker)
+    }
+
+    /// Background observers yield to commands, jobs and administrative controls.
+    pub(crate) async fn try_index_lease(&self, id: &str) -> Result<ProjectLease<'_>, EngineError> {
+        let index = self.assigned_worker(id).await?;
+        let worker = self.index_worker(index)?;
+        let mut state = worker
+            .state
+            .try_lock()
+            .map_err(|_| EngineError::Queue("busy"))?;
+        let project = Self::confirmed_lease_project(worker, &mut state, id)?;
+        Ok(ProjectLease {
+            _operation: ProjectOperation::new(worker),
+            passive: true,
+            pool: self,
+            worker,
+            features: None,
+            state,
+            project,
+            index,
+        })
+    }
+
     async fn gather_projects(&self, search_dir: &str) -> Result<ProjectListing, EngineError> {
         let mut listing = ProjectListing::new();
         for (index, worker) in self.workers.iter().enumerate() {

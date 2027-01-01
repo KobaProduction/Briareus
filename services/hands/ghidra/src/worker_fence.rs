@@ -30,6 +30,8 @@ enum Pending {
         action: String,
         heap: Option<u32>,
         before: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interrupted: Option<Box<Pending>>,
     },
 }
 
@@ -91,6 +93,7 @@ fn previous_control(
         action: old,
         heap: old_heap,
         before: old_before,
+        ..
     }) = pending
     {
         if old != action || *old_heap != heap || *old_before != before {
@@ -341,9 +344,9 @@ impl WorkerFence {
                 "kind": "http", "project_id":inner.project_id,"operation_id":operation_id, "method": method, "path": path, "previous_pid": pid,
                 "outcome": "unknown"
             }),
-            Pending::Control { action, before, .. } => json!({
+            Pending::Control { action, before, interrupted, .. } => json!({
                 "kind": "control", "project_id":inner.project_id, "action": action, "previous_pid": before,
-                "outcome": "unknown"
+                "interrupted_operation": interrupted, "outcome": "unknown"
             }),
         }))
     }
@@ -454,12 +457,14 @@ impl WorkerFence {
         if previous_control(&inner.pending, action, heap, before)? {
             return Ok(false);
         }
+        let interrupted = inner.pending.clone().map(Box::new);
         self.write(
             &mut inner,
             Some(Pending::Control {
                 action: action.into(),
                 heap,
                 before,
+                interrupted,
             }),
         )?;
         Ok(true)
@@ -483,4 +488,4 @@ impl WorkerFence {
 
 #[path = "worker_recovery.rs"]
 mod recovery;
-pub(crate) use recovery::ControlRecord;
+pub(crate) use recovery::{ControlRecord, RecoveryPlan};

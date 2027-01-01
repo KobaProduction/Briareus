@@ -10,14 +10,14 @@ import { PaginatedTable } from "@/shared/ui/table"
 import { allCoverage, moduleRows, scopeFor } from "./statistics"
 import { useProjectStatistics } from "./use-project-statistics"
 
-const props = defineProps<{ projectId: string; folder: string; active: boolean }>()
+const props = defineProps<{ projectId: string; folder: string; active: boolean; generation: string }>()
 const { t, locale } = useI18n()
 const options = ref({ folderOnly: false, exclusions: "" })
 const draft = ref({ ...options.value })
 const tree = computed(() => options.value.folderOnly ? props.folder : "/")
 const scope = computed(() => scopeFor(tree.value, false, options.value.exclusions))
 const filtered = computed(() => tree.value !== "/" || !!scope.value.exclude)
-const { snapshot, patch, changed, delta, sessionDelta, failed, loading, queued, live, load } = useProjectStatistics(props, scope)
+const { snapshot, patch, changed, delta, sessionDelta, unavailableCount, failed, loading, refreshing, queued, live, load, progress } = useProjectStatistics(props, scope)
 const totals = computed(() => {
   const counts = snapshot.value?.totals
   return counts && { ...counts, ...allCoverage(counts) }
@@ -66,7 +66,7 @@ defineExpose({ load })
 </script>
 
 <template>
-  <section class="min-w-0 space-y-4" :aria-label="t('ghStats.title')" :aria-busy="loading">
+  <section class="min-w-0 space-y-4" :aria-label="t('ghStats.title')" :aria-busy="loading || refreshing || !!progress">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <dl v-if="totals" class="grid min-w-0 flex-1 grid-cols-2 gap-3 tabular-nums sm:grid-cols-4">
         <div v-for="key in (['programs','functions','all_covered','all_remaining'] as const)" :key="key">
@@ -74,7 +74,7 @@ defineExpose({ load })
           <dd class="text-xl font-semibold transition-colors" :class="highlight(key)">{{ format(totals[key]) }}</dd>
         </div>
       </dl>
-      <span v-else-if="loading" role="status" class="text-sm text-muted-foreground">{{ t('ghStats.loading') }}</span>
+      <span v-else-if="loading && !refreshing" role="status" class="text-sm text-muted-foreground">{{ t('ghStats.loading') }}</span>
       <div class="ml-auto flex flex-wrap items-center gap-1">
         <Button v-if="totals" size="sm" variant="ghost" class="gap-1.5" aria-haspopup="dialog" @click="dialog = 'history'">
           <History class="size-4" />{{ t('ghStats.history') }}
@@ -90,14 +90,16 @@ defineExpose({ load })
         </Button>
       </div>
     </div>
-    <div v-if="observed || !live" class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground" role="status">
+    <div v-if="observed || !live || refreshing || progress" class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground" role="status">
       <time v-if="observed" :datetime="new Date(observed).toISOString()">{{ t('ghPolicy.snapshot') }} · {{ new Date(observed).toLocaleString(locale) }}</time>
       <span v-if="!live" class="text-amber-700 dark:text-amber-400">{{ t('ghStats.offline') }}</span>
+      <span v-if="progress">{{ t('ghStats.task.' + progress.state, { n: progress.processed }) }}</span>
+      <span v-else-if="refreshing">{{ t('ghStats.loading') }}</span>
       <span v-else-if="queued">{{ t('ghStats.queued') }}</span>
     </div>
     <p v-if="failed" role="alert" class="text-destructive">{{ t(snapshot ? "ghStats.stale" : "ghStats.failed") }}</p>
     <template v-if="snapshot && totals">
-      <p v-if="!snapshot.complete" role="alert" class="text-amber-700 dark:text-amber-400">{{ t("ghStats.partial", { n: snapshot.unavailable.length }) }}</p>
+      <p v-if="!snapshot.complete || unavailableCount" role="alert" class="text-amber-700 dark:text-amber-400">{{ t("ghStats.partial", { n: unavailableCount || snapshot.unavailable.length }) }}</p>
       <dl class="grid grid-cols-2 gap-x-5 gap-y-2.5 rounded-lg border bg-muted/25 px-4 py-3 text-xs sm:grid-cols-3 xl:grid-cols-4">
         <div v-for="key in summary" :key="key" class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-1.5">
           <dt class="text-muted-foreground"><StatisticLabel :metric="key" /></dt>

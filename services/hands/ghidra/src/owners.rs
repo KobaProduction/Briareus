@@ -285,7 +285,8 @@ impl OwnerServices {
         let lifecycle = self.lifecycle(&projects, &telemetry).await?;
         let mut handler = self.into_handler(projects, catalog, telemetry);
         let guidance = configure_guidance(&mut handler, &config.discovery.environment).await?;
-        let mut ready = ReadyService::new(config, handler, lifecycle);
+        let reads = handler.administration_router(&config.discovery)?;
+        let mut ready = ReadyService::new(config, handler, lifecycle, reads);
         if let Some(admin) = guidance {
             ready.app = ready
                 .app

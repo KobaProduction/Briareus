@@ -1,11 +1,14 @@
+mod administration;
 mod bulk;
 pub mod catalog;
 mod confidence;
 pub mod dispatch;
+mod editor_reads;
 pub mod engine;
 mod job_capacity;
 pub mod jobs;
 pub mod mcp;
+mod project_index;
 pub mod project_storage;
 pub mod projects;
 pub mod scheduling;
@@ -13,6 +16,7 @@ pub mod scripts;
 pub mod session_settings;
 pub mod supervisor;
 pub mod transfer;
+mod view_cache;
 
 mod firmware_job;
 pub mod project_analysis;

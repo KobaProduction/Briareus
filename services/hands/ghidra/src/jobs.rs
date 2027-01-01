@@ -291,7 +291,10 @@ fn job_id(value: &str) -> Result<Uuid, EngineError> {
     Uuid::parse_str(value).map_err(|_| EngineError::Invalid("job_id must be a UUID"))
 }
 
+pub(crate) type JobNotifier = Box<dyn Fn(&str) + Send + Sync>;
+
 struct Journal {
+    notify: Option<JobNotifier>,
     sequence: u64,
     dir: Dir,
     // Keep an exclusive OS lock for the lifetime of the router.

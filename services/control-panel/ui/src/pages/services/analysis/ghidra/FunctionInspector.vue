@@ -50,7 +50,7 @@ async function loadComments() {
   noteError.value = ""
   comments.value = undefined
   try {
-    const data = await analysisApi.analysisComments(project, fn.program, site.value, controller.signal)
+    const data = await analysisApi.analysisComments(project, fn.program, site.value, controller.signal, fn)
     if (request !== revision) return
     if (data.file_id !== fn.file_id || data.program !== fn.program) throw Error(t("ghEditor.old"))
     comments.value = data
@@ -60,7 +60,7 @@ async function loadComments() {
 async function loadAnnotation() {
   annotationError.value = ""
   try {
-    const data = await analysisApi.analysisAnnotation(project, fn.program, fn.address, controller.signal)
+    const data = await analysisApi.analysisAnnotation(project, fn.program, fn.address, controller.signal, fn)
     if (data.file_id !== fn.file_id || data.raw_name !== fn.name) throw Error(t("ghEditor.old"))
     annotation.value = data.description?.startsWith("BRIAREUS_EVIDENCE_V1:") ? {
       ...data, description: null, warning: t("ghEditor.invalidEvidence"),

@@ -69,6 +69,7 @@ async fn restart(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmergencyRecovery {
+    operation_id: Option<String>,
     assignment_token: String,
     project_id: Option<String>,
     discard_unsaved: bool,
@@ -83,6 +84,9 @@ async fn emergency_recovery(
         return Err(ApiError::validation(
             "Explicit discard-unsaved confirmation required",
         ));
+    }
+    if let Some(id) = &p.operation_id {
+        uuid::Uuid::parse_str(id).map_err(|_| ApiError::validation("Invalid operation ID"))?;
     }
     tokio::spawn(finish_emergency_recovery(s, index, p))
         .await
@@ -126,6 +130,7 @@ async fn send_emergency_recovery(
         "assignment_token": p.assignment_token,
         "project_id": p.project_id,
         "discard_unsaved": true,
+        "operation_id": p.operation_id,
     }));
     super::object(http.json(request, 16384, rejection).await?)
 }
@@ -175,7 +180,7 @@ async fn reopen(
         return Err(ApiError::provider());
     }
     let args = serde_json::json!({"project_id":id});
-    let opened = s.hands.call("ghidra", "open_project", args).await;
+    let opened = super::ghidra_reads::command(s, "open_project", args).await;
     let confirmed = opened.is_ok_and(|v| v["project_id"] == id && v["session"] == "active");
     receipt["reopened"] = Value::Bool(confirmed);
     Ok(())
@@ -187,8 +192,7 @@ async fn save_status(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     super::valid_id(&id)?;
-    let args = serde_json::json!({"project_id":id});
-    let result = super::object(s.hands.call("ghidra", "project_session_info", args).await?)?;
+    let result = super::ghidra_reads::session(&s, &id).await?;
     Ok(Json(serde_json::json!({
         "session":result["session"],"session_generation":result["session_generation"],
         "autosave_pending":result["autosave_pending"],"autosave_status":result["autosave_status"]
@@ -218,9 +222,6 @@ pub(super) async fn assignments(s: &AdminState) -> Result<Value, ApiError> {
 }
 
 async fn call(s: &AdminState, input: Option<Settings>) -> Result<Value, ApiError> {
-    if !s.directory.connected("ghidra").await {
-        return Err(ApiError::unavailable());
-    }
     let url = s
         .hands
         .ghidra_admin

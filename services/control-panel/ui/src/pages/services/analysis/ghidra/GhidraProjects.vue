@@ -8,6 +8,7 @@ import GhidraQueue from "./GhidraQueue.vue"
 import ProjectActions from "./ProjectActions.vue"
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/shared/ui/dialog"
+import { eventBus } from "@/shared/events/bus"
 import { useOverview } from "./overview"
 import { isOpenSession, programPaths, projectRefresh } from "./program-paths"
 import { Plus } from "lucide-vue-next"
@@ -81,19 +82,34 @@ const programsUnavailable = computed(() => !!detail.value?.warnings?.includes("p
 const projectFiles = computed(() => Array.isArray(detail.value?.files?.files) ? (detail.value!.files.files as Array<Record<string, unknown>>) : [])
 const invalidSession = ref(false)
 const filesUnavailable = computed(() => !!detail.value?.warnings?.includes("project_files_unavailable"))
+const visibleWarnings = computed(() => (detail.value?.warnings ?? []).filter(warning =>
+  !(warning === "programs_unavailable" && detail.value?.programs_refreshing)
+  && !(warning === "project_files_unavailable" && detail.value?.refreshing)))
 const waiting = computed(() => detail.value?.session.session === "busy")
 async function openFile(path: string) {
   if (switching.value || openingFile.value || invalidSession.value) throw Error(t("ghEditor.closed"))
   const id = detailId.value
+  const session = detail.value?.session.session_generation
+  if (typeof session !== "string" || !session) throw Error(t("ghEditor.closed"))
   cancelRead()
   const generation = detailGeneration
   openingFile.value = true
   detailError.value = ""
   try {
-    await controlPanelApi.openAnalysisProgram(id, path, AbortSignal.timeout(190000))
+    await controlPanelApi.openAnalysisProgram(id, path, session, AbortSignal.timeout(190000))
   } finally { if (generation === detailGeneration) openingFile.value = false }
   if (generation !== detailGeneration) return
   await inspect(id, currentFolder.value)
+  if (detail.value?.programs_refreshing && detailId.value === id) {
+    await new Promise<void>(resolve => {
+      const finish = () => { clearTimeout(timer); stop(); resolve() }
+      const timer = setTimeout(finish, 35000)
+      const stop = watch([detail, detailError, invalidSession], () => {
+        if (!detail.value?.programs_refreshing || detailError.value || invalidSession.value) finish()
+      })
+    })
+  }
+  if (disposed || detailId.value !== id || session !== detail.value?.session.session_generation) throw Error(t("ghEditor.closed"))
   await nextTick()
   if (detailError.value || programsUnavailable.value) throw Error(detailError.value || t("analysis.programs_unavailable"))
 }
@@ -114,16 +130,59 @@ const mutating = ref(new Set<string>())
 const projectList = ref<HTMLElement>()
 let returnFocus: HTMLElement | null = null
 let pendingRead: AbortController | undefined
+let contentsPending = false
+let contentsTimer: ReturnType<typeof setTimeout> | undefined
+let pendingProject = ""
 let selection = 0
 let disposed = false
 function cancelRead() {
+  contentsPending = false
+  clearTimeout(contentsTimer)
   selection++
   pendingRead?.abort()
   pendingRead = undefined
   readingRow.value = ""
   ++detailGeneration
 }
-onBeforeUnmount(() => { disposed = true; cancelRead() })
+// A completion can arrive before the first HTTP response. Remember one hint
+// until that read settles, then resolve the current folder and session again.
+function flushContents() {
+  if (!contentsPending || pendingRead || openingFile.value || switching.value || disposed || !detailId.value) return
+  clearTimeout(contentsTimer)
+  contentsTimer = setTimeout(() => {
+    if (!contentsPending || pendingRead || openingFile.value || switching.value || disposed || !detailId.value) return
+    contentsPending = false
+    void inspect(detailId.value, currentFolder.value, true)
+  }, 80)
+}
+const unsubscribeContents = eventBus.subscribe("management.events", event => {
+  const target = pendingRead ? pendingProject : detailId.value
+  if (!target) return
+  const hint = event.data as { project_id?: string; full?: boolean } | null
+  if (event.type === "analysis.project.contents") {
+    if (hint?.project_id !== target && !(hint?.full && !hint.project_id)) return
+  } else if (event.type !== "reconcile" && event.type !== "snapshot") return
+  contentsPending = true
+  flushContents()
+})
+watch([openingFile, switching], flushContents)
+// Recover a missed contents event only while this folder has a pending read.
+// A new folder, session, response error or unmount cancels the timers.
+const waitingForContents = computed(() => {
+  const view = detail.value
+  if (invalidSession.value || detailError.value || !(view?.refreshing || view?.programs_refreshing)) return ""
+  return JSON.stringify([detailId.value, view.session.session_generation, currentFolder.value])
+})
+watch(waitingForContents, (key, _, cleanup) => {
+  if (!key) return
+  const timers = [1500, 5000, 15000].map(delay => setTimeout(() => {
+    if (waitingForContents.value !== key || pendingRead || disposed || contentsPending) return
+    contentsPending = true
+    flushContents()
+  }, delay))
+  cleanup(() => timers.forEach(timer => clearTimeout(timer)))
+})
+onBeforeUnmount(() => { disposed = true; unsubscribeContents(); cancelRead() })
 function enterProject(row: Record<string, unknown>) {
   const id = row.project_id
   if (typeof id !== "string" || detail.value || opening.value.has(id) || mutating.value.has(id)) return
@@ -141,6 +200,18 @@ function showCreate(): void { if (!creating.value) { createError.value = ""; cre
 function closeCreate(): void { if (!creating.value) { createOpen.value = false; createError.value = "" } }
 
 const { stale, failed, reload: load } = useOverview(next => { state.value = next })
+const refreshingOverview = ref(false)
+async function refreshOverview() {
+  if (refreshingOverview.value) return
+  refreshingOverview.value = true
+  try {
+    state.value = await controlPanelApi.refreshAnalysis()
+  } catch {
+    notifications.error(t("analysis.loadFailed"))
+  } finally {
+    refreshingOverview.value = false
+  }
+}
 watch(state, () => {
   const row = projects.value.find(item => item.project_id === detailId.value)
   const project = detail.value
@@ -267,6 +338,9 @@ async function inspect(id: string, folder = "/", background = false) {
   pendingRead?.abort()
   const controller = new AbortController()
   pendingRead = controller
+  pendingProject = id
+  contentsPending = false
+  clearTimeout(contentsTimer)
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
   const generation = ++detailGeneration
   detailError.value = ""
@@ -277,9 +351,9 @@ async function inspect(id: string, folder = "/", background = false) {
     // generation and a non-open state would unmount the editor.
     const closesEditor = !isOpenSession(result.session.session)
       || detail.value?.session.session_generation !== result.session.session_generation
+    if (closesEditor || id !== detailId.value) jobsOpen.value = false
     if (id === detailId.value && closesEditor && workbench.value?.hasUnsavedChanges()) {
       invalidSession.value = true
-      jobsOpen.value = false
       if (background || !await requestConfirmation(t("analysis.discardWorkbenchChanges"))) return
       if (generation !== detailGeneration) return
     }
@@ -291,13 +365,18 @@ async function inspect(id: string, folder = "/", background = false) {
     if (!background && result.session.session === "busy") void load()
   } catch (caught) {
     if (generation === detailGeneration) detailError.value = caught instanceof Error ? caught.message : t("analysis.inspectFailed")
-  } finally { if (pendingRead === controller) pendingRead = undefined }
+  } finally {
+    if (pendingRead === controller) {
+      pendingRead = undefined
+      flushContents()
+    }
+  }
 }
 </script>
 <template>
   <div class="space-y-6">
     <PageHeader v-if="!detail" :title="t('analysis.projects')">
-      <Button size="sm" variant="outline" :disabled="loading" @click="load">{{ t("ghStats.refresh") }}</Button>
+      <Button size="sm" variant="outline" :disabled="loading" @click="refreshOverview">{{ t("ghStats.refresh") }}</Button>
       <Button v-if="!analyzer" size="sm" @click="showCreate"><Plus class="mr-2 size-4" />{{ t("analysis.newProject") }}</Button>
     </PageHeader>
     <p v-if="stale && !failed" role="status" class="text-sm text-amber-700 dark:text-amber-400">{{ t("ghLive.stale") }}</p>
@@ -367,8 +446,9 @@ async function inspect(id: string, folder = "/", background = false) {
       <div class="space-y-3 text-sm">
         <p v-if="invalidSession" role="alert" class="text-destructive">{{ t('ghPolicy.changed') }} <Button size="sm" variant="outline" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
         <p v-else-if="waiting" role="status" class="text-muted-foreground">{{ t('ghPolicy.wait') }} <Button size="sm" variant="outline" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
-        <p v-for="warning in detail.warnings ?? []" :key="warning" role="alert" class="text-sm text-destructive">{{ t(`analysis.${warning}`) }} <Button v-if="warning === 'programs_unavailable' || warning === 'project_files_unavailable'" variant="outline" size="sm" :disabled="switching || openingFile" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
-        <ProjectStatistics v-if="isOpenSession(detail.session.session)" v-show="showStats" :active="showStats" ref="stats" :key="'statistics-' + detailId" :project-id="detailId" :folder="currentFolder" />
+        <p v-else-if="waitingForContents && !showStats" role="status" class="text-muted-foreground">{{ t('common.loading') }} <Button size="sm" variant="outline" :disabled="switching || openingFile" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
+        <p v-for="warning in visibleWarnings" :key="warning" role="alert" class="text-sm text-destructive">{{ t(`analysis.${warning}`) }} <Button v-if="warning === 'programs_unavailable' || warning === 'project_files_unavailable'" variant="outline" size="sm" :disabled="switching || openingFile" @click="retryPrograms">{{ t('common.retry') }}</Button></p>
+        <ProjectStatistics v-if="isOpenSession(detail.session.session)" v-show="showStats" :active="showStats" ref="stats" :key="'statistics-' + detailId" :generation="String(detail.session.session_generation ?? '')" :project-id="detailId" :folder="currentFolder" />
         <Button v-else-if="detail.session.session === 'available'" :disabled="switching || opening.has(detailId)" @click="selectProject(detailId, 'open')">{{ t('analysis.open') }}</Button>
         <div v-if="editorProject === detailId && isOpenSession(detail.session.session)" v-show="!showStats" class="min-w-0 space-y-3">
           <GhidraProgramWorkbench ref="workbench" :key="JSON.stringify([detailId, detail.session.session_generation])" :session-generation="String(detail.session.session_generation ?? '')" :project-id="detailId" :project-name="String(detailName)" :programs="programs" :locked="switching || programsUnavailable || invalidSession || waiting" :session-changed="invalidSession" :files-unavailable="filesUnavailable || waiting"

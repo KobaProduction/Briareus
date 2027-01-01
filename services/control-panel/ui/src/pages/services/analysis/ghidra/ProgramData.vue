@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n"
 import { analysisApi } from "@/shared/api/analysis"
 import Button from "@/shared/ui/Button.vue"
 import { message } from "./browser-state"
-const props = defineProps<{ project: string; program: string; view: string }>()
+const props = defineProps<{ project: string; program: string; view: string; sessionGeneration: string }>()
 const { t } = useI18n()
 const offset = ref(0)
 const data = ref<unknown>()
@@ -26,17 +26,21 @@ function text(value: unknown): string {
   if (record(value)) return Object.entries(value).map(([k, v]) => k + " · " + text(v)).join("\n")
   return String(value)
 }
-watch([() => props.project, () => props.program, () => props.view, offset, refresh], async (_, __, cleanup) => {
-  let live = true
-  cleanup(() => { live = false })
+const identity = () => [props.project, props.program, props.view, props.sessionGeneration]
+watch(identity, () => { offset.value = 0 }, { flush: "sync" })
+watch([identity, offset, refresh], async (_, __, cleanup) => {
+  const request = new AbortController()
+  cleanup(() => request.abort())
   data.value = undefined
   error.value = ""
   loading.value = true
   try {
-    const response = await analysisApi.inspectAnalysisProgram(props.project, props.program, props.view, offset.value)
-    if (live) data.value = response
-  } catch (caught) { if (live) error.value = message(caught) }
-  finally { if (live) loading.value = false }
+    if (!props.sessionGeneration) throw Error(t("ghEditor.closed"))
+    const response = await analysisApi.inspectAnalysisProgram(props.project, props.program, props.view,
+      offset.value, "", props.sessionGeneration, request.signal)
+    if (!request.signal.aborted) data.value = response
+  } catch (caught) { if (!request.signal.aborted) error.value = message(caught) }
+  finally { if (!request.signal.aborted) loading.value = false }
 }, { immediate: true })
 </script>
 <template>

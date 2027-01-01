@@ -272,10 +272,10 @@ async function checkPartial() {
     text().includes("41 / 120") && text().includes("This session +5")
   fixture.busy = true
   fixture.reconnect()
-  await until(() => text().includes("Refresh failed."), "No warning on incomplete reconnect")
+  await until(() => text().includes("Incomplete snapshot.") && !text().includes("Refresh failed."), "Busy modules shown as failed request")
   assert(retained(), "Partial response dropped complete rows, session or filters")
   fixture.busy = false
-  await until(() => !text().includes("Refresh failed."), "Missing automatic reconciliation")
+  await until(() => !text().includes("Incomplete snapshot."), "Missing automatic reconciliation")
   assert(retained(), "Restored snapshot reset session progress")
   fixture.busy = true
   const requests = fixture.scans.length
@@ -320,6 +320,7 @@ async function checkRecovery() {
   await until(()=>f.aborted && !doc().querySelector("section.scroll-mt-20"),"Hanging file read trapped editor")
   result.textContent += "\nPASS isolated opens, busy recovery, folder retry and cancelled read"
 }
+import { checkWorkers } from "./check-ghidra-worker-actions.js"
 async function checkSettings() {
   frame.src = "/tests/terminal-ghidra-598.fixture.html?view=settings"
   await new Promise(resolve => frame.addEventListener("load",resolve,{once:true}))
@@ -354,6 +355,15 @@ async function checkLive(view) {
   const initial = fixture.listeners
   await openStats()
   await until(() => text().includes("36 / 120") && doc().querySelector('button[aria-label="Refresh"][title*="Live updates"]'), "Missing live subscription")
+  fixture.task("waiting",1)
+  await until(() => text().includes("Waiting for Ghidra"), "Missing waiting task")
+  fixture.task("running",2,3)
+  fixture.task("waiting",1)
+  fixture.task("completed",3,3,"obsolete")
+  await until(() => text().includes("Modules processed · 3"), "Progress regressed")
+  fixture.task("completed",3,4)
+  await until(() => !text().includes("Modules processed"), "Task retained after completion")
+  assert(fixture.scans.length === 1, "Progress triggered a scan")
   const panel = doc().querySelector('section[aria-label="Function coverage"]')
   const search = panel.querySelector('input[type="search"]')
   search.value = "/Boot/program_"
@@ -415,7 +425,37 @@ async function checkLive(view) {
   result.textContent += "\nPASS live updates " + view
 }
 try {
-  if (new URLSearchParams(location.search).has("recovery")) {
+  if (new URLSearchParams(location.search).has("contents")) {
+    frame.src = "/tests/terminal-ghidra-598.fixture.html?view=ghidra&contents"
+    await new Promise(resolve => frame.addEventListener("load", resolve, {once:true}))
+    await until(() => projectRow("Fixture project"), "No project")
+    const fixture = frame.contentWindow.terminalGhidraFixture
+    projectRow("Fixture project").click()
+    await until(() => fixture.reads === 2 && text().includes("Boot"), "Lost a ready event during the first read")
+    await projectAction("Background jobs")
+    await until(() => fixture.jobs && text().includes("sample-0.elf"), "Initial jobs did not load")
+    const jobs = fixture.jobs
+    fixture.signal("other")
+    fixture.signal("other", "analysis.jobs.changed")
+    await new Promise(resolve => setTimeout(resolve,300))
+    assert(fixture.reads === 2 && fixture.jobs === jobs, "Read unrelated project")
+    fixture.signal("fixture-project", "analysis.jobs.changed")
+    fixture.signal("fixture-project")
+    await until(() => fixture.jobs === jobs+1 && fixture.reads === 3, "Missing scoped event")
+    fixture.signal("fixture-project")
+    await until(() => fixture.reads === 5 && text().includes("Boot"), "No recovery after a lost contents event")
+    await new Promise(resolve => setTimeout(resolve, 1700))
+    assert(fixture.reads === 5, "Contents continued refreshing after completion")
+    button("Start analysis",doc().querySelector('[role=dialog]')).click()
+    await until(() => [...doc().querySelectorAll('[role=dialog] button:enabled')].some(b=>b.textContent.trim()==="Analyze entire project"),"Scope was not verified")
+    fixture.currentGeneration = "replacement"
+    fixture.signal("fixture-project")
+    await until(() => !doc().querySelector('[role=dialog]'), "Open form survived a new project session")
+    assert(!fixture.started.length, "Submitted analysis into replacement session")
+    result.textContent += "\nPASS scoped jobs and contents, early and missing completion, session change"
+  } else if (new URLSearchParams(location.search).has("workers")) {
+    await checkWorkers({frame, result, assert, until, doc, text, button, projectAction})
+  } else if (new URLSearchParams(location.search).has("recovery")) {
     await checkRecovery()
   } else if (new URLSearchParams(location.search).has("recent")) {
     await checkRecent()

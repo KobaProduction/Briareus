@@ -129,7 +129,9 @@ impl Guard {
         args: &mut Arguments,
         pin: Option<&str>,
     ) -> Result<Option<String>, EngineError> {
-        if guarded(path)
+        // The panel supplies its own pin for opening a program. Consume it
+        // here and check under the same lease as the other editor operations.
+        if (guarded(path) || path == "/open_program")
             && let Some(value) = args.remove("session_generation")
         {
             let expected = value.as_str().filter(|s| !s.is_empty()).ok_or_else(stale)?;
@@ -237,6 +239,7 @@ mod tests {
     #[test]
     fn reopening_same_project_invalidates_both_editor_and_save() {
         for path in [
+            "/open_program",
             "/set_function_prototype",
             "/set_variable_type",
             "/rename_function",

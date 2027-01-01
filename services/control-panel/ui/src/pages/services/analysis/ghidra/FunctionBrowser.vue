@@ -8,7 +8,7 @@ import Button from "@/shared/ui/Button.vue"
 import { message } from "./browser-state"
 
 const props = defineProps<{
-  projectId: string; selected: string; address: string; folder: string
+  projectId: string; sessionGeneration: string; selected: string; address: string; folder: string
   files: Record<string, unknown>[]; folders: string[]; active: boolean; revision: number; filesUnavailable?: boolean
 }>()
 const emit = defineEmits<{ identity: [program: string, target: ProgramIdentity]; open: [path: string]; navigate: [folder: string]; choose: [address: string, fileId?: string] }>()
@@ -27,8 +27,9 @@ async function load(id: number, signal?: AbortSignal) {
   loading.value = true
   error.value = ""
   try {
-    const data = await analysisApi.analysisFunctions(props.projectId, props.selected, search.value.trim(), next.value, signal)
+    const data = await analysisApi.analysisFunctions(props.projectId, props.selected, search.value.trim(), next.value, signal, props.sessionGeneration, fileId.value)
     if (id !== version) return
+    if (data.session_generation !== props.sessionGeneration) throw Error(t("ghEditor.old"))
     if (rows.value.length && (data.file_id !== fileId.value || data.session_generation !== identity.value?.session_generation)) throw Error(t("ghEditor.old"))
     identity.value = { file_id: data.file_id, session_generation: data.session_generation }
     emit("identity", props.selected, identity.value)

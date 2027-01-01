@@ -2,7 +2,7 @@
 mod analysis;
 mod analysis_jobs;
 mod analysis_statistics;
-pub(crate) mod statistics_history;
+mod ghidra_reads;
 pub(crate) use analysis_statistics::path_ok as valid_program_path;
 mod analysis_workbench;
 mod appium;
@@ -12,6 +12,17 @@ mod project_policy;
 mod scheduler;
 mod server;
 pub use browser::browser_value;
+pub(crate) async fn ghidra_settings_command(
+    s: &AdminState,
+    action: &str,
+    args: Value,
+) -> Result<Value, ApiError> {
+    ghidra_reads::command(s, action, args).await
+}
+
+pub(crate) async fn ghidra_overview(s: &AdminState) -> Result<Value, ApiError> {
+    ghidra_reads::overview(s, false).await
+}
 
 use crate::admin::{AdminState, ApiError};
 use axum::{Json, Router};
@@ -60,6 +71,22 @@ fn valid_id(id: &str) -> Result<(), ApiError> {
         Ok(())
     }
 }
+async fn mutation_result(
+    s: &AdminState,
+    owner: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, ApiError> {
+    let result = if owner == "ghidra" && tool == "open_program" {
+        ghidra_reads::native_command(s, tool, args).await?
+    } else if owner == "ghidra" {
+        ghidra_reads::command(s, tool, args).await?
+    } else {
+        object(s.hands.call(owner, tool, args).await?)?
+    };
+    Ok(result)
+}
+
 async fn change(
     s: &AdminState,
     owner: &str,
@@ -67,7 +94,7 @@ async fn change(
     args: Value,
     notification: PublishedMutation,
 ) -> Result<Json<Value>, ApiError> {
-    let result = object(s.hands.call(owner, tool, args).await?)?;
+    let result = mutation_result(s, owner, tool, args).await?;
     if notification.event.starts_with("analysis.project.")
         || notification.event.starts_with("analysis.worker.")
     {

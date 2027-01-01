@@ -222,6 +222,7 @@ export default {
     "capacity": "Задач {retained} · Идентификаторов {identities} · Зарезервировано {memory} МиБ"
   },
   ghStats: {
+    task: { queued: "Пересчёт в очереди", waiting: "Пересчёт ждёт освобождения ресурса", running: "Обработано модулей — {n}" },
     history: "История",
     recent: "Последние изменения",
     changes: "Изменения показателей",
